@@ -37,3 +37,7 @@ This check establishes deterministic output consistency within the trusted local
 2. Exercise running cancellation and crash recovery in separate processes. Observe worker termination, slot release and durable state before admitting replacement work.
 3. Run the existing inference acceptance on an approved local model. Record model digest, held-out task quality, elapsed time and failures alongside the deterministic replay baseline.
 4. Use those results in the release gates before connecting hosted identities or a live external system. Keep the Agent repository and Universe credentials separate.
+
+## Running cancellation candidate
+
+The local objective queue now records owner-scoped cancellation requests in its existing durable claim and keeps the slot until graph cleanup. Same-store abort and other-store observation are implemented; cancellation after a crashed worker is recovered as interruption, never as confirmed termination. Regression tests cover scoped cancellation, idempotency, slot retention, independent work, and crash recovery. Browser controls, hosted termination and cross-process physical slot guarantees remain open. CI acceptance of this change is required before declaring it verified.
