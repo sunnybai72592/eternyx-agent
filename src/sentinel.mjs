@@ -11,7 +11,7 @@ const scope = v => exact(v,['actor','tenant','resource']) &&
 const same = (a,b) => a.actor === b.actor && a.tenant === b.tenant && a.resource === b.resource;
 const hash = v => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const deny = code => { throw new Error(code); };
-const allowed = Object.freeze(['math.sum','text.stats']);
+const allowed = Object.freeze(['math.sum','text.stats','math.summary','text.find','data.columnTotals']);
 
 export function createSentinel({clock = Date.now} = {}) {
   const grants = new Map();

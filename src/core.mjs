@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { createSentinel } from './sentinel.mjs';
+import {advancedTools,denseIntegers} from './advanced-tools.mjs';
 
 // Local Genesis only: no network, credentials, external writes or model calls.
 const record = v => v !== null && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype;
@@ -17,12 +18,13 @@ const registry = new Map([
     verify: (input, output) => exact(output,['characters','words','lines']) && output.characters === Array.from(input.text).length && output.words === (input.text.match(/\S+/gu) ?? []).length && output.lines === (input.text ? 1 + (input.text.match(/\r\n|\r|\n/gu) ?? []).length : 0)
   }],
   ['math.sum', {
-    validate: v => exact(v,['values']) && Array.isArray(v.values) && v.values.length <= 1000 && v.values.every(x => Number.isSafeInteger(x) && Math.abs(x) <= 1e9),
+    validate: v => exact(v,['values']) && denseIntegers(v.values,0,1000),
     run: ({values}) => ({sum: values.reduce((a,b)=>a+b,0)}),
     verify: (input, output) => exact(output,['sum']) && Number.isSafeInteger(output.sum) && BigInt(output.sum) === input.values.reduce((a,b)=>a+BigInt(b),0n)
-  }]
+  }],
+  ...advancedTools()
 ]);
-const localPolicy = Object.freeze({ allowed: Object.freeze(['text.stats','math.sum']), maxTasks: 8, maxCostUsd: 0 });
+const localPolicy = Object.freeze({ allowed: Object.freeze(['text.stats','math.sum','math.summary','text.find','data.columnTotals']), maxTasks: 8, maxCostUsd: 0 });
 export function validateMission(m) {
   if (!exact(m,['objective','tasks']) || !bounded(m.objective,2000) || !Array.isArray(m.tasks) || m.tasks.length < 1 || m.tasks.length > localPolicy.maxTasks) deny('INVALID_MISSION');
   const seen = new Set();
