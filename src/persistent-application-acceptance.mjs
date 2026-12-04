@@ -25,6 +25,38 @@ function plan(request){
  if(!ids.has(mutation.id)||items.find(i=>i.id===mutation.id).quantity===mutation.quantity)deny('INVALID_PERSISTENT_APP');
  return {spec:{title:spec.title,items},mutation:{event:request.eventId,id:mutation.id,quantity:mutation.quantity,expectedRevision:1}};
 }
+
+// A reviewed batch is limited to four operations. Simulate each state before
+// admitting the review; the actual database independently enforces revisions.
+function crudPlan(request){
+ if(!exact(request,['eventId','spec','operations'])||!label(request.eventId)||!Array.isArray(request.operations)||!int(request.operations.length,1,4))deny('INVALID_CRUD_APP');
+ const {spec}=request;
+ if(!exact(spec,['title','items'])||!text(spec.title,120)||!Array.isArray(spec.items)||!int(spec.items.length,0,32))deny('INVALID_CRUD_APP');
+ const state=new Map(),items=[];
+ for(const i of spec.items){
+  if(!exact(i,['id','label','quantity'])||!label(i.id)||state.has(i.id)||!text(i.label,200)||!int(i.quantity,0,1000000))deny('INVALID_CRUD_APP');
+  const row={id:i.id,label:i.label,quantity:i.quantity};items.push(row);state.set(i.id,{...row,revision:1});
+ }
+ const operations=[];
+ for(let n=0;n<request.operations.length;n++){
+  const o=request.operations[n],kind=o?.operation;
+  const keys=kind==='create'?['operation','id','label','quantity']:kind==='update'?['operation','id','label','quantity','expectedRevision']:kind==='delete'?['operation','id','expectedRevision']:null;
+  if(!keys||!exact(o,keys)||!label(o.id))deny('INVALID_CRUD_APP');
+  if(kind!=='delete'&&(!text(o.label,200)||!int(o.quantity,0,1000000)))deny('INVALID_CRUD_APP');
+  const old=state.get(o.id);
+  if(kind==='create'){
+   if(old||state.size>=32)deny('INVALID_CRUD_APP');
+   state.set(o.id,{id:o.id,label:o.label,quantity:o.quantity,revision:1});
+  }else{
+   if(!old||o.expectedRevision!==old.revision)deny('INVALID_CRUD_APP');
+   if(kind==='update')state.set(o.id,{id:o.id,label:o.label,quantity:o.quantity,revision:old.revision+1});
+   else state.delete(o.id);
+  }
+  operations.push({event:request.eventId+'-'+(n+1),...Object.fromEntries(keys.map(k=>[k,o[k]]))});
+ }
+ return {spec:{title:spec.title,items},operations};
+}
+
 const filesFor=p=>({'server.mjs':template,'spec.json':JSON.stringify(p)});
 const artifacts=files=>Object.entries(files).map(([name,body])=>({name,bytes:Buffer.byteLength(body),sha256:digest(body)}));
 async function withServer(dir,signal,fn){
@@ -97,7 +129,72 @@ async function rehearse(p,signal){
   return checks;
  }finally{rmSync(dir,{recursive:true,force:true});}
 }
-export function createPersistentApplicationAcceptance({mode='locked',scope,clock=Date.now,maxRuns=8}={}){
+
+async function rehearseCrud(p,signal){
+ const dir=mkdtempSync(join(tmpdir(),'eternyx-crud-app-')),token=randomBytes(32).toString('hex'),checks=[];
+ const state=new Map(p.spec.items.map(i=>[i.id,{...i,revision:1}]));
+ const rows=()=>[...state.values()].sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+ const expectedEvents=[];
+ try{
+  for(const [name,body] of Object.entries({...filesFor(p),'run-token':token})){
+   const path=join(dir,name);writeFileSync(path,body,{flag:'wx',mode:0o600});
+   if(!readFileSync(path).equals(Buffer.from(body)))deny('APP_BUILD_MISMATCH');
+  }
+  async function check(origin,name,path,method,status,expected,body,authorized=true){
+   const headers=authorized?{'x-acceptance-token':token}:{};
+   if(body!==undefined)headers['content-type']='application/json';
+   const res=await fetch(origin+path,{method,headers,body:body===undefined?undefined:JSON.stringify(body),redirect:'error',signal:AbortSignal.any([signal,AbortSignal.timeout(2500)])});
+   if(res.status!==status||res.headers.get('cache-control')!=='no-store'||res.headers.get('x-content-type-options')!=='nosniff'||!res.headers.get('content-security-policy')?.includes("default-src 'none'"))deny('APP_HTTP_MISMATCH');
+   const reader=res.body.getReader(),parts=[];let size=0;
+   try{while(true){const {done,value}=await reader.read();if(done)break;size+=value.length;if(size>65536)deny('APP_HTTP_LIMIT');parts.push(value);}}
+   finally{await reader.cancel().catch(()=>{});}
+   const raw=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(parts));
+   if(typeof expected==='function'){
+    if(res.headers.get('content-type')!=='text/html; charset=utf-8'||!expected(raw))deny('APP_HTTP_MISMATCH');
+   }else if(res.headers.get('content-type')!=='application/json; charset=utf-8'||!same(JSON.parse(raw),expected))deny('APP_HTTP_MISMATCH');
+   checks.push({name,status,sha256:digest(raw)});
+  }
+  async function apply(origin,op,index){
+   await check(origin,'apply-'+(index+1),'/api/crud','POST',200,{applied:true},op);
+   if(op.operation==='delete')state.delete(op.id);
+   else state.set(op.id,{id:op.id,label:op.label,quantity:op.quantity,revision:op.operation==='create'?1:op.expectedRevision+1});
+   expectedEvents.push({sequence:index+1,event:op.event,operation:op.operation,id:op.id});
+   await check(origin,'state-'+(index+1),'/api/items','GET',200,{items:rows()});
+  }
+  await withServer(dir,signal,async origin=>{
+   await check(origin,'unauthenticated-read','/api/items','GET',403,{error:'DENIED'},undefined,false);
+   await check(origin,'initial-state','/api/items','GET',200,{items:rows()});
+   const first=p.operations[0];
+   await check(origin,'unauthenticated-write','/api/crud','POST',403,{error:'DENIED'},first,false);
+   await check(origin,'unreviewed-write','/api/crud','POST',403,{error:'UNREVIEWED'},{...first,id:first.id+'-other'});
+   if(p.operations.length>1)await check(origin,'out-of-order','/api/crud','POST',409,{error:'OUT_OF_ORDER'},p.operations[1]);
+   await apply(origin,first,0);
+   await check(origin,'same-process-replay','/api/crud','POST',409,{error:'ALREADY_APPLIED'},first);
+  });
+  await withServer(dir,signal,async origin=>{
+   await check(origin,'restart-state','/api/items','GET',200,{items:rows()});
+   await check(origin,'restart-replay','/api/crud','POST',409,{error:'ALREADY_APPLIED'},p.operations[0]);
+   for(let i=1;i<p.operations.length;i++)await apply(origin,p.operations[i],i);
+   await check(origin,'legacy-write-denied','/api/update','POST',404,{error:'NOT_FOUND'},p.operations[0]);
+   await check(origin,'database-file-denied','/inventory.db','GET',404,{error:'NOT_FOUND'});
+   const escape=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
+   const expectedRows=rows().map(i=>'<tr><td>'+escape(i.id)+'</td><td>'+escape(i.label)+'</td><td>'+i.quantity+'</td><td>'+i.revision+'</td></tr>').join('');
+   await check(origin,'final-rendered-state','/','GET',200,raw=>raw.includes('<h1>'+escape(p.spec.title)+'</h1>')&&raw.includes('<tbody>'+expectedRows+'</tbody>'));
+  });
+  const db=new DatabaseSync(join(dir,'inventory.db'),{readOnly:true,allowExtension:false,enableDoubleQuotedStringLiterals:false});
+  try{
+   const actual=db.prepare('SELECT id,label,quantity,revision FROM items ORDER BY id').all().map(x=>({...x}));
+   const events=db.prepare('SELECT sequence,event,operation,id FROM crud_events ORDER BY sequence').all().map(x=>({...x}));
+   if(db.prepare('PRAGMA quick_check').get().quick_check!=='ok'||!same(actual,rows())||!same(events,expectedEvents)||db.prepare('SELECT count(*) AS n FROM applied').get().n!==0)deny('APP_DB_MISMATCH');
+   checks.push({name:'independent-crud-ledger',status:200,sha256:hash({rows:actual,events})});
+  }finally{db.close();}
+  return checks;
+ }finally{rmSync(dir,{recursive:true,force:true});}
+}
+
+export function createPersistentApplicationAcceptance(options={}){return createAcceptance(options,false);}
+export function createCrudApplicationAcceptance(options={}){return createAcceptance(options,true);}
+function createAcceptance({mode='locked',scope,clock=Date.now,maxRuns=8}={},crud){
  if(mode!=='local-rehearsal')deny('PERSISTENT_APP_LOCKED');
  if(!exact(scope,['actor','tenant'])||!label(scope.actor)||!label(scope.tenant)||typeof clock!=='function'||!int(maxRuns,1,16))deny('INVALID_APP_CONFIG');
  const owner={actor:scope.actor,tenant:scope.tenant},runs=new Map(),events=new Map();let active=false,last=-1;
@@ -106,7 +203,7 @@ export function createPersistentApplicationAcceptance({mode='locked',scope,clock
  const view=r=>structuredClone(r.record);
  const get=(ctx,id)=>{guard(ctx);const r=runs.get(id);if(!r)deny('APP_RUN_DENIED');if(r.record.state==='awaiting_review'&&now()>=r.record.expiresAt)r.record.state='expired';return r;};
  function prepare(ctx,request){
-  guard(ctx);const p=plan(request),manifest={schema:'eternyx-persistent-app-review-v1',scope:{...owner},plan:p,artifacts:artifacts(filesFor(p))},reviewHash=hash(manifest);
+  guard(ctx);const p=crud?crudPlan(request):plan(request),manifest={schema:crud?'eternyx-crud-app-review-v1':'eternyx-persistent-app-review-v1',scope:{...owner},plan:p,artifacts:artifacts(filesFor(p))},reviewHash=hash(manifest);
   if(events.has(request.eventId)){const r=get(ctx,events.get(request.eventId));if(r.record.reviewHash!==reviewHash)deny('APP_EVENT_CONFLICT');return view(r);}
   if(runs.size>=maxRuns)deny('APP_CAPACITY');
   const t=now(),record={id:randomUUID(),manifest,reviewHash,createdAt:t,expiresAt:t+300000,state:'awaiting_review',result:null,error:null};
@@ -121,9 +218,9 @@ export function createPersistentApplicationAcceptance({mode='locked',scope,clock
   if(!same(v.manifest.artifacts,artifacts(filesFor(v.manifest.plan))))deny('APP_BUILD_MISMATCH');
   active=true;v.state='running';r.controller=new AbortController();
   try{
-   const checks=await rehearse(v.manifest.plan,AbortSignal.any([r.controller.signal,AbortSignal.timeout(30000)]));
+   const checks=await (crud?rehearseCrud:rehearse)(v.manifest.plan,AbortSignal.any([r.controller.signal,AbortSignal.timeout(45000)]));
    if(r.controller.signal.aborted){v.state='cancelled';return view(r);}
-   const body={schema:'eternyx-persistent-app-receipt-v1',reviewHash:v.reviewHash,artifacts:v.manifest.artifacts,checks,externalActions:false};
+   const body={schema:crud?'eternyx-crud-app-receipt-v1':'eternyx-persistent-app-receipt-v1',reviewHash:v.reviewHash,artifacts:v.manifest.artifacts,checks,externalActions:false};
    v.result={...body,resultHash:hash(body)};v.state='completed';
   }catch(e){v.state=r.controller.signal.aborted?'cancelled':'failed';v.error=['APP_START_TIMEOUT','APP_START_FAILED','APP_HTTP_MISMATCH','APP_HTTP_LIMIT','APP_DB_MISMATCH','APP_BUILD_MISMATCH'].includes(e.message)?e.message:'APP_ACCEPTANCE_FAILED';}
   finally{active=false;r.controller=null;}
