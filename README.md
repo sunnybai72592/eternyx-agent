@@ -1,6 +1,6 @@
 # ETERNYX Agent — Genesis 0.1.0
 
-Standalone universal autonomous intelligence project. This first local slice is a deterministic mission executor, **not an AI model or production service**. It executes two real, read-only computation tools, checks output, and produces receipts. Objectives are descriptive; the caller supplies the task manifest explicitly. No external operations, authentication, persistence, payments, scanning, shell execution or parallel workers are implemented. Optional local-model planning is separate from execution.
+Standalone universal autonomous intelligence project. This first local slice is a deterministic mission executor, **not an AI model or production service**. It executes two real, read-only computation tools, checks output, and produces receipts. Objectives are descriptive; the caller supplies the task manifest explicitly. No external operations, authentication, persistence, payments, scanning, shell execution or parallel CPU workers are implemented. Optional local-model planning is separate from execution.
 
 ## Run locally
 Node.js 22 and npm required. No third-party runtime dependencies.
@@ -30,3 +30,6 @@ Optional model-independent planning via a trusted local Ollama server. See [Awak
 
 ## Mission lifecycle
 The opt-in interactive `npm run mission -- "objective"` command reviews a model proposal before granting local execution. See [mission lifecycle](docs/mission-lifecycle.md). No live model acceptance or hosted operation is implied.
+
+## Workforce
+The bounded local coordinator supports overlapping planning, queued priorities, independent reviews and cancellation. See [Workforce design](docs/workforce.md). No automatic execution, hosted workers or durable queue yet.
