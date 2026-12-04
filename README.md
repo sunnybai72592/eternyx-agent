@@ -21,3 +21,6 @@ The CLI reads a local JSON manifest (maximum 256 KiB). A mission is a nonempty o
 4. Add bounded parallel workforce, sandboxed browser and code runtime, then scoped connectors to Universe, commerce and security labs.
 
 See `docs/architecture.md` and `SECURITY.md` for the initial engineering contract. Nothing in this package deploys or modifies the existing Eternyx Universe.
+
+## Sentinel authorization
+The local runtime now supports one-time mission-bound approvals, expiry and revocation. See [Sentinel design](docs/sentinel.md). The CLI still supports the original demo; do not expose these local APIs to untrusted clients.
