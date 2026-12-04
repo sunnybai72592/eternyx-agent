@@ -60,3 +60,6 @@ Opt-in server-only Auth identity verification adapter for the dedicated Agent pr
 
 ## Session integration candidate
 Opt-in server-only per-caller sign-in, PKCE confirmation, refresh and logout controller. See [auth session](docs/auth-session.md). No mounted routes or hosted activation.
+
+## Local AI planning workspace
+Optional Ollama-backed objective planning in the local browser, disabled by default. Proposals require existing explicit approval. See [local web](docs/local-web.md). No actual model acceptance yet.
