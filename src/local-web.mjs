@@ -18,14 +18,22 @@ export async function startLocalWeb({port=4173,clock=Date.now}={}){
   res.setHeader('Cache-Control','no-store');
   res.setHeader('X-Content-Type-Options','nosniff');
   res.setHeader('X-Frame-Options','DENY');
+  res.setHeader('Cross-Origin-Opener-Policy','same-origin');
+  res.setHeader('Cross-Origin-Resource-Policy','same-origin');
   res.setHeader('Referrer-Policy','no-referrer');
   res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
   const json=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value));};
   if(req.headers.host!==host)return json(403,{error:'HOST_DENIED'});
-  if(req.headers['sec-fetch-site']&& !['same-origin','none'].includes(req.headers['sec-fetch-site']))return json(403,{error:'SITE_DENIED'});
+  // Permit only a user-initiated top-level navigation to the public HTML
+  // entry point. Cross-site API requests, embedded documents and subresources
+  // remain denied. The known tracking URL maps to the same static asset.
+  const landing=req.method==='GET'&&(req.url==='/'||req.url==='/?utm_source=chatgpt.com');
+  const userNavigation=landing&&req.headers['sec-fetch-mode']==='navigate'&&
+    req.headers['sec-fetch-dest']==='document'&&req.headers['sec-fetch-user']==='?1';
+  if(req.headers['sec-fetch-site']&&!['same-origin','none'].includes(req.headers['sec-fetch-site'])&&!userNavigation)return json(403,{error:'SITE_DENIED'});
   if(req.method==='GET'){
    if(req.url==='/api/session')return json(200,{token,mode:'local-manual',tools:['math.sum','text.stats']});
-   const asset=content.get(req.url);
+   const asset=content.get(landing?'/':req.url);
    if(!asset)return json(404,{error:'NOT_FOUND'});
    res.writeHead(200,{'Content-Type':asset.type});res.end(asset.body);return;
   }
