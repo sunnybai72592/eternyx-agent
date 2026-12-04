@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { randomUUID, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
+import { randomUUID, createHash, randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 
 const APP_ID=1163152728;
 const MAX_SCOPE=128,MAX_TOTAL=512,MAX_BYTES=2*1024*1024;
@@ -9,12 +9,13 @@ const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===
 const label=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(v);
 const idOk=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
 const text=(v,max)=>typeof v==='string'&&v.trim().length>0&&v.length<=max&&v.isWellFormed()&&!v.includes('\0')&&Buffer.byteLength(v,'utf8')<=max;
+export const MEMORY_RESTORE_CONSENT='RESTORE_EMPTY_LOCAL_SCOPE';
+const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const clean=r=>r?{id:r.id,kind:r.kind,title:r.title,body:r.body,revision:r.revision,createdAt:r.created_at,updatedAt:r.updated_at}:null;
 function checkEntry(v){
  if(!exact(v,['kind','title','body'])||!kinds.includes(v.kind)||!text(v.title,160)||!text(v.body,4096))deny('INVALID_MEMORY');
  return Buffer.byteLength(v.title,'utf8')+Buffer.byteLength(v.body,'utf8');
 }
-
 // Encrypted portable backup, not database encryption. Keys are supplied by a
 // trusted local operator and never stored. Context binds each backup to its scope.
 const BACKUP_MAX=4*1024*1024;
@@ -140,6 +141,37 @@ export function openMemoryStore(path,{clock=Date.now}={}){
   function clear(){
    checkOpen();return transaction(()=>Number(db.prepare('DELETE FROM memory WHERE tenant=? AND actor=?').run(tenant,actor).changes));
   }
+  // Backups are explicit, plaintext and scope-bound. The checksum detects
+  // inconsistency, not a malicious party capable of rewriting the snapshot.
+  function backup(){
+   const payload={schema:'eternyx-memory-backup-v1',actor,tenant,records:list()};
+   return {...payload,sha256:digest(payload)};
+  }
+  function restore(snapshot,consent){
+   checkOpen();
+   if(consent!==MEMORY_RESTORE_CONSENT)deny('MEMORY_RESTORE_CONSENT_REQUIRED');
+   if(!exact(snapshot,['schema','actor','tenant','records','sha256'])||snapshot.schema!=='eternyx-memory-backup-v1'||snapshot.actor!==actor||snapshot.tenant!==tenant||!Array.isArray(snapshot.records)||snapshot.records.length>MAX_SCOPE||typeof snapshot.sha256!=='string'||!/^[0-9a-f]{64}$/.test(snapshot.sha256))deny('INVALID_MEMORY_BACKUP');
+   const seen=new Set(),records=[];let bytes=0;
+   for(const r of snapshot.records){
+    if(!exact(r,['id','kind','title','body','revision','createdAt','updatedAt'])||!idOk(r.id)||seen.has(r.id)||!Number.isSafeInteger(r.revision)||r.revision<1||!Number.isSafeInteger(r.createdAt)||r.createdAt<0||!Number.isSafeInteger(r.updatedAt)||r.updatedAt<r.createdAt)deny('INVALID_MEMORY_BACKUP');
+    const entry={kind:r.kind,title:r.title,body:r.body};
+    bytes+=checkEntry(entry);seen.add(r.id);
+    records.push({id:r.id,...entry,revision:r.revision,createdAt:r.createdAt,updatedAt:r.updatedAt});
+   }
+   if(digest({schema:'eternyx-memory-backup-v1',actor,tenant,records})!==snapshot.sha256)deny('MEMORY_BACKUP_DIGEST_MISMATCH');
+   return transaction(()=>{
+    if(scopeCount.get(tenant,actor).n!==0)deny('MEMORY_RESTORE_SCOPE_NOT_EMPTY');
+    const total=count.get();
+    if(total.n+records.length>MAX_TOTAL||total.bytes+bytes>MAX_BYTES)deny('MEMORY_CAPACITY');
+    const exists=db.prepare('SELECT 1 FROM memory WHERE id=?');
+    const insert=db.prepare('INSERT INTO memory(id,actor,tenant,kind,title,body,bytes,revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?)');
+    for(const r of records){
+     if(exists.get(r.id))deny('MEMORY_RESTORE_ID_CONFLICT');
+     insert.run(r.id,actor,tenant,r.kind,r.title,r.body,Buffer.byteLength(r.title,'utf8')+Buffer.byteLength(r.body,'utf8'),r.revision,r.createdAt,r.updatedAt);
+    }
+    return {restored:records.length};
+   });
+  }
   function exportEncrypted(key){
    checkOpen();return sealBackup({version:1,records:list()},key,tenant,actor);
   }
@@ -159,7 +191,7 @@ export function openMemoryStore(path,{clock=Date.now}={}){
     return {restored:rows.length};
    });
   }
-  return Object.freeze({save,get:id=>clean(row(id)),update,list,search,remove,clear,export:()=>({version:1,records:list()}),exportEncrypted,restoreEncrypted});
+  return Object.freeze({save,get:id=>clean(row(id)),update,list,search,remove,clear,backup,restore,exportEncrypted,restoreEncrypted,export:()=>({version:1,records:list()})});
  }
  function close(){if(!closed){db.close();closed=true;}}
  return Object.freeze({scope,close});

@@ -6,9 +6,13 @@ Import openMemoryStore from src/memory.mjs. Open a dedicated local file, call sc
 
 Limits: 128 entries per scope, 512 total, 2 MiB aggregate title/body UTF-8 payload, max 160 bytes title and 4096 bytes body per record. These are logical payload limits, not exact physical disk size guarantees. Writes and capacity checks use SQLite transactions, optimistic revisions prevent lost updates, and parameterized statements protect against SQL injection. Reopen checks schema marker and integrity. Search is bounded literal case-insensitive substring matching, not semantic embeddings.
 
-Local database contents are plaintext. Restrict OS permissions, use synthetic/non-sensitive data, and never commit the file or share it. Deletion is logical with SQLite secure_delete enabled; backups, filesystem snapshots, journals and prior copies may still retain information. No secure erasure claim, encryption, disaster recovery, hosted persistence, real account isolation or mission recovery. Future work: Supabase adapter with authenticated ownership/RLS, consent and retention, durable mission records, semantic indexing, safe context retrieval and independent security acceptance.
+Local database contents are plaintext. Restrict OS permissions, use synthetic/non-sensitive data, and never commit the file or share it. Deletion is logical with SQLite secure_delete enabled; backups, filesystem snapshots, journals and prior copies may still retain information. No secure erasure, live database encryption, full disaster recovery, hosted persistence, real account isolation or mission recovery claim. Future work: Supabase adapter with authenticated ownership/RLS, consent and retention, durable mission records, semantic indexing, safe context retrieval and independent security acceptance.
 
 Reference: https://nodejs.org/download/release/latest-jod/docs/api/sqlite.html
+
+## Explicit scoped recovery (local)
+ 
+`backup()` returns a versioned, owner/tenant-bound plaintext snapshot with SHA-256 integrity checksum. Keep it private, outside the repository, and only use synthetic/non-sensitive records for rehearsal. `restore(snapshot, MEMORY_RESTORE_CONSENT)` restores into an empty matching scope; import the consent constant from `src/memory.mjs`. It validates record IDs, revisions, timestamps, exact fields and quota, checks the checksum, and inserts atomically without overwriting records or other scopes. A collision rolls back the entire operation. No filesystem paths, HTTP route, automatic retention or backup scheduling are added. Existing export and schema are unchanged. A checksum is not a signature: trusted offline snapshots only; this plaintext format offers no authenticated backup or encryption, and no full disaster recovery or hosted tenancy claims. Deleted records can remain in a separately retained backup. Test: `node --test test/memory-recovery.test.mjs`.
 
 ## Encrypted portable recovery (trusted local operator)
 
