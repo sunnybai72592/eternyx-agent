@@ -7,12 +7,14 @@ const config=JSON.parse(readFileSync(new URL('./spec.json',import.meta.url),'utf
 const token=readFileSync(new URL('./run-token',import.meta.url),'utf8');
 const path=new URL('./inventory.db',import.meta.url);
 const fresh=!existsSync(path);
+const batch=Array.isArray(config.operations);
 const db=new DatabaseSync(path,{allowExtension:false,enableDoubleQuotedStringLiterals:false});
 db.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=1000; PRAGMA synchronous=FULL;');
 if(fresh){
  db.exec('BEGIN IMMEDIATE');
  try{
   db.exec('CREATE TABLE items(id TEXT PRIMARY KEY,label TEXT NOT NULL,quantity INTEGER NOT NULL CHECK(quantity BETWEEN 0 AND 1000000),revision INTEGER NOT NULL CHECK(revision>=1)) STRICT; CREATE TABLE applied(event TEXT PRIMARY KEY,id TEXT NOT NULL,quantity INTEGER NOT NULL) STRICT; PRAGMA application_id=1163152729;');
+  if(batch)db.exec('CREATE TABLE crud_events(sequence INTEGER PRIMARY KEY,event TEXT UNIQUE NOT NULL,operation TEXT NOT NULL,id TEXT NOT NULL) STRICT;');
   const insert=db.prepare('INSERT INTO items VALUES(?,?,?,1)');
   for(const i of config.spec.items)insert.run(i.id,i.label,i.quantity);
   db.exec('COMMIT');
@@ -34,6 +36,30 @@ const server=createServer({requestTimeout:5000,headersTimeout:3000},async(req,re
    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
    return res.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>'+escape(config.spec.title)+'</title></head><body><main><h1>'+escape(config.spec.title)+'</h1><table><caption>Inventory</caption><thead><tr><th>ID</th><th>Item</th><th>Quantity</th><th>Revision</th></tr></thead><tbody>'+rows+'</tbody></table></main></body></html>');
   }
+  if(batch&&req.url==='/api/crud'){
+   if(req.method!=='POST')return json(405,{error:'METHOD_DENIED'});
+   if(req.headers['content-type']!=='application/json'||!/^\d+$/.test(req.headers['content-length']??'')||Number(req.headers['content-length'])>1024)return json(400,{error:'INVALID_BODY'});
+   const chunks=[];let size=0;
+   for await(const chunk of req){size+=chunk.length;if(size>1024)return json(400,{error:'INVALID_BODY'});chunks.push(chunk);}
+   let v;try{v=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));}catch{return json(400,{error:'INVALID_BODY'});}
+   if(!v||Object.getPrototypeOf(v)!==Object.prototype)return json(400,{error:'INVALID_BODY'});
+   const index=config.operations.findIndex(o=>o.event===v.event),op=config.operations[index];
+   if(!op||Object.keys(v).length!==Object.keys(op).length||!Object.keys(op).every(k=>Object.hasOwn(v,k)&&v[k]===op[k]))return json(403,{error:'UNREVIEWED'});
+   db.exec('BEGIN IMMEDIATE');
+   try{
+    if(db.prepare('SELECT 1 FROM crud_events WHERE event=?').get(op.event)){db.exec('ROLLBACK');return json(409,{error:'ALREADY_APPLIED'});}
+    if(db.prepare('SELECT count(*) AS n FROM crud_events').get().n!==index){db.exec('ROLLBACK');return json(409,{error:'OUT_OF_ORDER'});}
+    let result;
+    if(op.operation==='create')result=db.prepare('INSERT OR IGNORE INTO items VALUES(?,?,?,1)').run(op.id,op.label,op.quantity);
+    else if(op.operation==='update')result=db.prepare('UPDATE items SET label=?,quantity=?,revision=revision+1 WHERE id=? AND revision=?').run(op.label,op.quantity,op.id,op.expectedRevision);
+    else if(op.operation==='delete')result=db.prepare('DELETE FROM items WHERE id=? AND revision=?').run(op.id,op.expectedRevision);
+    else throw Error('INVALID_OPERATION');
+    if(result.changes!==1){db.exec('ROLLBACK');return json(409,{error:'STALE'});}
+    db.prepare('INSERT INTO crud_events VALUES(?,?,?,?)').run(index+1,op.event,op.operation,op.id);
+    db.exec('COMMIT');return json(200,{applied:true});
+   }catch(e){db.exec('ROLLBACK');throw e;}
+  }
+  if(batch)return json(404,{error:'NOT_FOUND'});
   if(req.url!=='/api/update')return json(404,{error:'NOT_FOUND'});
   if(req.method!=='POST')return json(405,{error:'METHOD_DENIED'});
   if(req.headers['content-type']!=='application/json'||!/^\d+$/.test(req.headers['content-length']??'')||Number(req.headers['content-length'])>1024)return json(400,{error:'INVALID_BODY'});
