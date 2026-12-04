@@ -74,3 +74,13 @@ export function executeMission(m) {
   const grant = runtime.approve(context,mission);
   return runtime.execute(context,grant.grantId,mission);
 }
+
+// Parent-side receipt verification for the fixed local worker runtime.
+export function verifyLocalReceipt(task,receipt){
+  const tool=registry.get(task?.tool);
+  return Boolean(tool && tool.validate(task.input) &&
+    exact(receipt,['taskId','tool','inputHash','outputHash','output','status']) &&
+    receipt.taskId===task.id && receipt.tool===task.tool && receipt.status==='verified' &&
+    receipt.inputHash===digest(task.input) && receipt.outputHash===digest(receipt.output) &&
+    tool.verify(task.input,receipt.output));
+}
