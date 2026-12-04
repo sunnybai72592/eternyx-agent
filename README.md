@@ -75,3 +75,6 @@ Default-locked, explicitly enabled local graph job admission and dispatch contro
 
 ## Advanced local tools
 Five deterministic local tools, including integer summaries, literal search and table column totals. See [advanced tools](docs/advanced-tools.md). Hosted database admission remains limited to the original two tools.
+
+## Executive workforce batch
+Default-locked supervised local multi-objective planning and bounded parallel execution. See [executive batch](docs/executive-batch.md). No hosted runtime or autonomous approvals.
