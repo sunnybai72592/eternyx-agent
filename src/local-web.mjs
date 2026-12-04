@@ -3,17 +3,18 @@ import {readFileSync} from 'node:fs';
 import {randomBytes,createHash} from 'node:crypto';
 import {createMissionRuntime,validateMission} from './core.mjs';
 import {createPlanner} from './planner.mjs';
-const assets=new Map([['/',['index.html','text/html; charset=utf-8']],['/app.js',['app.js','text/javascript; charset=utf-8']],['/presentation.js',['presentation.js','text/javascript; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
+const assets=new Map([['/',['index.html','text/html; charset=utf-8']],['/app.js',['app.js','text/javascript; charset=utf-8']],['/presentation.js',['presentation.js','text/javascript; charset=utf-8']],['/history.js',['history.js','text/javascript; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
 const exact=(v,keys)=>v&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const limit=65536;
 const deny=code=>{throw Error(code);};
-export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null}={}){
+export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,memoryStore=null}={}){
  if(!Number.isInteger(port)||port<0||port>65535)deny('INVALID_PORT');
  const content=new Map([...assets].map(([route,[file,type]])=>[route,{type,body:readFileSync(new URL('../web/'+file,import.meta.url))}]));
  const token=randomBytes(32).toString('hex');
  const context={actor:'local-operator',tenant:'local',resource:'local-compute'};
  const planner=modelAdapter===null?null:createPlanner(modelAdapter);
+ const memory=memoryStore===null?null:memoryStore.scope({actor:'local-operator',tenant:'local'});
  let pending=null,planning=false;
  function review(mission){
   validateMission(mission);
@@ -40,14 +41,14 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null}
     req.headers['sec-fetch-dest']==='document'&&req.headers['sec-fetch-user']==='?1';
   if(req.headers['sec-fetch-site']&&!['same-origin','none'].includes(req.headers['sec-fetch-site'])&&!userNavigation)return json(403,{error:'SITE_DENIED'});
   if(req.method==='GET'){
-   if(req.url==='/api/session')return json(200,{token,mode:planner?'local-model':'local-manual',planningEnabled:!!planner,tools:['math.sum','text.stats']});
+   if(req.url==='/api/session')return json(200,{token,mode:planner?'local-model':'local-manual',planningEnabled:!!planner,memoryEnabled:!!memory,tools:['math.sum','text.stats']});
    const asset=content.get(landing?'/':req.url);
    if(!asset)return json(404,{error:'NOT_FOUND'});
    res.writeHead(200,{'Content-Type':asset.type});res.end(asset.body);return;
   }
   if(req.method!=='POST')return json(405,{error:'METHOD_DENIED'});
   if(req.headers.origin!==origin||req.headers['x-eternyx-token']!==token)return json(403,{error:'REQUEST_DENIED'});
-  if(!['/api/review','/api/execute','/api/cancel','/api/plan'].includes(req.url))return json(404,{error:'NOT_FOUND'});
+  if(!['/api/review','/api/execute','/api/cancel','/api/plan','/api/memory/list','/api/memory/save','/api/memory/remove'].includes(req.url))return json(404,{error:'NOT_FOUND'});
   if(req.headers['content-type']!=='application/json')return json(415,{error:'CONTENT_TYPE_DENIED'});
   if(!/^\d+$/.test(req.headers['content-length']??''))return json(411,{error:'LENGTH_REQUIRED'});
   if(Number(req.headers['content-length'])>limit)return json(413,{error:'BODY_TOO_LARGE'});
@@ -55,6 +56,13 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null}
    const chunks=[];let size=0;
    for await(const chunk of req){size+=chunk.length;if(size>limit)deny('BODY_TOO_LARGE');chunks.push(chunk);}
    const body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
+   if(req.url.startsWith('/api/memory/')){
+    if(!memory)return json(503,{error:'LOCAL_MEMORY_DISABLED'});
+    if(req.url==='/api/memory/list'&&exact(body,[]))return json(200,{records:memory.list()});
+    if(req.url==='/api/memory/save'&&exact(body,['kind','title','body']))return json(200,{record:memory.save(body)});
+    if(req.url==='/api/memory/remove'&&exact(body,['id','revision']))return json(200,{removed:memory.remove(body.id,body.revision)});
+    return json(400,{error:'INVALID_MEMORY_REQUEST'});
+   }
    if(planning)return json(409,{error:'PLANNER_BUSY'});
    if(req.url==='/api/plan'){
     if(!planner)return json(503,{error:'LOCAL_MODEL_DISABLED'});
@@ -81,7 +89,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null}
    const result=runtime.execute(context,grant.grantId,mission);
    return json(200,{state:'completed',result});
   }catch(e){
-   const allowed=['INVALID_MISSION','INVALID_TASK','TOOL_DENIED','INVALID_INPUT','INVALID_REVIEW','BODY_TOO_LARGE'];
+   const allowed=['INVALID_MISSION','INVALID_TASK','TOOL_DENIED','INVALID_INPUT','INVALID_REVIEW','BODY_TOO_LARGE','INVALID_MEMORY','MEMORY_CAPACITY','MEMORY_CONFLICT','MEMORY_NOT_FOUND','INVALID_MEMORY_ID','INVALID_REVISION'];
    return json(400,{error:allowed.includes(e.message)?e.message:'INVALID_REQUEST'});
   }
  });
