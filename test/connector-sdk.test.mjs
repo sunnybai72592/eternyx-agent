@@ -1,74 +1,81 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createConnectorSDK} from '../src/connector-sdk.mjs';
-import {createInventoryConnector} from '../src/inventory-connector.mjs';
-const scope={actor:'operator',tenant:'local'},permission={connector:'inventory',operation:'lookup',resource:'warehouse-a'};
-const req=(eventId='event-1')=>({eventId,...permission,input:{sku:'sku-1'}});
+import {createHash} from 'node:crypto';
+import {createConnectorRegistry} from '../src/connector-sdk.mjs';
+const scope={actor:'owner',tenant:'tenant-a'};
+const make=(opts={})=>createConnectorRegistry({mode:'offline-rehearsal',scope,...opts});
+const seller=()=>({id:'seller',revision:'v1',scope,fields:['status','amountCents','privateNote'],operations:[{id:'order-summary',fields:['status','amountCents'],resourceIds:['order-a']}],records:[{id:'order-a',values:{status:'shipped',amountCents:2500,privateNote:'not permitted'}},{id:'order-b',values:{status:'pending',amountCents:900,privateNote:'not permitted'}}]});
+const workspace=()=>({id:'workspace',revision:'v2',scope,fields:['title','state'],operations:[{id:'task-status',fields:['state'],resourceIds:['task-a']}],records:[{id:'task-a',values:{title:'private title',state:'done'}}]});
+const req=(eventId='one')=>({eventId,connectorId:'seller',operationId:'order-summary',resourceId:'order-a'});
 const approval=r=>({id:r.id,reviewHash:r.reviewHash,confirmation:'APPROVE '+r.reviewHash});
-function fixture(options={}){
- const adapter=createInventoryConnector([{warehouse:'warehouse-a',sku:'sku-1',quantity:12},{warehouse:'warehouse-b',sku:'sku-1',quantity:90}]);
- return createConnectorSDK({mode:'offline-rehearsal',scope,connectors:[adapter],permissions:[permission],...options});
-}
-test('default lock and deny-by-default catalog',()=>{
- assert.throws(()=>createConnectorSDK(),/CONNECTOR_SDK_LOCKED/);
- const s=fixture();assert.deepEqual(s.catalog(scope),[{...permission,mode:'offline-read'}]);
- assert.throws(()=>s.prepare(scope,{...req(),resource:'warehouse-b'}),/CONNECTOR_PERMISSION_DENIED/);
- assert.throws(()=>s.prepare(scope,{...req(),operation:'write'}),/CONNECTOR_PERMISSION_DENIED/);
+test('default lock and scope binding deny unauthorized connectors',()=>{
+ assert.throws(()=>createConnectorRegistry({scope}),/LOCKED/);
+ const r=make();assert.throws(()=>r.register({...seller(),scope:{actor:'other',tenant:'tenant-a'}}),/SCOPE_DENIED/);
+ assert.throws(()=>r.register({...seller(),scope:{actor:'owner',tenant:'tenant-b'}}),/SCOPE_DENIED/);
+ assert.deepEqual(r.catalog(),[]);
 });
-test('real independent connector result is verified and one-use',()=>{
- const s=fixture(),r=s.prepare(scope,req());
- assert.equal(r.state,'awaiting_review');assert.equal(s.status(scope).calls,0);
- assert.throws(()=>s.execute(scope,{...approval(r),confirmation:'wrong'}),/CONNECTOR_APPROVAL_REQUIRED/);
- const done=s.execute(scope,approval(r));assert.equal(done.state,'completed');assert.deepEqual(done.result.output,{warehouse:'warehouse-a',sku:'sku-1',quantity:12});
- assert.match(done.result.resultHash,/^[a-f0-9]{64}$/);
- assert.throws(()=>s.execute(scope,approval(r)),/CONNECTOR_REVIEW_INACTIVE/);
- assert.equal(s.status(scope).calls,1);
+test('two unrelated connector definitions operate without any change to the core',()=>{
+ const r=make();r.register(seller());r.register(workspace());
+ const a=r.prepare(req()),b=r.prepare({eventId:'two',connectorId:'workspace',operationId:'task-status',resourceId:'task-a'});
+ assert.equal(a.result,null);assert.equal(b.result,null);
+ const x=r.execute(approval(a)),y=r.execute(approval(b));
+ assert.equal(x.state,'completed');assert.deepEqual(x.result.output,{resourceId:'order-a',values:{status:'shipped',amountCents:2500}});
+ assert.deepEqual(y.result.output,{resourceId:'task-a',values:{state:'done'}});
+ assert.equal(x.result.externalActions,false);assert.equal(x.result.networkUsed,false);
+ assert.equal(r.verifyReceipt(x.id,x.result),true);assert.equal(r.verifyReceipt(y.id,y.result),true);
+ assert.ok(!JSON.stringify(r.catalog()).includes('private title'));
 });
-test('scope denial for preparation, inspection, execution, revocation and catalog',()=>{
- const s=fixture(),r=s.prepare(scope,req());
- for(const ctx of [{actor:'other',tenant:'local'},{actor:'operator',tenant:'other'}]){
-  for(const fn of [()=>s.prepare(ctx,req()),()=>s.inspect(ctx,r.id),()=>s.execute(ctx,approval(r)),()=>s.revoke(ctx,permission),()=>s.catalog(ctx),()=>s.status(ctx),()=>s.cancel(ctx,r.id)])assert.throws(fn,/CONNECTOR_SCOPE_DENIED/);
+test('unknown resources, operations, extra inputs and mutation requests fail closed',()=>{
+ const r=make();r.register(seller());
+ for(const patch of [{resourceId:'order-b'},{operationId:'refund'},{operationId:'constructor'},{connectorId:'missing'},{fields:['privateNote']}]){
+  assert.throws(()=>r.prepare({...req(),...patch}),/CONNECTOR_/);
  }
- assert.equal(s.inspect(scope,r.id).state,'awaiting_review');
 });
-test('idempotent events, detached input and result, changed event conflict',()=>{
- const s=fixture(),request=req(),r=s.prepare(scope,request);request.input.sku='changed';r.manifest.input.sku='tampered';
- const again=s.prepare(scope,req());assert.equal(again.id,r.id);
- assert.throws(()=>s.prepare(scope,request),/CONNECTOR_EVENT_CONFLICT/);
- const done=s.execute(scope,approval(again));done.result.output.quantity=999;
- assert.equal(s.inspect(scope,r.id).result.output.quantity,12);
+test('exact approval, replay conflict and one-use execution',()=>{
+ const r=make();r.register(seller());r.register(workspace());
+ const a=r.prepare(req());
+ assert.deepEqual(r.prepare(req()),a);
+ assert.throws(()=>r.prepare({eventId:'one',connectorId:'workspace',operationId:'task-status',resourceId:'task-a'}),/EVENT_CONFLICT/);
+ assert.throws(()=>r.execute({...approval(a),confirmation:'yes'}),/APPROVAL_REQUIRED/);
+ assert.equal(r.execute(approval(a)).state,'completed');
+ assert.throws(()=>r.execute(approval(a)),/RUN_INACTIVE/);
+ assert.equal(r.prepare(req()).state,'completed');
 });
-test('revocation, expiry and cancellation prevent dispatch',()=>{
- let time=1000;const s=fixture({clock:()=>time}),r=s.prepare(scope,req());
- s.cancel(scope,r.id);assert.throws(()=>s.execute(scope,approval(r)),/CONNECTOR_REVIEW_INACTIVE/);
- const exp=s.prepare(scope,req('expiry'));time+=300000;
- assert.throws(()=>s.execute(scope,approval(exp)),/CONNECTOR_REVIEW_INACTIVE/);
- const rev=s.prepare(scope,req('revoke'));s.revoke(scope,permission);
- assert.equal(s.inspect(scope,rev.id).state,'revoked');assert.throws(()=>s.execute(scope,approval(rev)),/CONNECTOR_REVIEW_INACTIVE/);
- assert.throws(()=>s.prepare(scope,req('new')),/CONNECTOR_PERMISSION_DENIED/);assert.equal(s.status(scope).calls,0);
+test('revocation affects outstanding grants, not unrelated connector or historical verification',()=>{
+ const r=make();r.register(seller());r.register(workspace());
+ const a=r.prepare(req()),completed=r.execute(approval(a)),b=r.prepare(req('two'));
+ r.revoke('seller');
+ assert.equal(r.inspect(b.id).state,'revoked');
+ assert.throws(()=>r.execute(approval(b)),/INACTIVE/);
+ assert.throws(()=>r.prepare(req('three')),/UNAVAILABLE/);
+ assert.throws(()=>r.register(seller()),/ALREADY_REGISTERED/);
+ assert.equal(r.verifyReceipt(a.id,completed.result),true);
+ const w=r.prepare({eventId:'four',connectorId:'workspace',operationId:'task-status',resourceId:'task-a'});
+ assert.equal(r.execute(approval(w)).state,'completed');
 });
-test('independent verifier rejects incorrect output; failures consume budget',()=>{
- const c=createInventoryConnector([{warehouse:'warehouse-a',sku:'sku-1',quantity:12}]);
- c.operations[0].read=()=>({warehouse:'warehouse-a',sku:'sku-1',quantity:13});
- const s=fixture({connectors:[c],maxCalls:1}),r=s.prepare(scope,req());
- const failed=s.execute(scope,approval(r));assert.equal(failed.state,'failed');assert.equal(failed.result,null);
- const next=s.prepare(scope,req('next'));assert.throws(()=>s.execute(scope,approval(next)),/CONNECTOR_CALL_BUDGET/);
+test('expiry, cancellation, capacity and backward clock deny',()=>{
+ let t=1000;const r=make({clock:()=>t,maxRuns:2});r.register(seller());
+ const a=r.prepare(req()),b=r.prepare(req('two'));r.cancel(a.id);
+ assert.throws(()=>r.execute(approval(a)),/INACTIVE/);
+ t+=300000;assert.throws(()=>r.execute(approval(b)),/INACTIVE/);
+ assert.equal(r.inspect(b.id).state,'expired');assert.throws(()=>r.prepare(req('three')),/CAPACITY/);
+ t--;assert.throws(()=>r.inspect(b.id),/INVALID_CLOCK/);
 });
-test('rejects oversized, deep, unsafe, lossy and unexpected data',()=>{
- const s=fixture({maxBytes:1024});
- for(const input of [{sku:'x'.repeat(1500)},JSON.parse('{"__proto__":{}}'),{sku:undefined},{sku:NaN},{sku:-0},{sku:'sku-1',extra:true}]){
-  assert.throws(()=>s.prepare(scope,{...req(),input}),/CONNECTOR_DATA_LIMIT|INVALID_CONNECTOR_DATA|INVALID_CONNECTOR_INPUT/);
+test('immutable registered snapshots and detached review/receipt objects',()=>{
+ const r=make(),d=seller();r.register(d);d.records[0].values.amountCents=999;
+ const a=r.prepare(req());a.manifest.resourceId='order-b';
+ const done=r.execute(approval(a));assert.equal(done.result.output.values.amountCents,2500);
+ done.result.output.values.amountCents=999;
+ assert.equal(r.verifyReceipt(done.id,done.result),false);
+ const {resultHash,...body}=done.result;
+ done.result.resultHash=createHash('sha256').update(JSON.stringify(body)).digest('hex');
+ assert.equal(r.verifyReceipt(done.id,done.result),false);
+ assert.equal(r.verifyReceipt(done.id,r.inspect(done.id).result),true);
+});
+test('reject executable or malformed definitions, undeclared fields and resource aliases',()=>{
+ const r=make();
+ for(const mutate of [d=>d.run=()=>1,d=>d.fields.push('constructor'),d=>d.operations[0].fields.push('unknown'),d=>d.operations[0].resourceIds.push('missing'),d=>d.records.push(d.records[0]),d=>d.records[0].values.amountCents=NaN,d=>d.records[0].values.privateNote='x'.repeat(513)]){
+  const d=seller();mutate(d);assert.throws(()=>r.register(d),/CONNECTOR_/);
  }
- let input={sku:'sku-1'};for(let i=0;i<20;i++)input={next:input};assert.throws(()=>s.prepare(scope,{...req(),input}),/CONNECTOR_DATA_LIMIT/);
- assert.equal(s.status(scope).reviews,0);
-});
-test('review capacity and close remain fail-closed',()=>{
- const s=fixture({maxReviews:1});s.prepare(scope,req());assert.throws(()=>s.prepare(scope,req('second')),/CONNECTOR_REVIEW_CAPACITY/);
- s.close();assert.throws(()=>s.prepare(scope,req()),/CONNECTOR_SDK_CLOSED/);
-});
-test('another connector can be registered without modifying CORE',()=>{
- const other={id:'metric',operations:[{id:'count',validate:({input})=>input===null,read:()=>({count:3}),verify:(_,out)=>out.count===3}]};
- const s=fixture({connectors:[other],permissions:[{connector:'metric',operation:'count',resource:'demo'}]});
- const r=s.prepare(scope,{eventId:'count',connector:'metric',operation:'count',resource:'demo',input:null});
- assert.equal(s.execute(scope,approval(r)).result.output.count,3);
+ assert.deepEqual(r.catalog(),[]);
 });

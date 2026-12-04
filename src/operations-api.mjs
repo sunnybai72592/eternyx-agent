@@ -1,3 +1,4 @@
+import {recommendCapability} from './capability-selector.mjs';
 import {createIntelligenceOS} from './intelligence-os.mjs';
 import security from '../examples/security-snapshot.json' with { type: 'json' };
 import enterprise from '../examples/enterprise-snapshot.json' with { type: 'json' };
@@ -5,6 +6,7 @@ import commerce from '../examples/commerce-snapshot.json' with { type: 'json' };
 import decision from '../examples/decision-problem.json' with { type: 'json' };
 
 const examples = {
+ 'collective.review': {enterprise,commerce,security},
  'cognitive.optimize': decision,
  'compute.mission': { objective: 'Sample calculation', tasks: [{ id: 'a', tool: 'math.sum', input: { values: [12, 25, 8] } }] },
  'cyber.assess': security,
@@ -18,13 +20,14 @@ const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===
 const deny=()=>{throw Error('INVALID_OPERATIONS_REQUEST');};
 export function createOperations({clock=Date.now,queueStore=null}={}){
  const scope={actor:'local-operator',tenant:'local',businessId:'synthetic-store',sellerId:'synthetic-seller'};
- const os=createIntelligenceOS({mode:'local-rehearsal',scope,clock});
+ const os=createIntelligenceOS({mode:'local-rehearsal',scope,clock,collectiveAssetId:'synthetic-web'});
  const q=queueStore?.scope({actor:scope.actor,tenant:scope.tenant})??null;
  let dispatch=null,closed=false;
  async function handle(path,body){
   if(closed)deny();
   switch(path){
    case '/api/operations/catalog':if(!exact(body,[]))deny();return {capabilities:os.catalog(),examples:structuredClone(examples),queueEnabled:!!q,scope};
+   case '/api/operations/recommend':if(!exact(body,['input']))deny();return recommendCapability(body.input,os.catalog());
    case '/api/operations/prepare':return os.prepare(body);
    case '/api/operations/execute':return os.execute(body);
    case '/api/operations/cancel':if(!exact(body,['id']))deny();return os.cancel(body.id);
