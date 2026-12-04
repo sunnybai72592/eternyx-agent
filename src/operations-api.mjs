@@ -2,8 +2,10 @@ import {createIntelligenceOS} from './intelligence-os.mjs';
 import security from '../examples/security-snapshot.json' with { type: 'json' };
 import enterprise from '../examples/enterprise-snapshot.json' with { type: 'json' };
 import commerce from '../examples/commerce-snapshot.json' with { type: 'json' };
+import decision from '../examples/decision-problem.json' with { type: 'json' };
 
 const examples = {
+ 'cognitive.optimize': decision,
  'compute.mission': { objective: 'Sample calculation', tasks: [{ id: 'a', tool: 'math.sum', input: { values: [12, 25, 8] } }] },
  'cyber.assess': security,
  'enterprise.analyze': enterprise,

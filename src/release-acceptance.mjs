@@ -26,7 +26,7 @@ export async function acceptLocalRelease(){
    assert.equal(r.status,status,route);return r.json();
   };
   t=start();const catalog=await post('catalog',{});
-  const expected={'compute.mission':r=>assert.equal(r.receipts[0].output.sum,45),'cyber.assess':r=>assert.equal(r.securityCertified,false),'enterprise.analyze':r=>assert.equal(r.totals.grossMarginMinor,'3600'),'commerce.reconcile':r=>assert.equal(r.totals.payoutDifferenceMinor,'200'),'discovery.search':r=>assert.equal(r.matchingLines,1),'perception.inspect':r=>assert.deepEqual(r.metrics.meanRgb,[255,0,0])};
+  const expected={'cognitive.optimize':r=>{assert.equal(r.best.value,14);assert.equal(r.strategiesAgree,true);assert.equal(r.modelUsed,false);},'compute.mission':r=>assert.equal(r.receipts[0].output.sum,45),'cyber.assess':r=>assert.equal(r.securityCertified,false),'enterprise.analyze':r=>assert.equal(r.totals.grossMarginMinor,'3600'),'commerce.reconcile':r=>assert.equal(r.totals.payoutDifferenceMinor,'200'),'discovery.search':r=>assert.equal(r.matchingLines,1),'perception.inspect':r=>assert.deepEqual(r.metrics.meanRgb,[255,0,0])};
   assert.deepEqual(catalog.capabilities.filter(c=>c.mode==='local-reviewed').map(c=>c.id).sort(),Object.keys(expected).sort());
   pass('capability-registry',t);
   for(const [capability,check] of Object.entries(expected)){
