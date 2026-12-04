@@ -129,5 +129,6 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
  server.maxConnections=16;
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
  host='127.0.0.1:'+server.address().port;origin='http://'+host;
- return {origin,close:async()=>{await new Promise((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();account?.close();});await operations?.close();}};
+ let closing=null;
+ return {origin,close:()=>closing??=(async()=>{await new Promise((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();account?.close();});await operations?.close();})()};
 }
