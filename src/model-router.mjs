@@ -1,0 +1,51 @@
+const deny=code=>{throw Error(code);};
+const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+const label=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(v);
+const integer=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
+const bounded=(v,max)=>typeof v==='string'&&v.trim().length>0&&v.isWellFormed()&&!v.includes('\0')&&Buffer.byteLength(v,'utf8')<=max;
+const purposes=Object.freeze({chat:'conversation',planning:'context',engineering:'projectContext',research:'researchContext'});
+// Only trusted, explicitly registered local adapters. This cannot attest a
+// supplied adapter's behavior or the egress policy of its model server.
+export function createModelRouter({mode='locked',providers,routes,maxCalls=32,maxActive=2,maxInputBytes=262144}={}){
+ if(mode!=='local-rehearsal')deny('MODEL_ROUTER_LOCKED');
+ if(!Array.isArray(providers)||providers.length<1||providers.length>4||!routes||Object.getPrototypeOf(routes)!==Object.prototype||Object.keys(routes).length<1||Object.keys(routes).length>4||!integer(maxCalls,1,256)||!integer(maxActive,1,4)||!integer(maxInputBytes,4096,2097152))deny('INVALID_ROUTER_CONFIG');
+ const entries=new Map(),mapping=new Map();
+ for(const p of providers){
+  if(!exact(p,['id','adapter','maxActive'])||!label(p.id)||entries.has(p.id)||typeof p.adapter?.generate!=='function'||!integer(p.maxActive,1,4))deny('INVALID_ROUTER_PROVIDER');
+  entries.set(p.id,{generate:p.adapter.generate.bind(p.adapter),limit:p.maxActive,active:0,calls:0,failures:0});
+ }
+ for(const [purpose,id] of Object.entries(routes)){
+  if(!Object.hasOwn(purposes,purpose)||!entries.has(id))deny('INVALID_ROUTER_ROUTE');
+  mapping.set(purpose,id);
+ }
+ let calls=0,active=0,inputBytes=0,closed=false;
+ function adapter(purpose){
+  if(!mapping.has(purpose))deny('MODEL_PURPOSE_DISABLED');
+  const p=entries.get(mapping.get(purpose)),contextKey=purposes[purpose];
+  return Object.freeze({async generate(request){
+   if(closed)deny('MODEL_ROUTER_CLOSED');
+   if(!exact(request,['system','objective'])&&!exact(request,['system','objective',contextKey]))deny('INVALID_ROUTED_REQUEST');
+   if(!bounded(request.system,10000)||!bounded(request.objective,2000))deny('INVALID_ROUTED_REQUEST');
+   if(Object.hasOwn(request,contextKey)){
+    if(!bounded(request[contextKey],4096))deny('INVALID_ROUTED_REQUEST');
+    try{JSON.parse(request[contextKey]);}catch{deny('INVALID_ROUTED_REQUEST');}
+   }
+   const input=structuredClone(request),size=Buffer.byteLength(JSON.stringify(input),'utf8');
+   if(calls>=maxCalls||inputBytes+size>maxInputBytes)deny('MODEL_ROUTER_BUDGET');
+   if(active>=maxActive||p.active>=p.limit)deny('MODEL_ROUTER_BUSY');
+   // Charge before inference, including failures. No retry, fallback, provider
+   // changes, external dispatch or implicit context sharing.
+   calls++;inputBytes+=size;active++;p.calls++;p.active++;
+   try{
+    const result=await p.generate(input);
+    if(!bounded(result,262144))deny('INVALID_ROUTED_RESPONSE');
+    if(closed)deny('MODEL_ROUTER_CLOSED');
+    return result;
+   }catch{p.failures++;deny('ROUTED_MODEL_FAILED');}
+   finally{active--;p.active--;}
+  }});
+ }
+ function status(){return {closed,calls,active,inputBytes,maxCalls,maxActive,maxInputBytes,routes:Object.fromEntries(mapping),providers:[...entries].map(([id,p])=>({id,active:p.active,calls:p.calls,failures:p.failures,maxActive:p.limit}))};}
+ function close(){closed=true;}
+ return Object.freeze({adapter,status,close});
+}

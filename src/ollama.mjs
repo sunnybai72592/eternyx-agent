@@ -34,7 +34,7 @@ export function createOllamaAdapter({enabled=false,model,port=11434,timeoutMs=12
      if(settled)return;
      try{
       const parsed=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(parts)));
-      if(parsed.done!==true||parsed.error||parsed.done_reason==='length'||parsed.model!==model||parsed.message?.role!=='assistant'||typeof parsed.message.content!=='string'||parsed.message.tool_calls?.length)throw Error();
+      if(parsed.done!==true||parsed.error||parsed.done_reason==='length'||parsed.model!==model||parsed.message?.role!=='assistant'||typeof parsed.message.content!=='string'||(Object.hasOwn(parsed.message,'tool_calls')&&(!Array.isArray(parsed.message.tool_calls)||parsed.message.tool_calls.length!==0)))throw Error();
       finish(null,parsed.message.content);
      }catch{finish('INVALID_MODEL_RESPONSE');}
     });

@@ -6,6 +6,7 @@ import {createEnterpriseReview,verifyEnterpriseReport} from './enterprise-review
 import {createCommerceReview,verifyCommerceReport} from './commerce-review.mjs';
 import {createDiscovery} from './discovery.mjs';
 import {inspectMedia} from './media-inspection.mjs';
+import {createUniverseBridge} from './universe-bridge.mjs';
 const deny=code=>{throw Error(code);};
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const label=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(v);
@@ -17,11 +18,12 @@ const catalog=[
  {id:'commerce.reconcile',engine:'Finance',mode:'local-reviewed'},
  {id:'discovery.search',engine:'Discovery',mode:'local-reviewed'},
  {id:'perception.inspect',engine:'Perception',mode:'local-reviewed'},
+ {id:'connect.universe-status',engine:'Connect',mode:'locked'},
  ...['connect.remote','compute.remote','automation.scheduler','engineering.execute','perception.semantic','evolution.promote'].map(id=>({id,engine:id.split('.')[0],mode:'locked'}))
 ];
 const known=new Map(catalog.map(c=>[c.id,c.mode]));
 export function capabilityCatalog(){return structuredClone(catalog);}
-function localOperation(id,input,scope,clock){
+function localOperation(id,input,scope,clock,bridge){
  switch(id){
   case 'compute.mission':validateMission(input);return ()=>executeMission(input);
   case 'cyber.assess':{
@@ -44,21 +46,24 @@ function localOperation(id,input,scope,clock){
    return ()=>d.search({query:input.query,sourceIds:input.sourceIds});
   }
   case 'perception.inspect':return ()=>inspectMedia(input);
+  case 'connect.universe-status':if(!bridge)deny('CAPABILITY_LOCKED');return ()=>bridge.accept(input);
   default:deny('CAPABILITY_LOCKED');
  }
 }
 // A trusted local single-operator control plane, not authenticated remote access.
-export function createIntelligenceKernel({mode='locked',scope,clock=Date.now,maxRuns=16}={}){
+export function createIntelligenceKernel({mode='locked',scope,clock=Date.now,maxRuns=16,universePublicKey=null}={}){
  if(mode!=='local-rehearsal')deny('KERNEL_LOCKED');
  if(!exact(scope,['actor','tenant','businessId','sellerId'])||!Object.values(scope).every(label)||typeof clock!=='function'||!Number.isSafeInteger(maxRuns)||maxRuns<1||maxRuns>32)deny('INVALID_KERNEL_CONFIG');
  const owner=structuredClone(scope),runs=new Map(),events=new Map();let last=-1;
  const now=()=>{const t=clock();if(!Number.isSafeInteger(t)||t<0||t>Number.MAX_SAFE_INTEGER-300000||t<last)deny('INVALID_CLOCK');last=t;return t;};
+ const bridge=universePublicKey===null?null:createUniverseBridge({mode:'offline-rehearsal',owner:owner.actor,tenant:owner.tenant,publicKey:universePublicKey,clock:now});
+ const catalogView=()=>capabilityCatalog().map(c=>c.id==='connect.universe-status'&&bridge?{...c,mode:'local-reviewed'}:c);
  const view=r=>structuredClone(r.record);
  function refresh(r){if(r.record.state==='awaiting_review'&&now()>=r.record.expiresAt){r.record.state='expired';r.operation=null;}}
  function get(id){const r=runs.get(id);if(!r)deny('KERNEL_RUN_DENIED');refresh(r);return r;}
  function prepare(request){
   if(!exact(request,['eventId','capability','input'])||!label(request.eventId)||typeof request.capability!=='string')deny('INVALID_KERNEL_REQUEST');
-  if(known.get(request.capability)!=='local-reviewed')deny('CAPABILITY_LOCKED');
+  if(known.get(request.capability)!=='local-reviewed'&&!(bridge&&request.capability==='connect.universe-status'))deny('CAPABILITY_LOCKED');
   // JSON-only trusted caller boundary; no callbacks or runtime objects.
   const input=structuredClone(request.input);
   let encoded;try{encoded=JSON.stringify(input);}catch{deny('INVALID_KERNEL_INPUT');}
@@ -72,7 +77,7 @@ export function createIntelligenceKernel({mode='locked',scope,clock=Date.now,max
    const r=get(events.get(request.eventId));if(r.record.reviewHash!==digest)deny('KERNEL_EVENT_CONFLICT');return view(r);
   }
   if(runs.size>=maxRuns)deny('KERNEL_CAPACITY');
-  const createdAt=now(),operation=localOperation(request.capability,copy,owner,now);
+  const createdAt=now(),operation=localOperation(request.capability,copy,owner,now,bridge);
   const record={id:randomUUID(),state:'awaiting_review',manifest,reviewHash:digest,createdAt,expiresAt:createdAt+300000,result:null,error:null};
   const r={record,operation};runs.set(record.id,r);events.set(request.eventId,record.id);return view(r);
  }
@@ -89,5 +94,5 @@ export function createIntelligenceKernel({mode='locked',scope,clock=Date.now,max
   return view(r);
  }
  function cancel(id){const r=get(id);if(r.record.state!=='awaiting_review')deny('KERNEL_RUN_INACTIVE');r.operation=null;r.record.state='cancelled';return view(r);}
- return Object.freeze({catalog:capabilityCatalog,prepare,execute,cancel,inspect:id=>view(get(id)),status:()=>[...runs.values()].map(r=>{refresh(r);return view(r);})});
+ return Object.freeze({catalog:catalogView,prepare,execute,cancel,inspect:id=>view(get(id)),status:()=>[...runs.values()].map(r=>{refresh(r);return view(r);})});
 }

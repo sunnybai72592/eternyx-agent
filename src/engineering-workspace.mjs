@@ -34,12 +34,13 @@ export function createEngineeringWorkspace({mode='locked',adapter,files,clock=Da
  async function propose(request){
   if(busy)deny('ENGINEERING_BUSY');
   if(!exact(request,['objective','paths','consent'])||request.consent!==consentValue||!text(request.objective,2000)||!request.objective.trim()||!Array.isArray(request.paths)||request.paths.length<1||request.paths.length>3||new Set(request.paths).size!==request.paths.length)deny('INVALID_ENGINEERING_REQUEST');
+  const objective=request.objective;
   const selected=request.paths.map(p=>inspect(p)).map(({path,content,hash})=>({path,content,hash}));
   const projectContext=JSON.stringify(selected);
   if(Buffer.byteLength(projectContext,'utf8')>4096)deny('SOURCE_CONTEXT_TOO_LARGE');
   pending=null;busy=true;
   try{
-   const raw=await adapter.generate({system,objective:request.objective,projectContext});
+   const raw=await adapter.generate({system,objective,projectContext});
    if(typeof raw!=='string'||Buffer.byteLength(raw,'utf8')>32768)deny('INVALID_ENGINEERING_RESPONSE');
    let result;try{result=JSON.parse(raw);}catch{deny('INVALID_ENGINEERING_RESPONSE');}
    if(!exact(result,['changes'])||!Array.isArray(result.changes)||result.changes.length>3)deny('INVALID_ENGINEERING_RESPONSE');
@@ -54,7 +55,7 @@ export function createEngineeringWorkspace({mode='locked',adapter,files,clock=Da
     changes.push({path:f.path,before:original.content,after:f.content,beforeHash:original.hash,afterHash:digest(f.content)});
    }
    checkSize(next);
-   const manifest={revision,objective:request.objective,changes};
+   const manifest={revision,objective,changes};
    const createdAt=now();
    pending={id:randomUUID(),reviewHash:digest(manifest),manifest,createdAt,expiresAt:createdAt+300000};
    return {state:'awaiting_review',executed:false,review:copy(pending)};

@@ -11,15 +11,16 @@ const exact=(v,keys)=>v&&Object.getPrototypeOf(v)===Object.prototype&&Object.key
 const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const limit=65536;
 const deny=code=>{throw Error(code);};
-export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,memoryStore=null,accountOptions=null}={}){
+export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,modelRouter=null,memoryStore=null,accountOptions=null}={}){
  if(!Number.isInteger(port)||port<0||port>65535)deny('INVALID_PORT');
- if(accountOptions!==null&&(modelAdapter!==null||memoryStore!==null))deny('ACCOUNT_PREVIEW_ISOLATION');
+ if(modelAdapter!==null&&modelRouter!==null)deny('MODEL_CONFIG_CONFLICT');
+ if(accountOptions!==null&&(modelAdapter!==null||modelRouter!==null||memoryStore!==null))deny('ACCOUNT_PREVIEW_ISOLATION');
  const account=accountOptions===null?null:createAccountPreview({authOptions:accountOptions,clock});
  const content=new Map([...assets].map(([route,[file,type]])=>[route,{type,body:readFileSync(new URL('../web/'+file,import.meta.url))}]));
  const token=randomBytes(32).toString('hex');
  const context={actor:'local-operator',tenant:'local',resource:'local-compute'};
- const planner=modelAdapter===null?null:createPlanner(modelAdapter);
- const conversation=modelAdapter===null?null:createConversation(modelAdapter);
+ const planner=modelRouter!==null?createPlanner(modelRouter.adapter('planning')):modelAdapter===null?null:createPlanner(modelAdapter);
+ const conversation=modelRouter!==null?createConversation(modelRouter.adapter('chat')):modelAdapter===null?null:createConversation(modelAdapter);
  const memory=memoryStore===null?null:memoryStore.scope({actor:'local-operator',tenant:'local'});
  let pending=null,planning=false;
  function review(mission){
