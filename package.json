@@ -12,6 +12,7 @@
     "start": "node src/cli.mjs",
     "plan": "node src/plan-cli.mjs",
     "mission": "node src/mission-cli.mjs",
-    "web": "node src/web-cli.mjs"
+    "web": "node src/web-cli.mjs",
+    "build:edge-preview": "node scripts/build-edge-preview.mjs"
   }
 }

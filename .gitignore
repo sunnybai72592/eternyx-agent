@@ -10,3 +10,5 @@ coverage/
 *.sqlite3
 *.sqlite3-*
 .eternyx/
+
+/dist-edge-preview/
