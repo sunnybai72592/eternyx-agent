@@ -1,6 +1,10 @@
 const $=id=>document.getElementById(id);
 let token=null,pending=null,busy=false,planningEnabled=false;
 function message(role,value){const p=document.createElement('p');p.className='message '+role;p.textContent=value;const log=$('conversation-log');log.append(p);while(log.children.length>20)log.firstElementChild.remove();log.scrollTop=log.scrollHeight;}
+import {resolveAppearance,validTheme,validAccent,taskSummary,receiptSummary} from './presentation.js';
+function renderItems(id,items){const target=$(id);target.replaceChildren();for(const item of items){const node=document.createElement('div');node.className='summary-item'+(item.verified?' verified':'');const heading=document.createElement('strong');heading.textContent=item.title;const detail=document.createElement('p');detail.textContent=item.detail;node.append(heading,detail);target.append(node);}}
+function presentReview(value){pending=value;$('preview').parentElement.open=true;show('preview',value.mission);renderItems('review-summary',value.mission.tasks.map(taskSummary));show('review-state','Awaiting approval');}
+function resetResults(){show('output','Results will appear here.');renderItems('receipt-summary',[]);}
 const show=(id,v)=>$(id).textContent=typeof v==='string'?v:JSON.stringify(v,null,2);
 const refresh=()=>{
  $('review-button').disabled=!token||busy;
@@ -17,7 +21,7 @@ async function request(path,body){
  const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Eternyx-Token':token},body:JSON.stringify(body)});
  const result=await r.json();if(!r.ok)throw Error(result.error||'REQUEST_FAILED');return result;
 }
-function clearReview(){pending=null;$('confirmation').checked=false;show('preview','No mission awaiting review.');refresh();}
+function clearReview(){pending=null;$('confirmation').checked=false;show('preview','No mission awaiting review.');renderItems('review-summary',[]);show('review-state','No review');refresh();}
 function build(){
  const objective=$('objective').value.trim(),tool=$('tool').value,payload=$('payload').value;
  let input;
@@ -31,26 +35,26 @@ function build(){
 $('ask').addEventListener('submit',async e=>{
  e.preventDefault();if(!token||busy||!planningEnabled)return;
  const objective=$('prompt').value.trim();if(!objective)return;
- busy=true;clearReview();refresh();show('output','Results will appear here.');
+ busy=true;clearReview();refresh();resetResults();
  message('user',objective);$('prompt').value='';status('Requesting a local model proposal. No execution authorized.');
  try{
   const r=await request('/api/plan',{objective});
   if(r.state==='unsupported'){message('assistant',r.reason);status('No supported plan. No task executed.');}
-  else if(r.state==='awaiting_review'){pending=r;show('preview',r.mission);message('assistant','Proposed '+r.mission.tasks.length+' task(s). Review every input in the authorization section before executing.');status('AI proposal awaiting explicit approval.');}
+  else if(r.state==='awaiting_review'){presentReview(r);message('assistant','Proposed '+r.mission.tasks.length+' task(s). Review every input in the authorization section before executing.');status('AI proposal awaiting explicit approval.');}
   else throw Error('INVALID_PLAN_RESPONSE');
  }catch(e){message('assistant','Unable to prepare a mission: '+e.message);status('Planning failed. No task executed.');}
  finally{busy=false;refresh();}
 });
 $('clear-chat').addEventListener('click',()=>{if(!busy)$('conversation-log').replaceChildren();});
 $('compose').addEventListener('submit',async e=>{
- e.preventDefault();if(busy||!token)return;busy=true;clearReview();refresh();show('output','Results will appear here.');
- try{pending=await request('/api/review',build());show('preview',pending.mission);status('Review ready. Explicit approval required.');}
+ e.preventDefault();if(busy||!token)return;busy=true;clearReview();refresh();resetResults();
+ try{presentReview(await request('/api/review',build()));status('Review ready. Explicit approval required.');}
  catch(e){status(e.message);}finally{busy=false;refresh();}
 });
 $('confirmation').addEventListener('change',refresh);
 $('execute').addEventListener('click',async()=>{
  if(!pending||busy||!$('confirmation').checked)return;busy=true;refresh();
- try{const r=await request('/api/execute',{reviewId:pending.reviewId,reviewHash:pending.reviewHash,confirmation:'APPROVE '+pending.reviewHash});show('output',r.result);status('Mission completed. Receipts verified.');}
+ try{const r=await request('/api/execute',{reviewId:pending.reviewId,reviewHash:pending.reviewHash,confirmation:'APPROVE '+pending.reviewHash});show('output',r.result);renderItems('receipt-summary',r.result.receipts.map(receiptSummary));status('Mission completed. Receipts verified.');}
  catch(e){status(e.message);}finally{busy=false;clearReview();}
 });
 $('cancel').addEventListener('click',async()=>{
@@ -63,7 +67,12 @@ $('tool').addEventListener('change',()=>{
 });
 for(const id of ['objective','tool','payload'])$(id).addEventListener('input',()=>{if(pending){clearReview();status('Inputs changed. Review again before execution.');}});
 const media=matchMedia('(prefers-color-scheme: light)');
-function theme(value){document.documentElement.dataset.theme=value==='system'?(media.matches?'light':'dark'):value;try{localStorage.setItem('eternyx-theme',value);}catch{}}
-try{const saved=localStorage.getItem('eternyx-theme');if(['dark','light','system'].includes(saved))$('theme').value=saved;}catch{}
-theme($('theme').value);$('theme').addEventListener('change',()=>theme($('theme').value));media.addEventListener('change',()=>{if($('theme').value==='system')theme('system');});
-try{const r=await fetch('/api/session');if(!r.ok)throw Error();const s=await r.json();token=s.token;planningEnabled=s.planningEnabled===true;show('model-state',planningEnabled?'Local model configured (availability checked on request).':'Local model disabled.');show('model-help',planningEnabled?'Requests are sent to your configured local Ollama model. Each request is independent. Review all proposed inputs.':'Local model disabled. Configure offline Ollama and restart the runtime to enable planning. Manual missions remain available.');show('connection','Online');status('Local runtime ready.');}catch{show('connection','Offline');status('Local runtime unavailable. Restart npm run web.');}refresh();
+function applyAppearance(){
+ const appearance=resolveAppearance($('theme').value,$('accent').value,media.matches);
+ document.documentElement.dataset.theme=appearance.theme;document.documentElement.dataset.accent=appearance.accent;
+ try{localStorage.setItem('eternyx-theme',$('theme').value);localStorage.setItem('eternyx-accent',$('accent').value);}catch{}
+}
+try{const theme=localStorage.getItem('eternyx-theme'),accent=localStorage.getItem('eternyx-accent');if(validTheme(theme))$('theme').value=theme;if(validAccent(accent))$('accent').value=accent;}catch{}
+applyAppearance();$('theme').addEventListener('change',applyAppearance);$('accent').addEventListener('change',applyAppearance);media.addEventListener('change',()=>{if($('theme').value==='system')applyAppearance();});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){const menu=document.querySelector('.preferences');if(menu.open){menu.open=false;menu.querySelector('summary').focus();}}});
+try{const r=await fetch('/api/session');if(!r.ok)throw Error();const s=await r.json();token=s.token;planningEnabled=s.planningEnabled===true;show('planner-tag',planningEnabled?'Configured':'Disabled');show('model-state',planningEnabled?'Local model configured (availability checked on request).':'Local model disabled.');show('model-help',planningEnabled?'Requests are sent to your configured local Ollama model. Each request is independent. Review all proposed inputs.':'Local model disabled. Configure offline Ollama and restart the runtime to enable planning. Manual missions remain available.');show('connection','Online');status('Local runtime ready.');}catch{show('connection','Offline');show('planner-tag','Offline');status('Local runtime unavailable. Restart npm run web.');}refresh();

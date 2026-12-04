@@ -134,3 +134,5 @@ test('planning provider failure does not disclose underlying details and release
  const failed=await post('/api/plan',{objective:'sum'});assert.equal(failed.status,502);assert.deepEqual(await failed.json(),{error:'MODEL_PLAN_FAILED'});
  assert.equal((await post('/api/plan',{objective:'sum'})).status,200);
 });
+
+test('premium interface serves presentation helper and exact review/receipt controls',async t=>{const {s}=await fixture(t);const page=await(await fetch(s.origin)).text();for(const id of ['theme','accent','review-summary','receipt-summary','preview','output','confirmation','execute'])assert.ok(page.includes('id="'+id+'"'));assert.match(page,/Exact mission manifest/);const asset=await fetch(s.origin+'/presentation.js');assert.equal(asset.status,200);assert.match(asset.headers.get('content-type'),/javascript/);assert.equal((await rawGet(s.origin,'/presentation.js',navigation)).status,403);});
