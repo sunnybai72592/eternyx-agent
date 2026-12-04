@@ -96,3 +96,6 @@ Default-locked offline lexical source retrieval and optional local-model interpr
 
 ## Business automation
 Default-locked local enterprise alert workflows producing explicitly approved draft follow-ups. See [business automation](docs/business-automation.md). No scheduler or external actions.
+
+## Commerce intelligence
+Offline normalized seller settlement reconciliation with per-order exceptions and evidence-bound review. See [commerce review](docs/commerce-review.md). No Amazon account connection or financial mutations.
