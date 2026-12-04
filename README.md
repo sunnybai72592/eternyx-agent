@@ -57,3 +57,6 @@ Dormant profile schema, owner-bound RLS and rollback-only prospective permission
 
 ## Authentication gateway
 Opt-in server-only Auth identity verification adapter for the dedicated Agent project, with synthetic tests. See [identity gateway](docs/identity-gateway.md). No route mounted or execution access enabled.
+
+## Session integration candidate
+Opt-in server-only per-caller sign-in, PKCE confirmation, refresh and logout controller. See [auth session](docs/auth-session.md). No mounted routes or hosted activation.
