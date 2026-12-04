@@ -54,3 +54,6 @@ Private atomic receipt verification and explicit stale-execution failure reconci
 
 ## Account foundation candidate
 Dormant profile schema, owner-bound RLS and rollback-only prospective permission tests. See [accounts](docs/postgres-accounts.md). Real authentication and hosted integration remain pending.
+
+## Authentication gateway
+Opt-in server-only Auth identity verification adapter for the dedicated Agent project, with synthetic tests. See [identity gateway](docs/identity-gateway.md). No route mounted or execution access enabled.
