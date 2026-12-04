@@ -6,17 +6,19 @@ import {createPlanner} from './planner.mjs';
 import {createConversation,validateChatRequest} from './conversation.mjs';
 import {resolveSelectedMemory} from './contextual-memory.mjs';
 import {createAccountPreview} from './account-preview.mjs';
-const assets=new Map([['/',['index.html','text/html; charset=utf-8']],['/app.js',['app.js','text/javascript; charset=utf-8']],['/presentation.js',['presentation.js','text/javascript; charset=utf-8']],['/history.js',['history.js','text/javascript; charset=utf-8']],['/account.js',['account.js','text/javascript; charset=utf-8']],['/account',['account.html','text/html; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
+import {createOperations} from './operations-api.mjs';
+const assets=new Map([['/operations',['operations.html','text/html; charset=utf-8']],['/operations.js',['operations.js','text/javascript; charset=utf-8']],['/',['index.html','text/html; charset=utf-8']],['/app.js',['app.js','text/javascript; charset=utf-8']],['/presentation.js',['presentation.js','text/javascript; charset=utf-8']],['/history.js',['history.js','text/javascript; charset=utf-8']],['/account.js',['account.js','text/javascript; charset=utf-8']],['/account',['account.html','text/html; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
 const exact=(v,keys)=>v&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const limit=65536;
 const deny=code=>{throw Error(code);};
-export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,modelRouter=null,memoryStore=null,accountOptions=null}={}){
+export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,modelRouter=null,memoryStore=null,accountOptions=null,queueStore=null}={}){
  if(!Number.isInteger(port)||port<0||port>65535)deny('INVALID_PORT');
  if(modelAdapter!==null&&modelRouter!==null)deny('MODEL_CONFIG_CONFLICT');
- if(accountOptions!==null&&(modelAdapter!==null||modelRouter!==null||memoryStore!==null))deny('ACCOUNT_PREVIEW_ISOLATION');
+ if(accountOptions!==null&&(modelAdapter!==null||modelRouter!==null||memoryStore!==null||queueStore!==null))deny('ACCOUNT_PREVIEW_ISOLATION');
  const account=accountOptions===null?null:createAccountPreview({authOptions:accountOptions,clock});
  const content=new Map([...assets].map(([route,[file,type]])=>[route,{type,body:readFileSync(new URL('../web/'+file,import.meta.url))}]));
+ const operations=account?null:createOperations({clock,queueStore});
  const token=randomBytes(32).toString('hex');
  const context={actor:'local-operator',tenant:'local',resource:'local-compute'};
  const planner=modelRouter!==null?createPlanner(modelRouter.adapter('planning')):modelAdapter===null?null:createPlanner(modelAdapter);
@@ -62,7 +64,8 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
   const accountRoutes=['/api/account/open','/api/account/sign-in','/api/account/status','/api/account/refresh','/api/account/sign-out'];
   if(account&&!accountRoutes.includes(req.url))return json(403,{error:'WORKSPACE_LOCKED'});
   if(!account&&accountRoutes.includes(req.url))return json(503,{error:'ACCOUNT_PREVIEW_DISABLED'});
-  if(!account&&!['/api/review','/api/execute','/api/cancel','/api/plan','/api/chat','/api/memory/list','/api/memory/search','/api/memory/save','/api/memory/remove'].includes(req.url))return json(404,{error:'NOT_FOUND'});
+  const operationRoutes=['/api/operations/catalog','/api/operations/prepare','/api/operations/execute','/api/operations/cancel','/api/operations/inspect','/api/operations/queue/list','/api/operations/queue/submit','/api/operations/queue/approve','/api/operations/queue/cancel','/api/operations/queue/dispatch','/api/operations/queue/recover'];
+  if(!account&&!operationRoutes.includes(req.url)&&!['/api/review','/api/execute','/api/cancel','/api/plan','/api/chat','/api/memory/list','/api/memory/search','/api/memory/save','/api/memory/remove'].includes(req.url))return json(404,{error:'NOT_FOUND'});
   if(req.headers['content-type']!=='application/json')return json(415,{error:'CONTENT_TYPE_DENIED'});
   if(!/^\d+$/.test(req.headers['content-length']??''))return json(411,{error:'LENGTH_REQUIRED'});
   if(Number(req.headers['content-length'])>limit)return json(413,{error:'BODY_TOO_LARGE'});
@@ -80,6 +83,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
     return json(400,{error:'INVALID_MEMORY_REQUEST'});
    }
    if(planning)return json(409,{error:'PLANNER_BUSY'});
+   if(operationRoutes.includes(req.url))return json(200,await operations.handle(req.url,body));
    if(req.url==='/api/chat'){
     if(!conversation)return json(503,{error:'LOCAL_MODEL_DISABLED'});
     validateChatRequest(body);
@@ -125,5 +129,5 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
  server.maxConnections=16;
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
  host='127.0.0.1:'+server.address().port;origin='http://'+host;
- return {origin,close:()=>new Promise((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();account?.close();})};
+ return {origin,close:async()=>{await new Promise((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();account?.close();});await operations?.close();}};
 }
