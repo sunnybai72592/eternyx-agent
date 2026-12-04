@@ -1,0 +1,12 @@
+# Cybersecurity intelligence — offline evidence baseline
+
+This is a defensive assessment of operator-supplied evidence, not a live vulnerability scanner, penetration test, compliance certification or automated remediation. No network requests, DNS resolution, target discovery, credential access, external mutation or model calls. The default library mode is locked; explicit offline-review enables this limited capability. No public route or hosted deployment.
+
+Provide a JSON snapshot with an opaque assetId (letters, digits, underscores, hyphens), transport (https, http, unknown), headers and controls. Only three header names are accepted: strict-transport-security, x-content-type-options, referrer-policy. A missing field means unknown, null means explicitly observed absent. Controls accept boolean declarations for cspPresent, adminMfa, authorizationIsolationTested, secretsRedacted, restoreTested; omit unknowns. Do not submit real credentials or personal data. Header values are bounded and never echoed in the final report. Review output displays supplied evidence locally. CSP presence is not evaluation of CSP effectiveness. The HSTS threshold and allowed referrer policies are this project's limited baseline choices, not a universal standard or guarantee; verify actual application needs before changes. Control declarations are not independent proof.
+
+PowerShell or shell, from the repository:
+```
+npm run audit:offline -- --review examples/security-snapshot.json
+npm run audit:offline -- --assess examples/security-snapshot.json <reviewHash>
+```
+Replace <reviewHash> with the exact printed digest after inspection. The CLI checks that the supplied evidence still matches that digest; its separate invocations do not persist approval, expiry or consumption across processes. The in-memory library session has a five-minute review expiry, cancellation and single-use approval. Reports contain nine checks, distinct gap/unknown/not_applicable/meets_baseline states, baseline remediation suggestions, counts and evidence digest. Reports never certify security. verifySecurityReport recomputes the result from supplied evidence; it is not signed evidence or independent attestation. No security checks are automatically run against external targets. Nine tests cover strict admission, output semantics, evidence integrity, approval, expiry and actual local CLI. No production or paid infrastructure changes.
