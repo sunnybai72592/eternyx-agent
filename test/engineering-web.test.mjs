@@ -45,3 +45,19 @@ test('shutdown cancels any active rehearsal and waits for cleanup',async t=>{
  const pending=post('execute',approve(review)).then(r=>r.json()).catch(()=>null);
  await web.close();await pending;
 });
+
+test('source export is gated by completed selected review and exact confirmation',async t=>{
+ const {post}=await fixture(t,true);
+ const r=await(await post('prepare',sample('package'))).json();
+ const request={id:r.id,reviewHash:r.reviewHash,confirmation:'EXPORT '+r.reviewHash};
+ assert.equal((await post('export',request)).status,400);
+ const done=await(await post('execute',approve(r))).json();assert.equal(done.state,'completed',done.error);
+ assert.equal((await post('export',{...request,confirmation:'yes'})).status,400);
+ assert.equal((await post('export',request,{Origin:'https://invalid.test'})).status,403);
+ const response=await post('export',request);assert.equal(response.status,200);
+ const pkg=await response.json();
+ assert.equal(pkg.receipt.resultHash,done.result.resultHash);
+ assert.deepEqual(pkg.files.map(f=>f.name),['server.mjs','spec.json']);
+ const next=await(await post('prepare',sample('next-package'))).json();assert.equal(next.state,'awaiting_review');
+ assert.equal((await post('export',request)).status,400);
+});

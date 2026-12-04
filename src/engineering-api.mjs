@@ -24,10 +24,11 @@ export function createEngineeringAPI({enabled=false,clock=Date.now}={}){
    if(pending||['awaiting_review','running','cancelling'].includes(view()?.state))deny('ENGINEERING_REVIEW_PENDING');
    const record=app.prepare(scope,body);selected=record.id;return verified(record);
   }
-  const keys=path==='/api/engineering/execute'?['id','reviewHash','confirmation']:['id'];
+  const keys=['/api/engineering/execute','/api/engineering/export'].includes(path)?['id','reviewHash','confirmation']:['id'];
   if(!exact(body,keys)||typeof body.id!=='string'||body.id!==selected)deny('ENGINEERING_REQUEST_INVALID');
   switch(path){
    case '/api/engineering/inspect':return verified(view());
+   case '/api/engineering/export':return app.exportPackage(scope,body);
    case '/api/engineering/cancel':return app.cancel(scope,body.id);
    case '/api/engineering/execute':{
     if(pending)deny('APP_BUSY');
