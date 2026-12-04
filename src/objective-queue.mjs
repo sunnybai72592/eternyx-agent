@@ -13,6 +13,14 @@ const integer=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
 const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const scopeOK=v=>exact(v,['actor','tenant'])&&label(v.actor)&&label(v.tenant);
 const encode=(v,max)=>{const s=JSON.stringify(v);if(typeof s!=='string'||Buffer.byteLength(s,'utf8')>max||!isDeepStrictEqual(v,JSON.parse(s)))deny('DURABLE_INPUT_LIMIT');return s;};
+// Graph snapshots retain manifest order, even when independent tasks finish out of order.
+function verifiedTasks(graph, records) {
+ return Array.isArray(records) && records.length === graph.tasks.length && graph.tasks.every((task, index) => {
+  const record = records[index];
+  return record?.id === task.id && record.state === 'verified' && record.error === null &&
+   integer(record.threadId, 1, Number.MAX_SAFE_INTEGER) && verifyLocalReceipt(task, record.receipt);
+ });
+}
 // Dedicated private local database. No public service, remote actions or implicit
 // approvals. All dispatches claim persistent state before starting fixed workers.
 export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
@@ -45,12 +53,22 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
  }
  function view(r){
   if(!r)return null;
-  const graph=JSON.parse(r.graph),result=r.result===null?null:JSON.parse(r.result);
+  const graph=JSON.parse(r.graph);
+  let result=null;
   const manifest={schema:'eternyx-durable-objective-v1',scope:{actor:r.actor,tenant:r.tenant},eventId:r.event_id,priority:r.priority,graph};
   if(hash(graph)!==r.graph_hash||hash(manifest)!==r.review_hash)deny('QUEUE_RECORD_INTEGRITY');
-  if(result!==null){
-   const {resultHash,...body}=result;
-   if(hash(body)!==resultHash||body.reviewHash!==r.review_hash||body.runId!==r.id)deny('QUEUE_RESULT_INTEGRITY');
+  if ((r.state === 'completed') !== (r.result !== null)) deny('QUEUE_RESULT_INTEGRITY');
+  if (r.result !== null) {
+   try {
+    result = JSON.parse(r.result);
+    const {resultHash, ...body} = result;
+    if (!exact(body, ['schema','runId','reviewHash','graphHash','tasks','peakWorkers','externalActions']) ||
+        body.schema !== 'eternyx-durable-objective-result-v1' || body.runId !== r.id ||
+        body.reviewHash !== r.review_hash || body.graphHash !== r.graph_hash || body.externalActions !== false ||
+        body.peakWorkers !== 1 || hash(body) !== resultHash || !verifiedTasks(graph, body.tasks)) deny('QUEUE_RESULT_INTEGRITY');
+   } catch {
+    deny('QUEUE_RESULT_INTEGRITY');
+   }
   }
   return {id:r.id,manifest,reviewHash:r.review_hash,state:r.state,createdAt:r.created_at,updatedAt:r.updated_at,expiresAt:r.expires_at,leaseUntil:r.lease_until,result,error:r.error};
  }
@@ -119,9 +137,7 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
     // Prior durable approval is bound to graph, scope, event and priority.
     worker.approve(claim.graphHash,LEASE);
     const done=await worker.execute();
-    if(done.state!=='completed'||done.reviewHash!==claim.graphHash||done.tasks.length!==claim.graph.tasks.length||!claim.graph.tasks.every(t=>{
-     const r=done.tasks.find(x=>x.id===t.id);return r?.state==='verified'&&verifyLocalReceipt({id:t.id,tool:t.tool,input:t.input},r.receipt);
-    }))deny('OBJECTIVE_WORKER_FAILED');
+    if(done.state!=='completed'||done.reviewHash!==claim.graphHash||!verifiedTasks(claim.graph,done.tasks))deny('OBJECTIVE_WORKER_FAILED');
     const body={schema:'eternyx-durable-objective-result-v1',runId:claim.id,reviewHash:claim.reviewHash,graphHash:claim.graphHash,tasks:done.tasks,peakWorkers:done.peakWorkers,externalActions:false};
     result=encode({...body,resultHash:hash(body)},131072);
    }catch{error='OBJECTIVE_WORKER_FAILED';}

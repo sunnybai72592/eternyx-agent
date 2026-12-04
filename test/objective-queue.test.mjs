@@ -81,3 +81,49 @@ test('bounded retention preserves terminal event tombstones',t=>{
  for(let i=0;i<32;i++)q.cancel(q.submit(req('e'+i)).id);
  assert.throws(()=>q.submit(req('extra')),/OBJECTIVE_QUEUE_CAPACITY/);assert.equal(q.submit(req('e0')).state,'cancelled');
 });
+
+test('completed state requires evidence on every durable read, including replay', async t => {
+ const {q, path, reopen} = fixture(t);
+ const record = q.submit(req());
+ q.approve(approval(record));
+ await q.dispatchNext();
+ const db = new DatabaseSync(path);
+ try {
+  db.prepare('UPDATE objectives SET result=NULL WHERE id=?').run(record.id);
+  const reader = reopen().scope(owner);
+  for (const read of [() => reader.inspect(record.id), () => reader.list(), () => reader.submit(req())]) {
+   assert.throws(read, /QUEUE_RESULT_INTEGRITY/);
+  }
+ } finally { db.close(); }
+});
+
+test('durable reads verify each reviewed task even with consistent result digests', async t => {
+ const {createHash} = await import('node:crypto');
+ const digest = v => createHash('sha256').update(JSON.stringify(v)).digest('hex');
+ const {q, path, reopen} = fixture(t);
+ const record = q.submit(req());
+ q.approve(approval(record));
+ const completed = await q.dispatchNext();
+ const db = new DatabaseSync(path);
+ const update = db.prepare('UPDATE objectives SET result=? WHERE id=?');
+ try {
+  const reader = reopen().scope(owner);
+  for (const mutate of [
+   body => { body.tasks[0].receipt.output.sum++; body.tasks[0].receipt.outputHash = digest(body.tasks[0].receipt.output); },
+   body => { body.tasks[1] = body.tasks[0]; },
+   body => { body.tasks.pop(); },
+   body => { body.graphHash = '0'.repeat(64); },
+   body => { body.externalActions = true; },
+   body => { body.tasks[0].receipt = null; }
+  ]) {
+   const {resultHash, ...body} = structuredClone(completed.result);
+   mutate(body);
+   update.run(JSON.stringify({...body, resultHash: digest(body)}), record.id);
+   assert.throws(() => reader.inspect(record.id), /QUEUE_RESULT_INTEGRITY/);
+  }
+  update.run(JSON.stringify(completed.result), record.id);
+  assert.deepEqual(reader.inspect(record.id), completed);
+  db.prepare("UPDATE objectives SET state='interrupted' WHERE id=?").run(record.id);
+  assert.throws(() => reader.inspect(record.id), /QUEUE_RESULT_INTEGRITY/);
+ } finally { db.close(); }
+});
