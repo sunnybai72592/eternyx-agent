@@ -1,5 +1,5 @@
 const $=id=>document.getElementById(id);
-let token=null,pending=null,busy=false,planningEnabled=false,memoryEnabled=false,memoryBusy=false,retaining=false,history=[];
+let token=null,pending=null,busy=false,planningEnabled=false,memoryEnabled=false,memoryBusy=false,retaining=false,history=[],selectedMemory=new Map();
 import {normalizeHistory,appendHistory} from './history.js';
 function persistHistory(){
  try{if(retaining)localStorage.setItem('eternyx-conversation',JSON.stringify(history));else localStorage.removeItem('eternyx-conversation');}
@@ -14,18 +14,23 @@ function message(role,value){history=appendHistory(history,role,value);drawMessa
 const show=(id,v)=>$(id).textContent=typeof v==='string'?v:JSON.stringify(v,null,2);
 const refresh=()=>{
  $('review-button').disabled=!token||busy;
- $('plan-button').disabled=!token||busy||!planningEnabled;
+ $('plan-button').disabled=!token||busy||memoryBusy||!planningEnabled||(selectedMemory.size>0&&!$('context-consent').checked);
+ $('context-consent').disabled=busy||memoryBusy||!planningEnabled||selectedMemory.size===0;
  $('prompt').disabled=busy||!planningEnabled;
  $('clear-chat').disabled=busy;
  $('retain-chat').disabled=busy;
- for(const id of ['memory-kind','memory-title','memory-body','memory-save','memory-load'])$(id).disabled=!token||!memoryEnabled||memoryBusy;
- for(const button of $('memory-list').querySelectorAll('button'))button.disabled=memoryBusy;
+ for(const id of ['memory-kind','memory-title','memory-body','memory-save','memory-load','memory-query','memory-search'])$(id).disabled=!token||!memoryEnabled||memoryBusy||busy;
+ for(const button of $('memory-list').querySelectorAll('button'))button.disabled=memoryBusy||busy;
+ for(const check of $('memory-list').querySelectorAll('input[type=checkbox]'))check.disabled=memoryBusy||busy||!planningEnabled||(!check.checked&&selectedMemory.size>=3);
  $('confirmation').disabled=!pending||busy;
  $('execute').disabled=!pending||busy||!$('confirmation').checked;
  $('cancel').disabled=!pending||busy;
  for(const id of ['objective','tool','payload'])$(id).disabled=busy;
 };
 const status=v=>show('status',v);
+function syncSelection(){show('selected-memory',selectedMemory.size?selectedMemory.size+' selected: '+[...selectedMemory.values()].map(r=>r.title).join(', '):'No saved notes selected.');$('context-consent').checked=false;refresh();}
+function clearSelection(){selectedMemory.clear();for(const check of $('memory-list').querySelectorAll('input[type=checkbox]'))check.checked=false;syncSelection();}
+$('context-consent').addEventListener('change',refresh);
 async function request(path,body){
  const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Eternyx-Token':token},body:JSON.stringify(body)});
  const result=await r.json();if(!r.ok)throw Error(result.error||'REQUEST_FAILED');return result;
@@ -42,12 +47,14 @@ function build(){
  return {objective,tasks:[{id:'task-1',tool,input}]};
 }
 $('ask').addEventListener('submit',async e=>{
- e.preventDefault();if(!token||busy||!planningEnabled)return;
+ e.preventDefault();if(!token||busy||memoryBusy||!planningEnabled||(selectedMemory.size&&!$('context-consent').checked))return;
  const objective=$('prompt').value.trim();if(!objective)return;
  busy=true;clearReview();refresh();resetResults();
  message('user',objective);$('prompt').value='';status('Requesting a local model proposal. No execution authorized.');
  try{
-  const r=await request('/api/plan',{objective});
+  const body=selectedMemory.size?{objective,memoryRefs:[...selectedMemory.values()].map(({id,revision})=>({id,revision})),consent:'USE_SELECTED_LOCAL_MEMORY_ONCE'}:{objective};
+  clearSelection();
+  const r=await request('/api/plan',body);
   if(r.state==='unsupported'){message('assistant',r.reason);status('No supported plan. No task executed.');}
   else if(r.state==='awaiting_review'){presentReview(r);message('assistant','Proposed '+r.mission.tasks.length+' task(s). Review every input in the authorization section before executing.');status('AI proposal awaiting explicit approval.');}
   else throw Error('INVALID_PLAN_RESPONSE');
@@ -63,20 +70,26 @@ $('retain-chat').checked=retaining;
 function retentionLabel(){show('history-status',retaining?'Saving up to 20 messages locally in plaintext. No history sent to the model.':'Conversation is temporary. Saved browser history is removed when disabled.');}
 retentionLabel();
 $('retain-chat').addEventListener('change',()=>{retaining=$('retain-chat').checked;retentionLabel();try{if(retaining)localStorage.setItem('eternyx-retain-chat','yes');else localStorage.removeItem('eternyx-retain-chat');}catch{show('history-status','Browser storage unavailable.');}persistHistory();});
-async function loadMemory(){
- const r=await request('/api/memory/list',{});const list=$('memory-list');list.replaceChildren();
+async function loadMemory(query=null){
+ clearSelection();
+ const r=await (query===null?request('/api/memory/list',{}):request('/api/memory/search',{query}));const list=$('memory-list');list.replaceChildren();
  for(const record of r.records){
   const item=document.createElement('div');item.className='summary-item';
   const title=document.createElement('strong');title.textContent=record.title+' · '+record.kind;
   const body=document.createElement('p');body.textContent=record.body;
   const remove=document.createElement('button');remove.type='button';remove.className='secondary';remove.textContent='Delete note';remove.disabled=memoryBusy;
   remove.addEventListener('click',()=>{if(!memoryBusy&&confirm('Delete this saved memory?'))memoryAction(async()=>{await request('/api/memory/remove',{id:record.id,revision:record.revision});await loadMemory();});});
-  item.append(title,body,remove);list.append(item);
+  const selectLabel=document.createElement('label');selectLabel.className='check';
+  const select=document.createElement('input');select.type='checkbox';select.disabled=memoryBusy||busy||!planningEnabled;
+  select.addEventListener('change',()=>{if(select.checked&&selectedMemory.size<3)selectedMemory.set(record.id,record);else{selectedMemory.delete(record.id);select.checked=false;}syncSelection();});
+  selectLabel.append(select,document.createTextNode('Use this note in next plan'));
+  item.append(title,body,selectLabel,remove);list.append(item);
  }
  show('memory-status',r.records.length+' saved note(s).');
 }
-async function memoryAction(fn){if(!memoryEnabled||!token||memoryBusy)return;memoryBusy=true;refresh();try{await fn();}catch(e){show('memory-status',e.message);}finally{memoryBusy=false;refresh();}}
-$('memory-load').addEventListener('click',()=>memoryAction(loadMemory));
+async function memoryAction(fn){if(!memoryEnabled||!token||memoryBusy||busy)return;memoryBusy=true;refresh();try{await fn();}catch(e){show('memory-status',e.message);}finally{memoryBusy=false;refresh();}}
+$('memory-load').addEventListener('click',()=>memoryAction(()=>loadMemory()));
+$('memory-search').addEventListener('click',()=>{const q=$('memory-query').value.trim();if(q)memoryAction(()=>loadMemory(q));});
 $('memory-form').addEventListener('submit',e=>{e.preventDefault();memoryAction(async()=>{await request('/api/memory/save',{kind:$('memory-kind').value,title:$('memory-title').value,body:$('memory-body').value});$('memory-title').value='';$('memory-body').value='';await loadMemory();});});
 $('compose').addEventListener('submit',async e=>{
  e.preventDefault();if(busy||!token)return;busy=true;clearReview();refresh();resetResults();

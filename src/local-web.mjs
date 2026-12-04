@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import {randomBytes,createHash} from 'node:crypto';
 import {createMissionRuntime,validateMission} from './core.mjs';
 import {createPlanner} from './planner.mjs';
+import {resolveSelectedMemory} from './contextual-memory.mjs';
 import {createAccountPreview} from './account-preview.mjs';
 const assets=new Map([['/',['index.html','text/html; charset=utf-8']],['/app.js',['app.js','text/javascript; charset=utf-8']],['/presentation.js',['presentation.js','text/javascript; charset=utf-8']],['/history.js',['history.js','text/javascript; charset=utf-8']],['/account.js',['account.js','text/javascript; charset=utf-8']],['/account',['account.html','text/html; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
 const exact=(v,keys)=>v&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
@@ -58,7 +59,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
   const accountRoutes=['/api/account/open','/api/account/sign-in','/api/account/status','/api/account/refresh','/api/account/sign-out'];
   if(account&&!accountRoutes.includes(req.url))return json(403,{error:'WORKSPACE_LOCKED'});
   if(!account&&accountRoutes.includes(req.url))return json(503,{error:'ACCOUNT_PREVIEW_DISABLED'});
-  if(!account&&!['/api/review','/api/execute','/api/cancel','/api/plan','/api/memory/list','/api/memory/save','/api/memory/remove'].includes(req.url))return json(404,{error:'NOT_FOUND'});
+  if(!account&&!['/api/review','/api/execute','/api/cancel','/api/plan','/api/memory/list','/api/memory/search','/api/memory/save','/api/memory/remove'].includes(req.url))return json(404,{error:'NOT_FOUND'});
   if(req.headers['content-type']!=='application/json')return json(415,{error:'CONTENT_TYPE_DENIED'});
   if(!/^\d+$/.test(req.headers['content-length']??''))return json(411,{error:'LENGTH_REQUIRED'});
   if(Number(req.headers['content-length'])>limit)return json(413,{error:'BODY_TOO_LARGE'});
@@ -70,6 +71,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
    if(req.url.startsWith('/api/memory/')){
     if(!memory)return json(503,{error:'LOCAL_MEMORY_DISABLED'});
     if(req.url==='/api/memory/list'&&exact(body,[]))return json(200,{records:memory.list()});
+    if(req.url==='/api/memory/search'&&exact(body,['query']))return json(200,{records:memory.search(body.query,20)});
     if(req.url==='/api/memory/save'&&exact(body,['kind','title','body']))return json(200,{record:memory.save(body)});
     if(req.url==='/api/memory/remove'&&exact(body,['id','revision']))return json(200,{removed:memory.remove(body.id,body.revision)});
     return json(400,{error:'INVALID_MEMORY_REQUEST'});
@@ -77,10 +79,12 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
    if(planning)return json(409,{error:'PLANNER_BUSY'});
    if(req.url==='/api/plan'){
     if(!planner)return json(503,{error:'LOCAL_MODEL_DISABLED'});
-    if(!exact(body,['objective'])||typeof body.objective!=='string'||!body.objective.trim()||body.objective.length>2000||!body.objective.isWellFormed())return json(400,{error:'INVALID_OBJECTIVE'});
-    pending=null;planning=true;
+    if((!exact(body,['objective'])&&!exact(body,['objective','memoryRefs','consent']))||typeof body.objective!=='string'||!body.objective.trim()||body.objective.length>2000||!body.objective.isWellFormed())return json(400,{error:'INVALID_OBJECTIVE'});
+    pending=null;
+    const selected=Object.hasOwn(body,'memoryRefs')?JSON.parse(resolveSelectedMemory(memory,body.memoryRefs,body.consent)):null;
+    planning=true;
     try{
-     const proposal=await planner.plan(body.objective);
+     const proposal=await planner.plan(body.objective,selected);
      if(res.destroyed)return;
      if(proposal.status==='unsupported')return json(200,{state:'unsupported',reason:proposal.reason,executed:false});
      return json(200,{...review(proposal.mission),executed:false});
@@ -100,7 +104,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
    const result=runtime.execute(context,grant.grantId,mission);
    return json(200,{state:'completed',result});
   }catch(e){
-   const allowed=['INVALID_MISSION','INVALID_TASK','TOOL_DENIED','INVALID_INPUT','INVALID_REVIEW','BODY_TOO_LARGE','INVALID_MEMORY','MEMORY_CAPACITY','MEMORY_CONFLICT','MEMORY_NOT_FOUND','INVALID_MEMORY_ID','INVALID_REVISION'];
+   const allowed=['INVALID_MISSION','INVALID_TASK','TOOL_DENIED','INVALID_INPUT','INVALID_REVIEW','BODY_TOO_LARGE','INVALID_MEMORY','MEMORY_CAPACITY','MEMORY_CONFLICT','MEMORY_NOT_FOUND','INVALID_MEMORY_ID','INVALID_REVISION','INVALID_MEMORY_QUERY','MEMORY_CONSENT_REQUIRED','LOCAL_MEMORY_DISABLED','INVALID_CONTEXT_REFERENCE','CONTEXT_STALE','CONTEXT_TOO_LARGE','INVALID_CONTEXT'];
    return json(400,{error:allowed.includes(e.message)?e.message:'INVALID_REQUEST'});
   }
  });
