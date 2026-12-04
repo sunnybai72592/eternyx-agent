@@ -1,6 +1,6 @@
 # ETERNYX Agent — Genesis 0.1.0
 
-Standalone universal autonomous intelligence project. This first local slice is a deterministic mission executor, **not an AI model or production service**. It executes two real, read-only computation tools, checks output, and produces receipts. Objectives are descriptive; the caller supplies the task manifest explicitly. No external operations, network access, authentication, persistence, model inference, payments, scanning, shell execution or parallel workers are implemented.
+Standalone universal autonomous intelligence project. This first local slice is a deterministic mission executor, **not an AI model or production service**. It executes two real, read-only computation tools, checks output, and produces receipts. Objectives are descriptive; the caller supplies the task manifest explicitly. No external operations, authentication, persistence, payments, scanning, shell execution or parallel workers are implemented. Optional local-model planning is separate from execution.
 
 ## Run locally
 Node.js 22 and npm required. No third-party runtime dependencies.
@@ -24,3 +24,6 @@ See `docs/architecture.md` and `SECURITY.md` for the initial engineering contrac
 
 ## Sentinel authorization
 The local runtime now supports one-time mission-bound approvals, expiry and revocation. See [Sentinel design](docs/sentinel.md). The CLI still supports the original demo; do not expose these local APIs to untrusted clients.
+
+## Awakening
+Optional model-independent planning via a trusted local Ollama server. See [Awakening](docs/awakening.md). Plans await manual review; no automatic execution or paid providers. Actual model acceptance remains pending.
