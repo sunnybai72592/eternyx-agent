@@ -3,13 +3,16 @@ import {readFileSync} from 'node:fs';
 import {randomBytes,createHash} from 'node:crypto';
 import {createMissionRuntime,validateMission} from './core.mjs';
 import {createPlanner} from './planner.mjs';
-const assets=new Map([['/',['index.html','text/html; charset=utf-8']],['/app.js',['app.js','text/javascript; charset=utf-8']],['/presentation.js',['presentation.js','text/javascript; charset=utf-8']],['/history.js',['history.js','text/javascript; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
+import {createAccountPreview} from './account-preview.mjs';
+const assets=new Map([['/',['index.html','text/html; charset=utf-8']],['/app.js',['app.js','text/javascript; charset=utf-8']],['/presentation.js',['presentation.js','text/javascript; charset=utf-8']],['/history.js',['history.js','text/javascript; charset=utf-8']],['/account.js',['account.js','text/javascript; charset=utf-8']],['/account',['account.html','text/html; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
 const exact=(v,keys)=>v&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const limit=65536;
 const deny=code=>{throw Error(code);};
-export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,memoryStore=null}={}){
+export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,memoryStore=null,accountOptions=null}={}){
  if(!Number.isInteger(port)||port<0||port>65535)deny('INVALID_PORT');
+ if(accountOptions!==null&&(modelAdapter!==null||memoryStore!==null))deny('ACCOUNT_PREVIEW_ISOLATION');
+ const account=accountOptions===null?null:createAccountPreview({authOptions:accountOptions,clock});
  const content=new Map([...assets].map(([route,[file,type]])=>[route,{type,body:readFileSync(new URL('../web/'+file,import.meta.url))}]));
  const token=randomBytes(32).toString('hex');
  const context={actor:'local-operator',tenant:'local',resource:'local-compute'};
@@ -41,14 +44,21 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
     req.headers['sec-fetch-dest']==='document'&&req.headers['sec-fetch-user']==='?1';
   if(req.headers['sec-fetch-site']&&!['same-origin','none'].includes(req.headers['sec-fetch-site'])&&!userNavigation)return json(403,{error:'SITE_DENIED'});
   if(req.method==='GET'){
-   if(req.url==='/api/session')return json(200,{token,mode:planner?'local-model':'local-manual',planningEnabled:!!planner,memoryEnabled:!!memory,tools:['math.sum','text.stats']});
-   const asset=content.get(landing?'/':req.url);
+   if(req.url==='/api/session')return json(200,{token,accountPreview:!!account,mode:account?'account-preview':planner?'local-model':'local-manual',planningEnabled:!!planner,memoryEnabled:!!memory,tools:account?[]:['math.sum','text.stats']});
+   // Account preview mode serves only its own interface and shared stylesheet.
+   const route=landing?(account?'/account':'/'):req.url;
+   if(account&&!['/account','/account.js','/style.css'].includes(route))return json(404,{error:'NOT_FOUND'});
+   if(!account&&['/account','/account.js'].includes(route))return json(404,{error:'NOT_FOUND'});
+   const asset=content.get(route);
    if(!asset)return json(404,{error:'NOT_FOUND'});
    res.writeHead(200,{'Content-Type':asset.type});res.end(asset.body);return;
   }
   if(req.method!=='POST')return json(405,{error:'METHOD_DENIED'});
   if(req.headers.origin!==origin||req.headers['x-eternyx-token']!==token)return json(403,{error:'REQUEST_DENIED'});
-  if(!['/api/review','/api/execute','/api/cancel','/api/plan','/api/memory/list','/api/memory/save','/api/memory/remove'].includes(req.url))return json(404,{error:'NOT_FOUND'});
+  const accountRoutes=['/api/account/open','/api/account/sign-in','/api/account/status','/api/account/refresh','/api/account/sign-out'];
+  if(account&&!accountRoutes.includes(req.url))return json(403,{error:'WORKSPACE_LOCKED'});
+  if(!account&&accountRoutes.includes(req.url))return json(503,{error:'ACCOUNT_PREVIEW_DISABLED'});
+  if(!account&&!['/api/review','/api/execute','/api/cancel','/api/plan','/api/memory/list','/api/memory/save','/api/memory/remove'].includes(req.url))return json(404,{error:'NOT_FOUND'});
   if(req.headers['content-type']!=='application/json')return json(415,{error:'CONTENT_TYPE_DENIED'});
   if(!/^\d+$/.test(req.headers['content-length']??''))return json(411,{error:'LENGTH_REQUIRED'});
   if(Number(req.headers['content-length'])>limit)return json(413,{error:'BODY_TOO_LARGE'});
@@ -56,6 +66,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
    const chunks=[];let size=0;
    for await(const chunk of req){size+=chunk.length;if(size>limit)deny('BODY_TOO_LARGE');chunks.push(chunk);}
    const body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
+   if(account){const result=await account.handle(req.url,body);return json(result.status,result.body);}
    if(req.url.startsWith('/api/memory/')){
     if(!memory)return json(503,{error:'LOCAL_MEMORY_DISABLED'});
     if(req.url==='/api/memory/list'&&exact(body,[]))return json(200,{records:memory.list()});
@@ -96,5 +107,5 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
  server.maxConnections=16;
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
  host='127.0.0.1:'+server.address().port;origin='http://'+host;
- return {origin,close:()=>new Promise((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();})};
+ return {origin,close:()=>new Promise((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();account?.close();})};
 }

@@ -63,3 +63,6 @@ Opt-in server-only per-caller sign-in, PKCE confirmation, refresh and logout con
 
 ## Local AI planning workspace
 Optional Ollama-backed objective planning in the local browser, disabled by default. Proposals require existing explicit approval. See [local web](docs/local-web.md). No actual model acceptance yet.
+
+## Isolated account preview
+Opt-in account-only loopback interface, with all workspace actions locked. See [account preview](docs/account-preview.md). Not enabled by the ordinary web CLI.
