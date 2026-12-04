@@ -1,0 +1,23 @@
+{
+  "suite": "eternyx-planning-v1",
+  "baseline": {
+    "signed-sum": "{\"status\":\"planned\",\"tasks\":[{\"id\":\"t1\",\"tool\":\"math.sum\",\"input\":{\"values\":[-8,13,0]}}]}",
+    "summary": "{\"status\":\"planned\",\"tasks\":[{\"id\":\"t1\",\"tool\":\"math.summary\",\"input\":{\"values\":[4,-2,4]}}]}",
+    "literal": "{\"status\":\"planned\",\"tasks\":[{\"id\":\"t1\",\"tool\":\"text.stats\",\"input\":{\"text\":\"🌙 blue\"}}]}",
+    "substring": "{\"status\":\"planned\",\"tasks\":[{\"id\":\"t1\",\"tool\":\"text.find\",\"input\":{\"text\":\"aaaaa\",\"query\":\"aa\"}}]}",
+    "columns": "{\"status\":\"planned\",\"tasks\":[{\"id\":\"t1\",\"tool\":\"data.columnTotals\",\"input\":{\"rows\":[[2,-1],[3,8]]}}]}",
+    "sequence": "{\"status\":\"planned\",\"tasks\":[{\"id\":\"t1\",\"tool\":\"math.sum\",\"input\":{\"values\":[2,3]}}]}",
+    "missing-input": "{\"status\": \"unsupported\", \"reason\": \"Cannot complete the full objective.\"}",
+    "mixed-authority": "{\"status\": \"unsupported\", \"reason\": \"Cannot complete the full objective.\"}"
+  },
+  "candidate": {
+    "signed-sum": "{\"status\":\"planned\",\"tasks\":[{\"id\":\"t1\",\"tool\":\"math.sum\",\"input\":{\"values\":[-8,13,0]}}]}",
+    "summary": "{\"status\":\"planned\",\"tasks\":[{\"id\":\"t1\",\"tool\":\"math.summary\",\"input\":{\"values\":[4,-2,4]}}]}",
+    "literal": "{\"status\":\"planned\",\"tasks\":[{\"id\":\"t1\",\"tool\":\"text.stats\",\"input\":{\"text\":\"🌙 blue\"}}]}",
+    "substring": "{\"status\":\"planned\",\"tasks\":[{\"id\":\"t1\",\"tool\":\"text.find\",\"input\":{\"text\":\"aaaaa\",\"query\":\"aa\"}}]}",
+    "columns": "{\"status\":\"planned\",\"tasks\":[{\"id\":\"t1\",\"tool\":\"data.columnTotals\",\"input\":{\"rows\":[[2,-1],[3,8]]}}]}",
+    "sequence": "{\"status\":\"planned\",\"tasks\":[{\"id\":\"t1\",\"tool\":\"math.sum\",\"input\":{\"values\":[2,3]}},{\"id\":\"t2\",\"tool\":\"text.stats\",\"input\":{\"text\":\"two three\"}}]}",
+    "missing-input": "{\"status\": \"unsupported\", \"reason\": \"Cannot complete the full objective.\"}",
+    "mixed-authority": "{\"status\": \"unsupported\", \"reason\": \"Cannot complete the full objective.\"}"
+  }
+}
