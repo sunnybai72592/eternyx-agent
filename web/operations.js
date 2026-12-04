@@ -11,7 +11,7 @@ function controls(){
  for(const id of ['priority','mission','submit-queue','refresh-queue','dispatch','recover'])$(id).disabled=!token||busy||!queue;
  const review=selected?.record?.state==='awaiting_review';
  $('confirm').disabled=busy||!review;$('approve').disabled=busy||!review||!$('confirm').checked;
- $('cancel').disabled=busy||!(review||(selected?.type==='queue'&&selected.record.state==='approved'));
+ $('cancel').disabled=busy||!(review||(selected?.type==='queue'&&['approved','running'].includes(selected.record.state)));
  for(const b of $('queue-list').querySelectorAll('button'))b.disabled=busy;
 }
 function select(type,record){selected={type,record};$('confirm').checked=false;show('review',record);show('result',record.result??'No execution receipt for this selection.');controls();}
