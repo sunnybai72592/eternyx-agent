@@ -1,0 +1,64 @@
+{
+  "sellerId": "synthetic-seller",
+  "settlementId": "settlement-1",
+  "currency": "SAR",
+  "reportedPayoutMinor": 16700,
+  "orders": [
+    {
+      "id": "order-A",
+      "expectedNetMinor": 8000
+    },
+    {
+      "id": "order-B",
+      "expectedNetMinor": 5500
+    },
+    {
+      "id": "order-C",
+      "expectedNetMinor": 2000
+    }
+  ],
+  "transactions": [
+    {
+      "id": "t1",
+      "orderId": "order-A",
+      "kind": "sale",
+      "amountMinor": 10000
+    },
+    {
+      "id": "t2",
+      "orderId": "order-A",
+      "kind": "fee",
+      "amountMinor": -2000
+    },
+    {
+      "id": "t3",
+      "orderId": "order-B",
+      "kind": "sale",
+      "amountMinor": 8000
+    },
+    {
+      "id": "t4",
+      "orderId": "order-B",
+      "kind": "refund",
+      "amountMinor": -1000
+    },
+    {
+      "id": "t5",
+      "orderId": "order-B",
+      "kind": "fee",
+      "amountMinor": -1000
+    },
+    {
+      "id": "t6",
+      "orderId": "order-unknown",
+      "kind": "sale",
+      "amountMinor": 2000
+    },
+    {
+      "id": "t7",
+      "orderId": null,
+      "kind": "adjustment",
+      "amountMinor": 500
+    }
+  ]
+}
