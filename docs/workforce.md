@@ -1,0 +1,11 @@
+# Workforce: bounded local mission coordinator
+
+A single trusted local operator can submit independent objectives, queue up to 16 retained missions by default, and allow two overlapping planning calls by default (configurable 1–4; max retained 32). Queue priority 0–2 applies only to waiting jobs; FIFO within a priority. Active work is not preempted. Each mission owns its own planner, Sentinel grants and verified execution receipts. Nothing executes automatically. Explicitly inspect the exact proposed inputs, approve the digest and execute the selected mission. Failure and cancellation do not propagate to other missions.
+
+The coordinator counts active provider calls until they settle, including cancelled calls. It does not promise cancellation of the actual model request or immediate slot reclamation; trusted adapters must settle and the existing local Ollama adapter has a deadline. Terminal records can be explicitly forgotten after the provider settles. waitForPlan waits for actual planning settlement, not mission execution. Retention is in memory; restart loses everything.
+
+## Boundaries
+This is concurrent asynchronous planning, not parallel CPU workers, a dynamic specialist agent team, authenticated multi-tenant service, durable job queue, or autonomous business system. Computation tools are synchronous and restricted to the existing two local tools. No real model acceptance, cloud provider, database, payment, browser or cybersecurity tool is enabled by this change. CI uses controllable synthetic model responses and genuine local execution. Next: dependency graph, worker-thread execution and durable ownership/lease contracts before cloud deployment.
+
+## API
+Import createWorkforce from src/workforce.mjs. Pass a trusted adapter and local context with actor, tenant and resource=local-compute. submit(objective,{priority}) returns an ID. waitForPlan(id) yields a review snapshot. inspect(id) and status() return detached copies. approve(id,reviewHash,ttlMs) and execute(id) are separate trusted calls. cancel(id) stops a queued mission or discards a late plan, and forget(id) removes settled terminal records. The caller must not expose these methods as an unauthenticated remote API.
