@@ -1,0 +1,79 @@
+{
+  "businessId": "synthetic-store",
+  "asOf": "2026-12-04",
+  "currency": "SAR",
+  "inventory": [
+    {
+      "sku": "A",
+      "availableUnits": 10,
+      "reorderPoint": 5
+    },
+    {
+      "sku": "B",
+      "availableUnits": 2,
+      "reorderPoint": 3
+    }
+  ],
+  "orders": [
+    {
+      "id": "O1",
+      "status": "fulfilled",
+      "lines": [
+        {
+          "sku": "A",
+          "quantity": 4,
+          "unitPriceMinor": 2500,
+          "unitCostMinor": 1500
+        },
+        {
+          "sku": "B",
+          "quantity": 2,
+          "unitPriceMinor": 1000,
+          "unitCostMinor": 1200
+        }
+      ]
+    },
+    {
+      "id": "O2",
+      "status": "unallocated",
+      "lines": [
+        {
+          "sku": "A",
+          "quantity": 3,
+          "unitPriceMinor": 2500,
+          "unitCostMinor": 1500
+        },
+        {
+          "sku": "B",
+          "quantity": 5,
+          "unitPriceMinor": 1000,
+          "unitCostMinor": 1200
+        }
+      ]
+    },
+    {
+      "id": "O3",
+      "status": "allocated",
+      "lines": [
+        {
+          "sku": "A",
+          "quantity": 2,
+          "unitPriceMinor": 2500,
+          "unitCostMinor": 1500
+        }
+      ]
+    },
+    {
+      "id": "O4",
+      "status": "cancelled",
+      "lines": [
+        {
+          "sku": "B",
+          "quantity": 10,
+          "unitPriceMinor": 1000,
+          "unitCostMinor": 1200
+        }
+      ]
+    }
+  ]
+}
