@@ -81,3 +81,56 @@ test('cross-site POST stays denied even with correct origin, token and navigatio
  assert.equal((await post('/api/execute',approve(p),navigation)).status,403);
  assert.equal((await post('/api/execute',approve(p))).status,200);
 });
+
+const sumModel={generate:async()=>JSON.stringify({status:'planned',tasks:mission.tasks})};
+test('model planning disabled by default, manual tools remain available',async t=>{
+ const {s,post,review,approve}=await fixture(t);
+ assert.equal((await (await fetch(s.origin+'/api/session')).json()).planningEnabled,false);
+ assert.equal((await post('/api/plan',{objective:'sum'})).status,503);
+ assert.equal((await post('/api/execute',approve(await review()))).status,200);
+});
+test('model proposal uses existing explicit approval and verified execution',async t=>{
+ const {s,post,approve}=await fixture(t,{modelAdapter:sumModel});
+ assert.equal((await (await fetch(s.origin+'/api/session')).json()).planningEnabled,true);
+ const r=await post('/api/plan',{objective:'sum'});assert.equal(r.status,200);
+ const p=await r.json();assert.equal(p.executed,false);assert.equal(p.state,'awaiting_review');assert.deepEqual(p.mission,mission);
+ assert.equal((await post('/api/execute',{...approve(p),confirmation:'no'})).status,403);
+ const done=await (await post('/api/execute',approve(p))).json();assert.equal(done.result.receipts[0].output.sum,45);
+ assert.equal((await post('/api/execute',approve(p))).status,409);
+});
+test('unsupported model request invalidates earlier review without execution',async t=>{
+ const {post,review,approve}=await fixture(t,{modelAdapter:{generate:async()=>JSON.stringify({status:'unsupported',reason:'Not supported'})}});
+ const p=await review();const r=await (await post('/api/plan',{objective:'external action'})).json();
+ assert.deepEqual(r,{state:'unsupported',reason:'Not supported',executed:false});
+ assert.equal((await post('/api/execute',approve(p))).status,409);
+});
+test('malicious or malformed model output fails closed',async t=>{
+ for(const raw of ['invalid',JSON.stringify({status:'planned',tasks:[{id:'a',tool:'shell.exec',input:{}}]})]){
+  const {post,review,approve}=await fixture(t,{modelAdapter:{generate:async()=>raw}});
+  const p=await review();assert.equal((await post('/api/plan',{objective:'attempt'})).status,502);assert.equal((await post('/api/execute',approve(p))).status,409);
+ }
+});
+test('planning endpoint rejects invalid token, foreign origin and unexpected input',async t=>{
+ let calls=0;const {post}=await fixture(t,{modelAdapter:{generate:async()=>{calls++;return '{}';}}});
+ assert.equal((await post('/api/plan',{objective:'sum'},{'X-Eternyx-Token':'bad'})).status,403);
+ assert.equal((await post('/api/plan',{objective:'sum'},{Origin:'https://evil.test'})).status,403);
+ assert.equal((await post('/api/plan',{objective:'sum'},navigation)).status,403);
+ for(const body of [{objective:''},{objective:'x'.repeat(2001)},{objective:'sum',tool:'shell.exec'}])assert.equal((await post('/api/plan',body)).status,400);
+ assert.equal(calls,0);
+});
+test('overlapping plan, review and execute requests fail while planning',async t=>{
+ let release,entered;const gate=new Promise(r=>{release=r;}),started=new Promise(r=>{entered=r;});
+ const {post,review,approve}=await fixture(t,{modelAdapter:{generate:async()=>{entered();await gate;return sumModel.generate();}}});
+ const old=await review();const running=post('/api/plan',{objective:'sum'});await started;
+ try{
+  assert.equal((await post('/api/plan',{objective:'sum'})).status,409);
+  assert.equal((await post('/api/review',mission)).status,409);
+  assert.equal((await post('/api/execute',approve(old))).status,409);
+ }finally{release();}
+ const p=await (await running).json();assert.equal(p.state,'awaiting_review');assert.equal((await post('/api/execute',approve(old))).status,409);assert.equal((await post('/api/execute',approve(p))).status,200);
+});
+test('planning provider failure does not disclose underlying details and releases busy state',async t=>{
+ let n=0;const {post}=await fixture(t,{modelAdapter:{generate:async()=>{if(n++===0)throw Error('private provider data');return sumModel.generate();}}});
+ const failed=await post('/api/plan',{objective:'sum'});assert.equal(failed.status,502);assert.deepEqual(await failed.json(),{error:'MODEL_PLAN_FAILED'});
+ assert.equal((await post('/api/plan',{objective:'sum'})).status,200);
+});
