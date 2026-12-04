@@ -1,9 +1,9 @@
 # ETERNYX Agent — Genesis 0.1.0
 
-Standalone universal autonomous intelligence project. This first local slice is a deterministic mission executor, **not an AI model or production service**. It executes two real, read-only computation tools, checks output, and produces receipts. Objectives are descriptive; the caller supplies the task manifest explicitly. No external operations, authentication, persistence, payments, scanning, shell execution are implemented. Optional local-model planning is separate from execution.
+Standalone universal autonomous intelligence project. This first local slice is a deterministic mission executor, **not an AI model or production service**. It executes two real, read-only computation tools, checks output, and produces receipts. Objectives are descriptive; the caller supplies the task manifest explicitly. No external operations, authentication, hosted persistence, payments, scanning, shell execution are implemented. Optional local-model planning is separate from execution.
 
 ## Run locally
-Node.js 22 and npm required. No third-party runtime dependencies.
+Node.js 22.13+ (latest 22.x patch recommended) and npm required. No third-party runtime dependencies.
 
 ```sh
 npm ci --ignore-scripts
@@ -36,3 +36,6 @@ The bounded local coordinator supports overlapping planning, queued priorities, 
 
 ## Parallel graph execution
 Fixed local worker threads run reviewed dependency graphs with bounded concurrency, cancellation and parent receipt checks. See [parallel graph](docs/parallel-graph.md). Not a general code sandbox or hosted runtime.
+
+## Persistent memory
+Explicit local SQLite storage for notes, preferences, knowledge, procedures and projects, with scope checks, quotas, search, revision control and deletion. See [memory](docs/memory.md). No automatic retention or hosted authentication.

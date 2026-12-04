@@ -1,0 +1,96 @@
+import { DatabaseSync } from 'node:sqlite';
+import { randomUUID } from 'node:crypto';
+
+const APP_ID=1163152728;
+const MAX_SCOPE=128,MAX_TOTAL=512,MAX_BYTES=2*1024*1024;
+const kinds=Object.freeze(['note','preference','knowledge','procedure','project']);
+const deny=code=>{throw Error(code);};
+const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+const label=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(v);
+const idOk=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
+const text=(v,max)=>typeof v==='string'&&v.trim().length>0&&v.length<=max&&v.isWellFormed()&&!v.includes('\0')&&Buffer.byteLength(v,'utf8')<=max;
+const clean=r=>r?{id:r.id,kind:r.kind,title:r.title,body:r.body,revision:r.revision,createdAt:r.created_at,updatedAt:r.updated_at}:null;
+function checkEntry(v){
+ if(!exact(v,['kind','title','body'])||!kinds.includes(v.kind)||!text(v.title,160)||!text(v.body,4096))deny('INVALID_MEMORY');
+ return Buffer.byteLength(v.title,'utf8')+Buffer.byteLength(v.body,'utf8');
+}
+// Trusted local store. Context labels are not authentication. The caller must
+// supply a dedicated private database path outside the repository.
+export function openMemoryStore(path,{clock=Date.now}={}){
+ if(typeof path!=='string'||!path.trim()||path===':memory:'||path.includes('\0'))deny('INVALID_MEMORY_PATH');
+ const db=new DatabaseSync(path,{allowExtension:false,enableDoubleQuotedStringLiterals:false});
+ let closed=false;
+ function transaction(fn){
+  db.exec('BEGIN IMMEDIATE');
+  try{const result=fn();db.exec('COMMIT');return result;}
+  catch(e){db.exec('ROLLBACK');throw e;}
+ }
+ try{
+  db.exec('PRAGMA busy_timeout=2000; PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON;');
+  transaction(()=>{
+   const app=db.prepare('PRAGMA application_id').get().application_id;
+   const version=db.prepare('PRAGMA user_version').get().user_version;
+   if(app===0&&version===0){
+    if(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get().n!==0)deny('FOREIGN_DATABASE');
+    db.exec('CREATE TABLE memory (id TEXT PRIMARY KEY, actor TEXT NOT NULL, tenant TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, body TEXT NOT NULL, bytes INTEGER NOT NULL CHECK(bytes>0), revision INTEGER NOT NULL CHECK(revision>0), created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL) STRICT; CREATE INDEX memory_scope ON memory(tenant,actor,updated_at,id); PRAGMA application_id=1163152728; PRAGMA user_version=1;');
+   }else if(app!==APP_ID||version!==1)deny('UNSUPPORTED_MEMORY_SCHEMA');
+   if(db.prepare('PRAGMA quick_check').get().quick_check!=='ok')deny('MEMORY_INTEGRITY_FAILED');
+  });
+ }catch(e){db.close();throw e;}
+ const checkOpen=()=>{if(closed)deny('MEMORY_CLOSED');};
+ const time=()=>{const n=clock();if(!Number.isSafeInteger(n)||n<0)deny('INVALID_CLOCK');return n;};
+ const select=db.prepare('SELECT * FROM memory WHERE tenant=? AND actor=? AND id=?');
+ const scoped=db.prepare('SELECT * FROM memory WHERE tenant=? AND actor=? ORDER BY updated_at DESC,id ASC');
+ const count=db.prepare('SELECT count(*) AS n,coalesce(sum(bytes),0) AS bytes FROM memory');
+ const scopeCount=db.prepare('SELECT count(*) AS n FROM memory WHERE tenant=? AND actor=?');
+ function scope(context){
+  checkOpen();
+  if(!exact(context,['actor','tenant'])||!label(context.actor)||!label(context.tenant))deny('INVALID_MEMORY_SCOPE');
+  const {tenant,actor}=context;
+  function row(id){checkOpen();if(!idOk(id))deny('INVALID_MEMORY_ID');return select.get(tenant,actor,id);}
+  function save(entry){
+   checkOpen();const bytes=checkEntry(entry);
+   return transaction(()=>{
+    const total=count.get();
+    if(total.n>=MAX_TOTAL||scopeCount.get(tenant,actor).n>=MAX_SCOPE||total.bytes+bytes>MAX_BYTES)deny('MEMORY_CAPACITY');
+    const id=randomUUID(),now=time();
+    db.prepare('INSERT INTO memory(id,actor,tenant,kind,title,body,bytes,revision,created_at,updated_at) VALUES(?,?,?,?,?,?,?,1,?,?)').run(id,actor,tenant,entry.kind,entry.title,entry.body,bytes,now,now);
+    return clean(row(id));
+   });
+  }
+  function update(id,revision,entry){
+   checkOpen();const bytes=checkEntry(entry);
+   if(!Number.isSafeInteger(revision)||revision<1)deny('INVALID_REVISION');
+   return transaction(()=>{
+    const old=row(id);if(!old)deny('MEMORY_NOT_FOUND');
+    if(old.revision!==revision)deny('MEMORY_CONFLICT');
+    if(count.get().bytes-old.bytes+bytes>MAX_BYTES)deny('MEMORY_CAPACITY');
+    const now=time();if(now<old.updated_at)deny('INVALID_CLOCK');
+    db.prepare('UPDATE memory SET kind=?,title=?,body=?,bytes=?,revision=revision+1,updated_at=? WHERE tenant=? AND actor=? AND id=?').run(entry.kind,entry.title,entry.body,bytes,now,tenant,actor,id);
+    return clean(row(id));
+   });
+  }
+  function list(){checkOpen();return scoped.all(tenant,actor).map(clean);}
+  function search(query,limit=20){
+   checkOpen();
+   if(!text(query,256)||!Number.isSafeInteger(limit)||limit<1||limit>50)deny('INVALID_MEMORY_QUERY');
+   const q=query.toLowerCase();
+   return list().filter(r=>r.title.toLowerCase().includes(q)||r.body.toLowerCase().includes(q)).slice(0,limit);
+  }
+  function remove(id,revision){
+   checkOpen();if(!Number.isSafeInteger(revision)||revision<1)deny('INVALID_REVISION');
+   return transaction(()=>{
+    const old=row(id);if(!old)deny('MEMORY_NOT_FOUND');
+    if(old.revision!==revision)deny('MEMORY_CONFLICT');
+    db.prepare('DELETE FROM memory WHERE tenant=? AND actor=? AND id=?').run(tenant,actor,id);
+    return true;
+   });
+  }
+  function clear(){
+   checkOpen();return transaction(()=>Number(db.prepare('DELETE FROM memory WHERE tenant=? AND actor=?').run(tenant,actor).changes));
+  }
+  return Object.freeze({save,get:id=>clean(row(id)),update,list,search,remove,clear,export:()=>({version:1,records:list()})});
+ }
+ function close(){if(!closed){db.close();closed=true;}}
+ return Object.freeze({scope,close});
+}
