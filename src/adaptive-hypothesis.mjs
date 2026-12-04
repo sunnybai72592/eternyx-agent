@@ -18,7 +18,7 @@ function predict(rule,h){
  const a=h.at(-3),b=h.at(-2),c=h.at(-1);
  switch(rule){
   case 'last':return c;
-  case 'mean3':return Math.round((a+b+c)/3);
+  case 'mean3':return Math.round((a+b+c)/3)||0;
   case 'median3':return [a,b,c].sort((x,y)=>x-y)[1];
   case 'trend':return bounded(2*c-b);
   default:deny('HYPOTHESIS_UNKNOWN_RULE');

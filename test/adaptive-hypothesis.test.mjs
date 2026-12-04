@@ -30,7 +30,7 @@ test('each prediction is reconstructed from only earlier observations',()=>{
   let sum=0,max=0;
   for(const e of s.evidence){
    const h=a.slice(e.index-3,e.index),[x,y,z]=h;
-   const expected={last:z,mean3:Math.round((x+y+z)/3),median3:[...h].sort((m,n)=>m-n)[1],trend:Math.max(-1000000,Math.min(1000000,2*z-y))}[s.rule];
+   const expected={last:z,mean3:Math.round((x+y+z)/3)||0,median3:[...h].sort((m,n)=>m-n)[1],trend:Math.max(-1000000,Math.min(1000000,2*z-y))}[s.rule];
    assert.equal(e.prediction,expected);assert.equal(e.actual,a[e.index]);assert.equal(e.absoluteError,Math.abs(expected-a[e.index]));
    sum+=e.absoluteError;max=Math.max(max,e.absoluteError);
   }
@@ -63,4 +63,13 @@ test('expiry, cancellation and tampered receipt fail closed',()=>{
  const y=open(),a=y.prepare(trend()),done=y.execute(approve(a)),fake=structuredClone(done.result);
  fake.report.candidateNextPrediction=999;const {resultHash,...body}=fake;fake.resultHash=createHash('sha256').update(JSON.stringify(body)).digest('hex');
  assert.equal(y.verifyReceipt(fake),false);assert.equal(verifyHypothesisReport(trend(),fake.report),false);
+});
+
+test('negative-zero rounding is canonical and JSON receipt roundtrip remains verifiable',()=>{
+ const input={observations:[-1,0,0,0,-1,0,0,0,-1,0,0,0],validationStart:8};
+ const report=evaluateHypotheses(input);
+ assert.equal(report.calibration.find(s=>s.rule==='mean3').evidence[0].prediction,0);
+ assert.equal(verifyHypothesisReport(input,JSON.parse(JSON.stringify(report))),true);
+ const r=open(),p=r.prepare(input),done=r.execute(approve(p));
+ assert.equal(r.verifyReceipt(JSON.parse(JSON.stringify(done.result))),true);
 });
