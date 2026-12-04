@@ -62,3 +62,26 @@ export function launchTestDriver(command, args, {startupMs=10000}={}) {
   }
   return Object.freeze({ready,stop});
 }
+
+// Retry only the pre-assertion browser bootstrap. Never retry a browser
+// journey or its assertions. A failed driver must be cleaned up before retry.
+export async function startTestBrowser(launch,createSession,{signal,onRetry=()=>{}}={}){
+  for(let attempt=1;attempt<=2;attempt++){
+    signal?.throwIfAborted();
+    const driver=launch();
+    try{
+      const endpoint=await driver.ready;
+      signal?.throwIfAborted();
+      const sessionId=await createSession(endpoint);
+      if(typeof sessionId!=='string'||!sessionId)throw Error('BROWSER_SESSION_MISSING');
+      signal?.throwIfAborted();
+      return {driver,endpoint,sessionId};
+    }catch(error){
+      // Do not create a replacement if cleanup itself is unsuccessful.
+      await driver.stop();
+      signal?.throwIfAborted();
+      if(attempt===2)throw error;
+      onRetry(error);
+    }
+  }
+}
