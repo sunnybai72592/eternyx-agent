@@ -27,3 +27,6 @@ The local runtime now supports one-time mission-bound approvals, expiry and revo
 
 ## Awakening
 Optional model-independent planning via a trusted local Ollama server. See [Awakening](docs/awakening.md). Plans await manual review; no automatic execution or paid providers. Actual model acceptance remains pending.
+
+## Mission lifecycle
+The opt-in interactive `npm run mission -- "objective"` command reviews a model proposal before granting local execution. See [mission lifecycle](docs/mission-lifecycle.md). No live model acceptance or hosted operation is implied.
