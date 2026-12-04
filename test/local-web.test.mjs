@@ -41,3 +41,43 @@ test('unknown tool and oversized body denied',async t=>{
 test('text analysis through browser API',async t=>{
  const {post,approve}=await fixture(t);const p=await (await post('/api/review',{objective:'count words',tasks:[{id:'a',tool:'text.stats',input:{text:'two words'}}]})).json();const r=await (await post('/api/execute',approve(p))).json();assert.equal(r.result.receipts[0].output.words,2);
 });
+
+async function rawGet(origin,path,headers={}){
+ return new Promise((resolve,reject)=>{
+  http.get(origin+path,{headers},r=>{
+   const chunks=[];r.on('data',c=>chunks.push(c));r.on('end',()=>resolve({status:r.statusCode,headers:r.headers,body:Buffer.concat(chunks).toString('utf8')}));
+  }).on('error',reject);
+ });
+}
+const navigation={'Sec-Fetch-Site':'cross-site','Sec-Fetch-Mode':'navigate','Sec-Fetch-Dest':'document','Sec-Fetch-User':'?1'};
+test('user-clicked cross-site landing opens the actual frontend with known tracking query',async t=>{
+ const {s}=await fixture(t);
+ for(const path of ['/','/?utm_source=chatgpt.com']){
+  const r=await rawGet(s.origin,path,navigation);
+  assert.equal(r.status,200);assert.match(r.body,/Mission control/i);
+  assert.equal(r.headers['cross-origin-opener-policy'],'same-origin');
+  assert.equal(r.headers['x-frame-options'],'DENY');
+ }
+});
+test('direct address with tracking parameter also resolves static landing',async t=>{
+ const {s}=await fixture(t);
+ assert.equal((await rawGet(s.origin,'/?utm_source=chatgpt.com',{'Sec-Fetch-Site':'none'})).status,200);
+ assert.equal((await rawGet(s.origin,'/?unknown=1',{'Sec-Fetch-Site':'none'})).status,404);
+});
+test('cross-site iframe, fetch and automatic navigation cannot load landing',async t=>{
+ const {s}=await fixture(t);
+ for(const headers of [{...navigation,'Sec-Fetch-Dest':'iframe'},{...navigation,'Sec-Fetch-Mode':'cors'},{...navigation,'Sec-Fetch-User':'?0'}]){
+  assert.equal((await rawGet(s.origin,'/',headers)).status,403);
+ }
+});
+test('cross-site navigation exception never exposes API or other assets',async t=>{
+ const {s}=await fixture(t);
+ for(const path of ['/api/session','/api/session?utm_source=chatgpt.com','/app.js','/style.css','/?unknown=1']){
+  const r=await rawGet(s.origin,path,navigation);assert.equal(r.status,403);assert.deepEqual(JSON.parse(r.body),{error:'SITE_DENIED'});
+ }
+});
+test('cross-site POST stays denied even with correct origin, token and navigation headers',async t=>{
+ const {post,review,approve}=await fixture(t);const p=await review();
+ assert.equal((await post('/api/execute',approve(p),navigation)).status,403);
+ assert.equal((await post('/api/execute',approve(p))).status,200);
+});
