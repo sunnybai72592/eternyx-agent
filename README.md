@@ -39,3 +39,6 @@ Fixed local worker threads run reviewed dependency graphs with bounded concurren
 
 ## Persistent memory
 Explicit local SQLite storage for notes, preferences, knowledge, procedures and projects, with scope checks, quotas, search, revision control and deletion. See [memory](docs/memory.md). No automatic retention or hosted authentication.
+
+## Local web workspace
+Run `npm run web` and open http://127.0.0.1:4173 for a functional local mission review and execution UI. See [local web](docs/local-web.md). Do not expose the local server publicly.

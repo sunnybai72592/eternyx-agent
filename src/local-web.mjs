@@ -1,0 +1,69 @@
+import {createServer} from 'node:http';
+import {readFileSync} from 'node:fs';
+import {randomBytes,createHash} from 'node:crypto';
+import {createMissionRuntime,validateMission} from './core.mjs';
+const assets=new Map([['/',['index.html','text/html; charset=utf-8']],['/app.js',['app.js','text/javascript; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
+const exact=(v,keys)=>v&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const limit=65536;
+const deny=code=>{throw Error(code);};
+export async function startLocalWeb({port=4173,clock=Date.now}={}){
+ if(!Number.isInteger(port)||port<0||port>65535)deny('INVALID_PORT');
+ const content=new Map([...assets].map(([route,[file,type]])=>[route,{type,body:readFileSync(new URL('../web/'+file,import.meta.url))}]));
+ const token=randomBytes(32).toString('hex');
+ const context={actor:'local-operator',tenant:'local',resource:'local-compute'};
+ let pending=null;
+ let origin,host;
+ const server=createServer({requestTimeout:10000,headersTimeout:5000},async(req,res)=>{
+  res.setHeader('Cache-Control','no-store');
+  res.setHeader('X-Content-Type-Options','nosniff');
+  res.setHeader('X-Frame-Options','DENY');
+  res.setHeader('Referrer-Policy','no-referrer');
+  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
+  const json=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value));};
+  if(req.headers.host!==host)return json(403,{error:'HOST_DENIED'});
+  if(req.headers['sec-fetch-site']&& !['same-origin','none'].includes(req.headers['sec-fetch-site']))return json(403,{error:'SITE_DENIED'});
+  if(req.method==='GET'){
+   if(req.url==='/api/session')return json(200,{token,mode:'local-manual',tools:['math.sum','text.stats']});
+   const asset=content.get(req.url);
+   if(!asset)return json(404,{error:'NOT_FOUND'});
+   res.writeHead(200,{'Content-Type':asset.type});res.end(asset.body);return;
+  }
+  if(req.method!=='POST')return json(405,{error:'METHOD_DENIED'});
+  if(req.headers.origin!==origin||req.headers['x-eternyx-token']!==token)return json(403,{error:'REQUEST_DENIED'});
+  if(!['/api/review','/api/execute','/api/cancel'].includes(req.url))return json(404,{error:'NOT_FOUND'});
+  if(req.headers['content-type']!=='application/json')return json(415,{error:'CONTENT_TYPE_DENIED'});
+  if(!/^\d+$/.test(req.headers['content-length']??''))return json(411,{error:'LENGTH_REQUIRED'});
+  if(Number(req.headers['content-length'])>limit)return json(413,{error:'BODY_TOO_LARGE'});
+  try{
+   const chunks=[];let size=0;
+   for await(const chunk of req){size+=chunk.length;if(size>limit)deny('BODY_TOO_LARGE');chunks.push(chunk);}
+   const body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
+   if(req.url==='/api/review'){
+    validateMission(body);
+    // A new review invalidates the old one. No grant until explicit approval.
+    const reviewHash=digest(body),reviewId=randomBytes(16).toString('hex');
+    pending={mission:body,reviewHash,reviewId,createdAt:clock()};
+    return json(200,{state:'awaiting_review',mission:body,reviewHash,reviewId});
+   }
+   if(!exact(body,req.url==='/api/execute'?['reviewId','reviewHash','confirmation']:['reviewId','reviewHash']))deny('INVALID_REVIEW');
+   if(!pending||body.reviewId!==pending.reviewId||body.reviewHash!==pending.reviewHash)return json(409,{error:'REVIEW_MISMATCH'});
+   const now=clock();
+   if(now<pending.createdAt||now-pending.createdAt>=300000){pending=null;return json(409,{error:'REVIEW_EXPIRED'});}
+   if(req.url==='/api/cancel'){pending=null;return json(200,{state:'cancelled'});}
+   if(body.confirmation!=='APPROVE '+pending.reviewHash)return json(403,{error:'APPROVAL_REQUIRED'});
+   const mission=pending.mission;pending=null;
+   const runtime=createMissionRuntime({clock});
+   const grant=runtime.approve(context,mission);
+   const result=runtime.execute(context,grant.grantId,mission);
+   return json(200,{state:'completed',result});
+  }catch(e){
+   const allowed=['INVALID_MISSION','INVALID_TASK','TOOL_DENIED','INVALID_INPUT','INVALID_REVIEW','BODY_TOO_LARGE'];
+   return json(400,{error:allowed.includes(e.message)?e.message:'INVALID_REQUEST'});
+  }
+ });
+ server.maxConnections=16;
+ await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
+ host='127.0.0.1:'+server.address().port;origin='http://'+host;
+ return {origin,close:()=>new Promise((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();})};
+}
