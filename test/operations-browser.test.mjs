@@ -3,11 +3,19 @@ import { launchTestDriver, startTestBrowser } from './helpers/browser-driver.mjs
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { startLocalWeb } from '../src/local-web.mjs';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {openOperatingCycles} from '../src/operating-cycles.mjs';
+import {operatingCycleScope} from '../src/operations-api.mjs';
 
 const enabled = process.env.GITHUB_ACTIONS === 'true' || process.env.ETERNYX_BROWSER_TEST === '1';
 test('Chrome operator reviews, authorizes and cancels at desktop and phone widths', { skip: !enabled, timeout: 150000 }, async t => {
-  const web = await startLocalWeb({port: 0});
-  t.after(() => web.close());
+  const dir=mkdtempSync(join(tmpdir(),'cycle-browser-')),path=join(dir,'cycles.sqlite');
+  let time=1000,store=null,web=null;
+  t.after(async()=>{try{await web?.close();}finally{store?.close();rmSync(dir,{recursive:true,force:true});}});
+  const reopen=async()=>{store=openOperatingCycles(path,{mode:'offline-review',scope:operatingCycleScope(),clock:()=>time});web=await startLocalWeb({port:0,cycleStore:store});};
+  await reopen();
   async function request(endpoint,path,method,body,budget,signal){
     const response=await fetch(endpoint+path,{
       method,headers:{'Content-Type':'application/json'},body:body&&JSON.stringify(body),
@@ -70,6 +78,41 @@ test('Chrome operator reviews, authorizes and cancels at desktop and phone width
       await wait("return document.querySelector('#review').textContent.includes('\"cancelled\"')");
       assert.equal(await script("return document.querySelector('#approve').disabled"),true);
     }
+    // Exercise actual cycle controls in the same browser session. Never retry
+    // assertions. A new server issues a new local session token after reopening.
+    await command(session+'/window/rect','POST',{width:1280,height:850});
+    await activate('#submit-cycle',true);
+    await wait("return !document.querySelector('#confirm').disabled");
+    const pending=await script("return JSON.parse(document.querySelector('#review').textContent)");
+    assert.equal(pending.state,'awaiting_review');assert.equal(pending.result,null);
+    await activate('#confirm');
+    assert.equal(await script("return document.querySelector('#confirm').checked"),true);
+    await web.close();store.close();await reopen();
+    await command(session+'/window/rect','POST',{width:390,height:850});
+    await command(session+'/url','POST',{url:web.origin+'/operations'});
+    await wait("return document.querySelector('#status').textContent === 'Local runtime ready.'");
+    await activate('#cycle-list button',true);
+    await wait("return !document.querySelector('#confirm').disabled");
+    const reopened=await script("return JSON.parse(document.querySelector('#review').textContent)");
+    assert.equal(reopened.reviewHash,pending.reviewHash);assert.equal(reopened.eventId,pending.eventId);
+    assert.equal(await script("return document.querySelector('#confirm').checked"),false);
+    assert.equal(await script("return document.querySelector('#approve').disabled"),true);
+    await activate('#confirm');await activate('#approve',true);
+    await wait("return !document.querySelector('#refresh-cycles').disabled && document.querySelector('#review').textContent.includes('\"completed\"')");
+    const cycle=await script("return JSON.parse(document.querySelector('#result').textContent)");
+    assert.equal(cycle.workflow.selectedCount,4);assert.equal(cycle.externalActions,false);
+    await activate('#submit-cycle',true);await wait("return !document.querySelector('#confirm').disabled");
+    await activate('#confirm');time+=300000;
+    await activate('#approve',true);
+    await wait("return document.querySelector('#status').textContent === 'CYCLE_INACTIVE'");
+    assert.equal(await script("return document.querySelector('#confirm').checked"),false);
+    assert.equal(await script("return document.querySelector('#approve').disabled"),true);
+    await activate('#refresh-cycles',true);await wait("return !document.querySelector('#refresh-cycles').disabled && document.querySelector('#cycle-list').textContent.includes('expired')");
+    // Select the second history entry explicitly: no stale completed receipt.
+    await activate('#cycle-list > div:nth-child(2) button',true);
+    await wait("return !document.querySelector('#refresh-cycles').disabled && document.querySelector('#review').textContent.includes('\"expired\"')");
+    assert.equal(await script("return document.querySelector('#result').textContent.includes('No execution receipt')"),true);
+    assert.equal(await script("return document.querySelector('#approve').disabled"),true);
   } finally {
     try { await command(session,'DELETE'); }
     finally { await driver.stop(); }
