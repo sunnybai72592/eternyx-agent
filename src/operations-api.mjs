@@ -1,3 +1,4 @@
+import {isDeepStrictEqual} from 'node:util';
 import {recommendCapability} from './capability-selector.mjs';
 import {createIntelligenceOS} from './intelligence-os.mjs';
 import security from '../examples/security-snapshot.json' with { type: 'json' };
@@ -19,20 +20,40 @@ const examples = {
 };
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const deny=()=>{throw Error('INVALID_OPERATIONS_REQUEST');};
-export function createOperations({clock=Date.now,queueStore=null}={}){
+export const operatingCycleScope=()=>({actor:'local-operator',tenant:'local',businessId:'synthetic-store',sellerId:'synthetic-seller',assetId:'synthetic-web'});
+export function createOperations({clock=Date.now,queueStore=null,cycleStore=null}={}){
  const scope={actor:'local-operator',tenant:'local',businessId:'synthetic-store',sellerId:'synthetic-seller'};
+ if(cycleStore!==null&&!isDeepStrictEqual(cycleStore.scope(),operatingCycleScope()))throw Error('CYCLE_SCOPE_DENIED');
  const os=createIntelligenceOS({mode:'local-rehearsal',scope,clock,collectiveAssetId:'synthetic-web'});
  const q=queueStore?.scope({actor:scope.actor,tenant:scope.tenant})??null;
  let dispatch=null,closed=false;
  async function handle(path,body){
   if(closed)deny();
   switch(path){
-   case '/api/operations/catalog':if(!exact(body,[]))deny();return {capabilities:os.catalog(),examples:structuredClone(examples),queueEnabled:!!q,scope};
+   case '/api/operations/catalog':if(!exact(body,[]))deny();return {capabilities:os.catalog(),examples:structuredClone(examples),queueEnabled:!!q,cyclesEnabled:!!cycleStore,scope};
    case '/api/operations/recommend':if(!exact(body,['input']))deny();return recommendCapability(body.input,os.catalog());
    case '/api/operations/prepare':return os.prepare(body);
    case '/api/operations/execute':return os.execute(body);
    case '/api/operations/cancel':if(!exact(body,['id']))deny();return os.cancel(body.id);
    case '/api/operations/inspect':if(!exact(body,['id']))deny();return os.inspect(body.id);
+  }
+  if(path.startsWith('/api/operations/cycles/')){
+   if(!cycleStore)throw Error('CYCLE_STORE_DISABLED');
+   switch(path){
+    case '/api/operations/cycles/list':
+     if(!exact(body,[]))deny();
+     return {records:cycleStore.list().map(({eventId,sequence,state,createdAt,expiresAt,result})=>({eventId,sequence,state,createdAt,expiresAt,summary:result?{selectedCount:result.workflow.selectedCount,deferredCount:result.workflow.deferredCount,changeCount:result.changes.length,resultHash:result.resultHash}:null}))};
+    case '/api/operations/cycles/inspect':{
+     if(!exact(body,['eventId'])||typeof body.eventId!=='string')deny();
+     const r=cycleStore.list().find(x=>x.eventId===body.eventId);
+     if(!r)throw Error('CYCLE_INACTIVE');
+     return r;
+    }
+    case '/api/operations/cycles/submit':return cycleStore.submit(body);
+    case '/api/operations/cycles/analyze':return cycleStore.analyze(body);
+    case '/api/operations/cycles/cancel':if(!exact(body,['eventId']))deny();return cycleStore.cancel(body.eventId);
+    default:deny();
+   }
   }
   if(!q)throw Error('OBJECTIVE_QUEUE_DISABLED');
   switch(path){

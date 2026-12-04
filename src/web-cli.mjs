@@ -2,11 +2,13 @@ import {startLocalWeb} from './local-web.mjs';
 import {createOllamaAdapter} from './ollama.mjs';
 import {createModelRouter} from './model-router.mjs';
 import {openMemoryStore} from './memory.mjs';
+import {openOperatingCycles} from './operating-cycles.mjs';
+import {operatingCycleScope} from './operations-api.mjs';
 import {openObjectiveQueue} from './objective-queue.mjs';
 import {isAbsolute,relative,dirname,join} from 'node:path';
 import {realpathSync,lstatSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
-let memoryStore=null,router=null,queueStore=null;
+let memoryStore=null,router=null,queueStore=null,cycleStore=null;
 function privatePath(value){
  if(!isAbsolute(value))throw Error('INVALID_PRIVATE_PATH');
  const root=realpathSync(fileURLToPath(new URL('..',import.meta.url))),path=join(realpathSync(dirname(value)),value.split(/[\\/]/).pop());
@@ -21,10 +23,12 @@ try {
  const memoryPath=process.env.ETERNYX_MEMORY_PATH;
  if(memoryPath)memoryStore=openMemoryStore(privatePath(memoryPath));
  if(process.env.ETERNYX_QUEUE_PATH)queueStore=openObjectiveQueue(privatePath(process.env.ETERNYX_QUEUE_PATH),{mode:'local-rehearsal'});
- const web=await startLocalWeb({modelRouter:router,memoryStore,queueStore});
+ if(process.env.ETERNYX_CYCLES_PATH)cycleStore=openOperatingCycles(privatePath(process.env.ETERNYX_CYCLES_PATH),{mode:'offline-review',scope:operatingCycleScope()});
+ const web=await startLocalWeb({modelRouter:router,memoryStore,queueStore,cycleStore});
+ console.log(cycleStore?'Explicit local operating cycles enabled. Keep the database private.':'Local operating cycles disabled.');
  console.log(memoryStore?'Explicit local memory enabled. Keep the database private.':'Local SQLite memory disabled.');
  console.log(router?'Local model planning enabled. Ensure Ollama cloud features are disabled.':'Local model planning disabled. Manual tools available.');
  console.log('ETERNYX local workspace: '+web.origin);
  console.log('Local trusted operator only. Do not expose this port or use a tunnel.');
- for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{router?.close();await web.close();memoryStore?.close();queueStore?.close();process.exitCode=0;});
-}catch{memoryStore?.close();queueStore?.close();console.error('Unable to start local workspace. Check port 4173, model tag and optional private memory path.');process.exitCode=1;}
+ for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{router?.close();await web.close();memoryStore?.close();queueStore?.close();cycleStore?.close();process.exitCode=0;});
+}catch{memoryStore?.close();queueStore?.close();cycleStore?.close();console.error('Unable to start local workspace. Check port 4173, model tag and optional private database paths.');process.exitCode=1;}
