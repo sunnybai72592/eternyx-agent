@@ -1,5 +1,5 @@
 const $=id=>document.getElementById(id);
-let token=null,pending=null,busy=false,planningEnabled=false,memoryEnabled=false,memoryBusy=false,retaining=false,history=[],selectedMemory=new Map();
+let token=null,pending=null,busy=false,planningEnabled=false,memoryEnabled=false,memoryBusy=false,retaining=false,history=[],selectedMemory=new Map(),chatEnabled=false,chatTurns=[];
 import {normalizeHistory,appendHistory} from './history.js';
 function persistHistory(){
  try{if(retaining)localStorage.setItem('eternyx-conversation',JSON.stringify(history));else localStorage.removeItem('eternyx-conversation');}
@@ -14,6 +14,10 @@ function message(role,value){history=appendHistory(history,role,value);drawMessa
 const show=(id,v)=>$(id).textContent=typeof v==='string'?v:JSON.stringify(v,null,2);
 const refresh=()=>{
  $('review-button').disabled=!token||busy;
+ $('chat-send').disabled=!token||busy||memoryBusy||!chatEnabled;
+ $('chat-message').disabled=!token||busy||!chatEnabled;
+ $('chat-history').disabled=busy||!chatEnabled||chatTurns.length===0;
+ $('chat-clear').disabled=busy;
  $('plan-button').disabled=!token||busy||memoryBusy||!planningEnabled||(selectedMemory.size>0&&!$('context-consent').checked);
  $('context-consent').disabled=busy||memoryBusy||!planningEnabled||selectedMemory.size===0;
  $('prompt').disabled=busy||!planningEnabled;
@@ -35,6 +39,26 @@ async function request(path,body){
  const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Eternyx-Token':token},body:JSON.stringify(body)});
  const result=await r.json();if(!r.ok)throw Error(result.error||'REQUEST_FAILED');return result;
 }
+function drawChat(role,value){const p=document.createElement('p');p.className='message '+role;p.textContent=value;const log=$('general-chat-log');log.append(p);while(log.children.length>20)log.firstElementChild.remove();log.scrollTop=log.scrollHeight;}
+$('general-chat').addEventListener('submit',async e=>{
+ e.preventDefault();if(!token||busy||memoryBusy||!chatEnabled)return;
+ const message=$('chat-message').value.trim();if(!message)return;
+ if(new TextEncoder().encode(message).length>2000){show('chat-status','Message exceeds the 2000-byte limit.');return;}
+ const history=chatTurns.slice(-4);
+ const include=$('chat-history').checked&&history.length>0;
+ if(include&&new TextEncoder().encode(JSON.stringify(history)).length>4096){show('chat-status','Previous exchanges exceed 4 KiB. Uncheck history or clear chat.');return;}
+ const body=include?{message,history,consent:'USE_RECENT_CHAT_ONCE'}:{message};
+ busy=true;$('chat-history').checked=false;refresh();drawChat('user',message);$('chat-message').value='';show('chat-status','Generating local response. No action authorized.');
+ try{
+  const r=await request('/api/chat',body);
+  if(r.state!=='answered'||r.executed!==false||typeof r.reply!=='string')throw Error('INVALID_CHAT_RESPONSE');
+  drawChat('assistant',r.reply);
+  chatTurns=[...chatTurns,{role:'user',text:message},{role:'assistant',text:r.reply}].slice(-4);
+  show('chat-status','Model-generated reply. No tool executed.');
+ }catch{show('chat-status','Unable to generate a response. No action executed.');}
+ finally{busy=false;refresh();}
+});
+$('chat-clear').addEventListener('click',()=>{if(!busy){chatTurns=[];$('general-chat-log').replaceChildren();$('chat-history').checked=false;show('chat-status','Temporary conversation cleared.');refresh();}});
 function clearReview(){pending=null;$('confirmation').checked=false;show('preview','No mission awaiting review.');renderItems('review-summary',[]);show('review-state','No review');refresh();}
 function build(){
  const objective=$('objective').value.trim(),tool=$('tool').value,payload=$('payload').value;
@@ -120,4 +144,4 @@ function applyAppearance(){
 try{const theme=localStorage.getItem('eternyx-theme'),accent=localStorage.getItem('eternyx-accent');if(validTheme(theme))$('theme').value=theme;if(validAccent(accent))$('accent').value=accent;}catch{}
 applyAppearance();$('theme').addEventListener('change',applyAppearance);$('accent').addEventListener('change',applyAppearance);media.addEventListener('change',()=>{if($('theme').value==='system')applyAppearance();});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){const menu=document.querySelector('.preferences');if(menu.open){menu.open=false;menu.querySelector('summary').focus();}}});
-try{const r=await fetch('/api/session');if(!r.ok)throw Error();const s=await r.json();token=s.token;planningEnabled=s.planningEnabled===true;memoryEnabled=s.memoryEnabled===true;show('memory-state',memoryEnabled?'Enabled':'Disabled');show('memory-status',memoryEnabled?'Refresh to view saved notes.':'Set a private SQLite path before starting the runtime to enable memory.');show('planner-tag',planningEnabled?'Configured':'Disabled');show('model-state',planningEnabled?'Local model configured (availability checked on request).':'Local model disabled.');show('model-help',planningEnabled?'Requests are sent to your configured local Ollama model. Each request is independent. Review all proposed inputs.':'Local model disabled. Configure offline Ollama and restart the runtime to enable planning. Manual missions remain available.');show('connection','Online');status('Local runtime ready.');}catch{show('connection','Offline');show('planner-tag','Offline');show('memory-state','Offline');status('Local runtime unavailable. Restart npm run web.');}refresh();
+try{const r=await fetch('/api/session');if(!r.ok)throw Error();const s=await r.json();token=s.token;planningEnabled=s.planningEnabled===true;chatEnabled=s.chatEnabled===true;show('chat-state',chatEnabled?'Configured':'Disabled');memoryEnabled=s.memoryEnabled===true;show('memory-state',memoryEnabled?'Enabled':'Disabled');show('memory-status',memoryEnabled?'Refresh to view saved notes.':'Set a private SQLite path before starting the runtime to enable memory.');show('planner-tag',planningEnabled?'Configured':'Disabled');show('model-state',planningEnabled?'Local model configured (availability checked on request).':'Local model disabled.');show('model-help',planningEnabled?'Requests are sent to your configured local Ollama model. Each request is independent. Review all proposed inputs.':'Local model disabled. Configure offline Ollama and restart the runtime to enable planning. Manual missions remain available.');show('connection','Online');status('Local runtime ready.');}catch{show('connection','Offline');show('planner-tag','Offline');show('chat-state','Offline');show('memory-state','Offline');status('Local runtime unavailable. Restart npm run web.');}refresh();

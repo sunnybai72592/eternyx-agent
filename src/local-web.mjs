@@ -3,6 +3,7 @@ import {readFileSync} from 'node:fs';
 import {randomBytes,createHash} from 'node:crypto';
 import {createMissionRuntime,validateMission} from './core.mjs';
 import {createPlanner} from './planner.mjs';
+import {createConversation,validateChatRequest} from './conversation.mjs';
 import {resolveSelectedMemory} from './contextual-memory.mjs';
 import {createAccountPreview} from './account-preview.mjs';
 const assets=new Map([['/',['index.html','text/html; charset=utf-8']],['/app.js',['app.js','text/javascript; charset=utf-8']],['/presentation.js',['presentation.js','text/javascript; charset=utf-8']],['/history.js',['history.js','text/javascript; charset=utf-8']],['/account.js',['account.js','text/javascript; charset=utf-8']],['/account',['account.html','text/html; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
@@ -18,6 +19,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
  const token=randomBytes(32).toString('hex');
  const context={actor:'local-operator',tenant:'local',resource:'local-compute'};
  const planner=modelAdapter===null?null:createPlanner(modelAdapter);
+ const conversation=modelAdapter===null?null:createConversation(modelAdapter);
  const memory=memoryStore===null?null:memoryStore.scope({actor:'local-operator',tenant:'local'});
  let pending=null,planning=false;
  function review(mission){
@@ -45,7 +47,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
     req.headers['sec-fetch-dest']==='document'&&req.headers['sec-fetch-user']==='?1';
   if(req.headers['sec-fetch-site']&&!['same-origin','none'].includes(req.headers['sec-fetch-site'])&&!userNavigation)return json(403,{error:'SITE_DENIED'});
   if(req.method==='GET'){
-   if(req.url==='/api/session')return json(200,{token,accountPreview:!!account,mode:account?'account-preview':planner?'local-model':'local-manual',planningEnabled:!!planner,memoryEnabled:!!memory,tools:account?[]:['math.sum','text.stats']});
+   if(req.url==='/api/session')return json(200,{token,accountPreview:!!account,mode:account?'account-preview':planner?'local-model':'local-manual',planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,tools:account?[]:['math.sum','text.stats']});
    // Account preview mode serves only its own interface and shared stylesheet.
    const route=landing?(account?'/account':'/'):req.url;
    if(account&&!['/account','/account.js','/style.css'].includes(route))return json(404,{error:'NOT_FOUND'});
@@ -59,7 +61,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
   const accountRoutes=['/api/account/open','/api/account/sign-in','/api/account/status','/api/account/refresh','/api/account/sign-out'];
   if(account&&!accountRoutes.includes(req.url))return json(403,{error:'WORKSPACE_LOCKED'});
   if(!account&&accountRoutes.includes(req.url))return json(503,{error:'ACCOUNT_PREVIEW_DISABLED'});
-  if(!account&&!['/api/review','/api/execute','/api/cancel','/api/plan','/api/memory/list','/api/memory/search','/api/memory/save','/api/memory/remove'].includes(req.url))return json(404,{error:'NOT_FOUND'});
+  if(!account&&!['/api/review','/api/execute','/api/cancel','/api/plan','/api/chat','/api/memory/list','/api/memory/search','/api/memory/save','/api/memory/remove'].includes(req.url))return json(404,{error:'NOT_FOUND'});
   if(req.headers['content-type']!=='application/json')return json(415,{error:'CONTENT_TYPE_DENIED'});
   if(!/^\d+$/.test(req.headers['content-length']??''))return json(411,{error:'LENGTH_REQUIRED'});
   if(Number(req.headers['content-length'])>limit)return json(413,{error:'BODY_TOO_LARGE'});
@@ -77,6 +79,17 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
     return json(400,{error:'INVALID_MEMORY_REQUEST'});
    }
    if(planning)return json(409,{error:'PLANNER_BUSY'});
+   if(req.url==='/api/chat'){
+    if(!conversation)return json(503,{error:'LOCAL_MODEL_DISABLED'});
+    validateChatRequest(body);
+    planning=true;
+    try{
+     const answer=await conversation.reply(body);
+     if(!res.destroyed)return json(200,answer);
+    }catch{return json(502,{error:'MODEL_CHAT_FAILED'});}
+    finally{planning=false;}
+    return;
+   }
    if(req.url==='/api/plan'){
     if(!planner)return json(503,{error:'LOCAL_MODEL_DISABLED'});
     if((!exact(body,['objective'])&&!exact(body,['objective','memoryRefs','consent']))||typeof body.objective!=='string'||!body.objective.trim()||body.objective.length>2000||!body.objective.isWellFormed())return json(400,{error:'INVALID_OBJECTIVE'});
@@ -104,7 +117,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
    const result=runtime.execute(context,grant.grantId,mission);
    return json(200,{state:'completed',result});
   }catch(e){
-   const allowed=['INVALID_MISSION','INVALID_TASK','TOOL_DENIED','INVALID_INPUT','INVALID_REVIEW','BODY_TOO_LARGE','INVALID_MEMORY','MEMORY_CAPACITY','MEMORY_CONFLICT','MEMORY_NOT_FOUND','INVALID_MEMORY_ID','INVALID_REVISION','INVALID_MEMORY_QUERY','MEMORY_CONSENT_REQUIRED','LOCAL_MEMORY_DISABLED','INVALID_CONTEXT_REFERENCE','CONTEXT_STALE','CONTEXT_TOO_LARGE','INVALID_CONTEXT'];
+   const allowed=['INVALID_MISSION','INVALID_TASK','TOOL_DENIED','INVALID_INPUT','INVALID_REVIEW','BODY_TOO_LARGE','INVALID_MEMORY','MEMORY_CAPACITY','MEMORY_CONFLICT','MEMORY_NOT_FOUND','INVALID_MEMORY_ID','INVALID_REVISION','INVALID_MEMORY_QUERY','MEMORY_CONSENT_REQUIRED','LOCAL_MEMORY_DISABLED','INVALID_CONTEXT_REFERENCE','CONTEXT_STALE','CONTEXT_TOO_LARGE','INVALID_CONTEXT','INVALID_CHAT_REQUEST','CHAT_HISTORY_CONSENT_REQUIRED','INVALID_CHAT_HISTORY','CHAT_HISTORY_TOO_LARGE'];
    return json(400,{error:allowed.includes(e.message)?e.message:'INVALID_REQUEST'});
   }
  });
