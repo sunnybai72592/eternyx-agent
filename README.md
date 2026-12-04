@@ -45,3 +45,6 @@ Run `npm run web` and open http://127.0.0.1:4173 for a functional local mission 
 
 ## Hosted database preparation
 The dormant private PostgreSQL schema is a review candidate, not deployed. See [PostgreSQL foundation](docs/postgres-foundation.md). CI uses disposable PostgreSQL 17; no hosted project is modified.
+
+## Transactional lifecycle candidate
+Private, non-exposed PostgreSQL review, approval, one-time claim, revocation and terminal failure routines. See [lifecycle](docs/postgres-lifecycle.md). Not deployed or exposed.
