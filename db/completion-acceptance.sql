@@ -3,7 +3,7 @@ BEGIN;
 DO $$
 DECLARE a uuid:='10000000-0000-0000-0000-000000000001'; b uuid:='10000000-0000-0000-0000-000000000002'; mid uuid; aid uuid; h text; r text; f record;
  p jsonb:='{"objective":"verify","tasks":[{"id":"sum","tool":"math.sum","input":{"values":[12,25,8]}},{"id":"txt","tool":"text.stats","input":{"text":"one\r\ntwo\u00a0😀"}}]}';
- good jsonb:='[{"taskId":"sum","tool":"math.sum","output":{"sum":45}},{"taskId":"txt","tool":"text.stats","output":{"characters":9,"words":3,"lines":2}}]';
+ good jsonb:='[{"taskId":"sum","tool":"math.sum","output":{"sum":45}},{"taskId":"txt","tool":"text.stats","output":{"characters":10,"words":3,"lines":2}}]';
  bad jsonb;
 BEGIN
  FOREACH r IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
