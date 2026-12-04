@@ -7,7 +7,8 @@ const signatures=Object.freeze([
  ['discovery.search',['sources','query','sourceIds']],
  ['perception.inspect',['format','base64']],
  ['cognitive.optimize',['budget','options','conflicts']],
- ['collective.review',['enterprise','commerce','security']]
+ ['collective.review',['enterprise','commerce','security']],
+ ['workflow.prioritize',['snapshots','allocation']]
 ]);
 const exact=(v,k)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 export function recommendCapability(input,catalog){

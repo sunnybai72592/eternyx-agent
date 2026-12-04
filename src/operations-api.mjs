@@ -6,6 +6,7 @@ import commerce from '../examples/commerce-snapshot.json' with { type: 'json' };
 import decision from '../examples/decision-problem.json' with { type: 'json' };
 
 const examples = {
+ 'workflow.prioritize': {snapshots:{enterprise,commerce,security},allocation:{budget:7,highCost:2,normalCost:1,highValue:10,normalValue:1,requireHigh:true}},
  'collective.review': {enterprise,commerce,security},
  'cognitive.optimize': decision,
  'compute.mission': { objective: 'Sample calculation', tasks: [{ id: 'a', tool: 'math.sum', input: { values: [12, 25, 8] } }] },

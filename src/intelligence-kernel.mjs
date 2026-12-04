@@ -8,6 +8,7 @@ import {createDiscovery} from './discovery.mjs';
 import {inspectMedia} from './media-inspection.mjs';
 import {validateDecisionProblem,solveDecision,verifyDecisionReport} from './cognitive-decision.mjs';
 import {createCollectiveReview,verifyCollectiveReport} from './collective-review.mjs';
+import {createOperationalWorkflow,verifyOperationalWorkflow} from './operational-workflow.mjs';
 import {createUniverseBridge} from './universe-bridge.mjs';
 const deny=code=>{throw Error(code);};
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
@@ -22,6 +23,7 @@ const catalog=[
  {id:'perception.inspect',engine:'Perception',mode:'local-reviewed'},
  {id:'cognitive.optimize',engine:'Cognitive',mode:'local-reviewed'},
  {id:'collective.review',engine:'Collective',mode:'locked'},
+ {id:'workflow.prioritize',engine:'Executive',mode:'locked'},
  {id:'connect.universe-status',engine:'Connect',mode:'locked'},
  ...['connect.remote','compute.remote','automation.scheduler','engineering.execute','perception.semantic','evolution.promote'].map(id=>({id,engine:id.split('.')[0],mode:'locked'}))
 ];
@@ -57,6 +59,12 @@ function localOperation(id,input,scope,clock,bridge,collectiveAssetId){
    const s=createCollectiveReview({mode:'offline-review',scope:collectiveScope,input,clock});
    return ()=>{const r=s.analyze('APPROVE '+s.review().reviewHash);if(!verifyCollectiveReport(collectiveScope,input,r))deny('RESULT_VERIFICATION_FAILED');return r;};
   }
+  case 'workflow.prioritize':{
+   if(collectiveAssetId===null)deny('CAPABILITY_LOCKED');
+   const workflowScope={businessId:scope.businessId,sellerId:scope.sellerId,assetId:collectiveAssetId};
+   const w=createOperationalWorkflow({mode:'offline-review',scope:workflowScope,input,clock});
+   return ()=>{const r=w.analyze('APPROVE '+w.review().reviewHash);if(!verifyOperationalWorkflow(workflowScope,input,r))deny('RESULT_VERIFICATION_FAILED');return r;};
+  }
   case 'connect.universe-status':if(!bridge)deny('CAPABILITY_LOCKED');return ()=>bridge.accept(input);
   default:deny('CAPABILITY_LOCKED');
  }
@@ -69,13 +77,13 @@ export function createIntelligenceKernel({mode='locked',scope,clock=Date.now,max
  const owner=structuredClone(scope),runs=new Map(),events=new Map();let last=-1;
  const now=()=>{const t=clock();if(!Number.isSafeInteger(t)||t<0||t>Number.MAX_SAFE_INTEGER-300000||t<last)deny('INVALID_CLOCK');last=t;return t;};
  const bridge=universePublicKey===null?null:createUniverseBridge({mode:'offline-rehearsal',owner:owner.actor,tenant:owner.tenant,publicKey:universePublicKey,clock:now});
- const catalogView=()=>capabilityCatalog().map(c=>((c.id==='connect.universe-status'&&bridge)||(c.id==='collective.review'&&collectiveAssetId!==null))?{...c,mode:'local-reviewed'}:c);
+ const catalogView=()=>capabilityCatalog().map(c=>((c.id==='connect.universe-status'&&bridge)||(['collective.review','workflow.prioritize'].includes(c.id)&&collectiveAssetId!==null))?{...c,mode:'local-reviewed'}:c);
  const view=r=>structuredClone(r.record);
  function refresh(r){if(r.record.state==='awaiting_review'&&now()>=r.record.expiresAt){r.record.state='expired';r.operation=null;}}
  function get(id){const r=runs.get(id);if(!r)deny('KERNEL_RUN_DENIED');refresh(r);return r;}
  function prepare(request){
   if(!exact(request,['eventId','capability','input'])||!label(request.eventId)||typeof request.capability!=='string')deny('INVALID_KERNEL_REQUEST');
-  if(known.get(request.capability)!=='local-reviewed'&&!(bridge&&request.capability==='connect.universe-status')&&!(collectiveAssetId!==null&&request.capability==='collective.review'))deny('CAPABILITY_LOCKED');
+  if(known.get(request.capability)!=='local-reviewed'&&!(bridge&&request.capability==='connect.universe-status')&&!(collectiveAssetId!==null&&['collective.review','workflow.prioritize'].includes(request.capability)))deny('CAPABILITY_LOCKED');
   // JSON-only trusted caller boundary; no callbacks or runtime objects.
   const input=structuredClone(request.input);
   let encoded;try{encoded=JSON.stringify(input);}catch{deny('INVALID_KERNEL_INPUT');}
