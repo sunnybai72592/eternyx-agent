@@ -6,6 +6,7 @@ import {createEnterpriseReview,verifyEnterpriseReport} from './enterprise-review
 import {createCommerceReview,verifyCommerceReport} from './commerce-review.mjs';
 import {createDiscovery} from './discovery.mjs';
 import {inspectMedia} from './media-inspection.mjs';
+import {validateDecisionProblem,solveDecision,verifyDecisionReport} from './cognitive-decision.mjs';
 import {createUniverseBridge} from './universe-bridge.mjs';
 const deny=code=>{throw Error(code);};
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
@@ -18,6 +19,7 @@ const catalog=[
  {id:'commerce.reconcile',engine:'Finance',mode:'local-reviewed'},
  {id:'discovery.search',engine:'Discovery',mode:'local-reviewed'},
  {id:'perception.inspect',engine:'Perception',mode:'local-reviewed'},
+ {id:'cognitive.optimize',engine:'Cognitive',mode:'local-reviewed'},
  {id:'connect.universe-status',engine:'Connect',mode:'locked'},
  ...['connect.remote','compute.remote','automation.scheduler','engineering.execute','perception.semantic','evolution.promote'].map(id=>({id,engine:id.split('.')[0],mode:'locked'}))
 ];
@@ -46,6 +48,7 @@ function localOperation(id,input,scope,clock,bridge){
    return ()=>d.search({query:input.query,sourceIds:input.sourceIds});
   }
   case 'perception.inspect':return ()=>inspectMedia(input);
+  case 'cognitive.optimize':validateDecisionProblem(input);return ()=>{const r=solveDecision(input);if(!verifyDecisionReport(input,r))deny('RESULT_VERIFICATION_FAILED');return r;};
   case 'connect.universe-status':if(!bridge)deny('CAPABILITY_LOCKED');return ()=>bridge.accept(input);
   default:deny('CAPABILITY_LOCKED');
  }

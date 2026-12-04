@@ -21,17 +21,18 @@ test('malformed and unsupported media denied',()=>{
  for(const i of [media('bmp24',b),media('wav16',w),media('wav16',Buffer.alloc(12)),{format:'png',base64:'AAAA'},{format:'bmp24',base64:'AA'},{format:'bmp24',base64:Buffer.alloc(1048577).toString('base64')}])assert.throws(()=>inspectMedia(i),/INVALID_|UNSUPPORTED_/);
 });
 test('kernel default lock and static registry no remote actions',()=>{
- assert.throws(()=>createIntelligenceKernel(),/KERNEL_LOCKED/);const k=make();assert.equal(capabilityCatalog().filter(c=>c.mode==='local-reviewed').length,6);assert.throws(()=>k.prepare({eventId:'e',capability:'connect.remote',input:{}}),/CAPABILITY_LOCKED/);assert.throws(()=>k.prepare({eventId:'e',capability:'other',input:{}}),/CAPABILITY_LOCKED/);
+ assert.throws(()=>createIntelligenceKernel(),/KERNEL_LOCKED/);const k=make();assert.equal(capabilityCatalog().filter(c=>c.mode==='local-reviewed').length,7);assert.throws(()=>k.prepare({eventId:'e',capability:'connect.remote',input:{}}),/CAPABILITY_LOCKED/);assert.throws(()=>k.prepare({eventId:'e',capability:'other',input:{}}),/CAPABILITY_LOCKED/);
  const c=k.catalog();c[0].mode='locked';assert.equal(k.catalog()[0].mode,'local-reviewed');
 });
-test('real reviewed execution across six local engines',()=>{
+test('real reviewed execution across seven local engines',()=>{
  const k=make();const cases=[
  ['compute.mission',compute,r=>assert.equal(r.receipts[0].output.sum,5)],
  ['cyber.assess',fixture('security-snapshot'),r=>assert.equal(r.securityCertified,false)],
  ['enterprise.analyze',fixture('enterprise-snapshot'),r=>assert.equal(r.totals.grossMarginMinor,'3600')],
  ['commerce.reconcile',fixture('commerce-snapshot'),r=>assert.equal(r.totals.payoutDifferenceMinor,'200')],
  ['discovery.search',{sources:[{id:'s',title:'Note',content:'Steel corrosion'}],query:'steel',sourceIds:['s']},r=>assert.equal(r.matchingLines,1)],
- ['perception.inspect',media('bmp24',bmp()),r=>assert.equal(r.metrics.pixels,2)]];
+ ['perception.inspect',media('bmp24',bmp()),r=>assert.equal(r.metrics.pixels,2)],
+ ['cognitive.optimize',fixture('decision-problem'),r=>assert.equal(r.best.value,14)]];
  for(const [capability,input,check] of cases){const p=k.prepare({eventId:capability.replace('.','-'),capability,input});assert.equal(p.result,null);const r=k.execute(approve(p));assert.equal(r.state,'completed');assert.equal(r.result.externalActions,false);check(r.result.output);}
 });
 test('scope isolation and rejected unknown tool',()=>{
