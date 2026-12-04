@@ -5,12 +5,17 @@ function appearance(){const p=resolveAppearance($('theme').value,$('accent').val
 try{const t=localStorage.getItem('eternyx-theme'),a=localStorage.getItem('eternyx-accent');$('theme').value=validTheme(t)?t:'system';$('accent').value=validAccent(a)?a:'violet';}catch{}
 for(const id of ['theme','accent'])$(id).addEventListener('change',()=>{appearance();try{localStorage.setItem('eternyx-'+id,$(id).value);}catch{}});
 matchMedia('(prefers-color-scheme: light)').addEventListener('change',appearance);appearance();
-const sample=()=>{ $('app-title').value='Inventory demo';$('app-spec').value=JSON.stringify([{id:'old',label:'Pipe',quantity:3}],null,2);$('app-operations').value=JSON.stringify([{operation:'create',id:'new',label:'Valve',quantity:5},{operation:'update',id:'new',label:'Valve and seal',quantity:8,expectedRevision:1},{operation:'delete',id:'old',expectedRevision:1}],null,2); };
+const examples=Object.freeze({
+ inventory:{title:'Inventory demo',old:'Pipe',fresh:'Valve',updated:'Valve and seal',start:3,create:5,update:8,help:'Quantity is stock units (0–1,000,000).'},
+ 'task-progress':{title:'Project progress demo',old:'Archive notes',fresh:'Review design',updated:'Review design',start:100,create:25,update:100,help:'Quantity is integer task completion percentage (0–100).'},
+ 'service-capacity':{title:'Service capacity demo',old:'Legacy desk',fresh:'Consultation',updated:'Consultation',start:0,create:12,update:8,help:'Quantity is available service slots (0–1,000).'}
+});
+const sample=()=>{const s=examples[$('app-template').value];show('template-help',s.help);$('app-title').value=s.title;$('app-spec').value=JSON.stringify([{id:'old',label:s.old,quantity:s.start}],null,2);$('app-operations').value=JSON.stringify([{operation:'create',id:'new',label:s.fresh,quantity:s.create},{operation:'update',id:'new',label:s.updated,quantity:s.update,expectedRevision:1},{operation:'delete',id:'old',expectedRevision:1}],null,2);};
 sample();
 function controls(){
  const pending=['awaiting_review','running','cancelling'].includes(record?.state);
  const canEdit=enabled&&!busy&&!uncertain&&!pending;
- for(const id of ['app-title','app-spec','app-operations','prepare-app','load-sample'])$(id).disabled=!canEdit;
+ for(const id of ['app-template','app-title','app-spec','app-operations','prepare-app','load-sample'])$(id).disabled=!canEdit;
  const ready=enabled&&!busy&&!uncertain&&record?.state==='awaiting_review';
  $('confirm-app').disabled=!ready;
  $('execute-app').disabled=!ready||!$('confirm-app').checked;
@@ -48,9 +53,10 @@ async function action(fn){
 }
 $('confirm-app').addEventListener('change',controls);
 $('load-sample').addEventListener('click',sample);
+$('app-template').addEventListener('change',()=>{show('template-help',examples[$('app-template').value].help+' Load sample to replace current draft.');});
 $('app-form').addEventListener('submit',e=>{
  e.preventDefault();action(async()=>{
-  const spec={title:$('app-title').value,items:JSON.parse($('app-spec').value)},operations=JSON.parse($('app-operations').value);
+  const spec={title:$('app-title').value,items:JSON.parse($('app-spec').value),template:$('app-template').value},operations=JSON.parse($('app-operations').value);
   select(await post('prepare',{eventId:crypto.randomUUID(),spec,operations}));show('app-status','Review prepared. No execution yet.');
  });
 });

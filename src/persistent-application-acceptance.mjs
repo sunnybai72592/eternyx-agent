@@ -26,15 +26,31 @@ function plan(request){
  return {spec:{title:spec.title,items},mutation:{event:request.eventId,id:mutation.id,quantity:mutation.quantity,expectedRevision:1}};
 }
 
+const domainTemplates=Object.freeze({
+ inventory:Object.freeze({max:1000000,caption:'Inventory',label:'Item',measure:'Quantity'}),
+ 'task-progress':Object.freeze({max:100,caption:'Task progress',label:'Task',measure:'Progress (%)'}),
+ 'service-capacity':Object.freeze({max:1000,caption:'Service capacity',label:'Service',measure:'Available slots'})
+});
+function templateFor(spec){
+ if(!Object.hasOwn(spec,'template'))return 'inventory';
+ if(typeof spec.template!=='string'||!Object.hasOwn(domainTemplates,spec.template))deny('INVALID_CRUD_APP');
+ return spec.template;
+}
+function expectedSummary(kind,rows){
+ const sum=rows.reduce((n,r)=>n+r.quantity,0);
+ return kind==='task-progress'?{template:kind,records:rows.length,completed:rows.filter(r=>r.quantity===100).length,averageBasisPoints:rows.length?Math.floor(sum*100/rows.length):0}:kind==='service-capacity'?{template:kind,records:rows.length,totalSlots:sum,unavailable:rows.filter(r=>r.quantity===0).length}:{template:kind,records:rows.length,totalQuantity:sum,outOfStock:rows.filter(r=>r.quantity===0).length};
+}
+
 // A reviewed batch is limited to four operations. Simulate each state before
 // admitting the review; the actual database independently enforces revisions.
 function crudPlan(request){
  if(!exact(request,['eventId','spec','operations'])||!label(request.eventId)||!Array.isArray(request.operations)||!int(request.operations.length,1,4))deny('INVALID_CRUD_APP');
  const {spec}=request;
- if(!exact(spec,['title','items'])||!text(spec.title,120)||!Array.isArray(spec.items)||!int(spec.items.length,0,32))deny('INVALID_CRUD_APP');
+ if((!exact(spec,['title','items'])&&!exact(spec,['title','items','template']))||!text(spec.title,120)||!Array.isArray(spec.items)||!int(spec.items.length,0,32))deny('INVALID_CRUD_APP');
+ const kind=templateFor(spec),maximum=domainTemplates[kind].max;
  const state=new Map(),items=[];
  for(const i of spec.items){
-  if(!exact(i,['id','label','quantity'])||!label(i.id)||state.has(i.id)||!text(i.label,200)||!int(i.quantity,0,1000000))deny('INVALID_CRUD_APP');
+  if(!exact(i,['id','label','quantity'])||!label(i.id)||state.has(i.id)||!text(i.label,200)||!int(i.quantity,0,maximum))deny('INVALID_CRUD_APP');
   const row={id:i.id,label:i.label,quantity:i.quantity};items.push(row);state.set(i.id,{...row,revision:1});
  }
  const operations=[];
@@ -42,7 +58,7 @@ function crudPlan(request){
   const o=request.operations[n],kind=o?.operation;
   const keys=kind==='create'?['operation','id','label','quantity']:kind==='update'?['operation','id','label','quantity','expectedRevision']:kind==='delete'?['operation','id','expectedRevision']:null;
   if(!keys||!exact(o,keys)||!label(o.id))deny('INVALID_CRUD_APP');
-  if(kind!=='delete'&&(!text(o.label,200)||!int(o.quantity,0,1000000)))deny('INVALID_CRUD_APP');
+  if(kind!=='delete'&&(!text(o.label,200)||!int(o.quantity,0,maximum)))deny('INVALID_CRUD_APP');
   const old=state.get(o.id);
   if(kind==='create'){
    if(old||state.size>=32)deny('INVALID_CRUD_APP');
@@ -54,7 +70,7 @@ function crudPlan(request){
   }
   operations.push({event:request.eventId+'-'+(n+1),...Object.fromEntries(keys.map(k=>[k,o[k]]))});
  }
- return {spec:{title:spec.title,items},operations};
+ return {spec:{title:spec.title,items,...(Object.hasOwn(spec,'template')?{template:kind}:{})},operations};
 }
 
 const filesFor=p=>({'server.mjs':template,'spec.json':JSON.stringify(p)});
@@ -179,7 +195,9 @@ async function rehearseCrud(p,signal){
    await check(origin,'database-file-denied','/inventory.db','GET',404,{error:'NOT_FOUND'});
    const escape=s=>s.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
    const expectedRows=rows().map(i=>'<tr><td>'+escape(i.id)+'</td><td>'+escape(i.label)+'</td><td>'+i.quantity+'</td><td>'+i.revision+'</td></tr>').join('');
-   await check(origin,'final-rendered-state','/','GET',200,raw=>raw.includes('<h1>'+escape(p.spec.title)+'</h1>')&&raw.includes('<tbody>'+expectedRows+'</tbody>'));
+   const kind=templateFor(p.spec),domain=domainTemplates[kind];
+   await check(origin,'final-rendered-state','/','GET',200,raw=>raw.includes('<h1>'+escape(p.spec.title)+'</h1>')&&raw.includes('<tbody>'+expectedRows+'</tbody>')&&raw.includes('<caption>'+domain.caption+'</caption>')&&raw.includes('<th>'+domain.measure+'</th>'));
+   if(Object.hasOwn(p.spec,'template'))await check(origin,'domain-summary','/api/summary','GET',200,expectedSummary(kind,rows()));
   });
   const db=new DatabaseSync(join(dir,'inventory.db'),{readOnly:true,allowExtension:false,enableDoubleQuotedStringLiterals:false});
   try{

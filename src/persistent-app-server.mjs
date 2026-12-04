@@ -8,12 +8,19 @@ const token=readFileSync(new URL('./run-token',import.meta.url),'utf8');
 const path=new URL('./inventory.db',import.meta.url);
 const fresh=!existsSync(path);
 const batch=Array.isArray(config.operations);
+const kinds=new Map([
+ ['inventory',{max:1000000,caption:'Inventory',label:'Item',measure:'Quantity'}],
+ ['task-progress',{max:100,caption:'Task progress',label:'Task',measure:'Progress (%)'}],
+ ['service-capacity',{max:1000,caption:'Service capacity',label:'Service',measure:'Available slots'}]
+]);
+const kind=config.spec.template??'inventory',domain=kinds.get(kind);
+if(!domain||(!batch&&Object.hasOwn(config.spec,'template')))throw Error('APP_TEMPLATE_DENIED');
 const db=new DatabaseSync(path,{allowExtension:false,enableDoubleQuotedStringLiterals:false});
 db.exec('PRAGMA trusted_schema=OFF; PRAGMA busy_timeout=1000; PRAGMA synchronous=FULL;');
 if(fresh){
  db.exec('BEGIN IMMEDIATE');
  try{
-  db.exec('CREATE TABLE items(id TEXT PRIMARY KEY,label TEXT NOT NULL,quantity INTEGER NOT NULL CHECK(quantity BETWEEN 0 AND 1000000),revision INTEGER NOT NULL CHECK(revision>=1)) STRICT; CREATE TABLE applied(event TEXT PRIMARY KEY,id TEXT NOT NULL,quantity INTEGER NOT NULL) STRICT; PRAGMA application_id=1163152729;');
+  db.exec('CREATE TABLE items(id TEXT PRIMARY KEY,label TEXT NOT NULL,quantity INTEGER NOT NULL CHECK(quantity BETWEEN 0 AND '+domain.max+'),revision INTEGER NOT NULL CHECK(revision>=1)) STRICT; CREATE TABLE applied(event TEXT PRIMARY KEY,id TEXT NOT NULL,quantity INTEGER NOT NULL) STRICT; PRAGMA application_id=1163152729;');
   if(batch)db.exec('CREATE TABLE crud_events(sequence INTEGER PRIMARY KEY,event TEXT UNIQUE NOT NULL,operation TEXT NOT NULL,id TEXT NOT NULL) STRICT;');
   const insert=db.prepare('INSERT INTO items VALUES(?,?,?,1)');
   for(const i of config.spec.items)insert.run(i.id,i.label,i.quantity);
@@ -31,10 +38,17 @@ const server=createServer({requestTimeout:5000,headersTimeout:3000},async(req,re
  if(req.headers.host!=='127.0.0.1:'+server.address().port||req.headers.origin!==undefined||Object.keys(req.headers).some(k=>k==='forwarded'||k.startsWith('x-forwarded-'))||!equalToken(req.headers['x-acceptance-token']))return json(403,{error:'DENIED'});
  try{
   if(req.method==='GET'&&req.url==='/api/items')return json(200,{items:list()});
+  if(batch&&Object.hasOwn(config.spec,'template')&&req.method==='GET'&&req.url==='/api/summary'){
+   const totals=db.prepare('SELECT count(*) AS records,coalesce(sum(quantity),0) AS total,coalesce(sum(quantity=0),0) AS zero,coalesce(sum(quantity=100),0) AS complete FROM items').get();
+   const {records,total,zero,complete}=totals;
+   if(kind==='task-progress')return json(200,{template:kind,records,completed:complete,averageBasisPoints:records?Math.floor(total*100/records):0});
+   if(kind==='service-capacity')return json(200,{template:kind,records,totalSlots:total,unavailable:zero});
+   return json(200,{template:kind,records,totalQuantity:total,outOfStock:zero});
+  }
   if(req.method==='GET'&&req.url==='/'){
    const rows=list().map(i=>'<tr><td>'+escape(i.id)+'</td><td>'+escape(i.label)+'</td><td>'+i.quantity+'</td><td>'+i.revision+'</td></tr>').join('');
    res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
-   return res.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>'+escape(config.spec.title)+'</title></head><body><main><h1>'+escape(config.spec.title)+'</h1><table><caption>Inventory</caption><thead><tr><th>ID</th><th>Item</th><th>Quantity</th><th>Revision</th></tr></thead><tbody>'+rows+'</tbody></table></main></body></html>');
+   return res.end('<!doctype html><html lang="en"><head><meta charset="utf-8"><title>'+escape(config.spec.title)+'</title></head><body><main><h1>'+escape(config.spec.title)+'</h1><table><caption>'+domain.caption+'</caption><thead><tr><th>ID</th><th>'+domain.label+'</th><th>'+domain.measure+'</th><th>Revision</th></tr></thead><tbody>'+rows+'</tbody></table></main></body></html>');
   }
   if(batch&&req.url==='/api/crud'){
    if(req.method!=='POST')return json(405,{error:'METHOD_DENIED'});
