@@ -10,6 +10,7 @@
     "test": "node --test",
     "demo": "node src/cli.mjs examples/mission.json",
     "start": "node src/cli.mjs",
-    "plan": "node src/plan-cli.mjs"
+    "plan": "node src/plan-cli.mjs",
+    "mission": "node src/mission-cli.mjs"
   }
 }
