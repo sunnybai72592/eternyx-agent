@@ -90,3 +90,6 @@ Offline order, inventory and gross-margin review with evidence-bound approval. S
 
 ## Universe integration contract
 Default-locked signed offline status bridge for nine pillars and eight Octad capabilities. See [Universe bridge](docs/universe-bridge.md). No live integration or external actions.
+
+## Research and discovery
+Default-locked offline lexical source retrieval and optional local-model interpretation with exact quotation validation. See [Discovery](docs/discovery.md). Claims are unverified; no live web access.
