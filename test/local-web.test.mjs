@@ -11,6 +11,28 @@ async function fixture(t,options={}){
  const approve=p=>({reviewId:p.reviewId,reviewHash:p.reviewHash,confirmation:'APPROVE '+p.reviewHash});
  return {s,post,review,approve};
 }
+test('workspace launcher links to seven local destinations and reuses personalization',async t=>{
+ const {s}=await fixture(t);const page=await (await fetch(s.origin)).text();
+ const launcher=page.match(/<section class="launcher"[^>]*>[\s\S]+?<\/section>/)?.[0];
+ assert.ok(launcher);assert.ok(page.indexOf(launcher)<page.indexOf('class="hero"'));
+ assert.equal((launcher.match(/class="launcher-tile"/g)??[]).length,8);
+ for(const target of ['chat','conversation','manual','memory','results']){
+  assert.ok(launcher.includes('href="#'+target+'"'));assert.ok(page.includes('id="'+target+'"'));
+ }
+ for(const route of ['/operations','/engineering']){
+  assert.ok(launcher.includes('href="'+route+'"'));
+  assert.equal((await fetch(s.origin+route)).status,200);
+ }
+ assert.match(launcher,/id="launcher-customize" type="button" aria-controls="personalization"/);
+ assert.match(page,/id="personalization"/);
+ const nav=page.match(/<nav class="mobile-nav"[^>]*>[\s\S]+?<\/nav>/)?.[0];
+ assert.ok(nav);assert.deepEqual([...nav.matchAll(/href="(#[^"]+)"/g)].map(m=>m[1]),['#home','#chat','#quick-launch']);
+ for(const route of ['/operations','/engineering']){
+  const child=await (await fetch(s.origin+route)).text();
+  assert.match(child,/<nav class="mobile-nav"/);
+  assert.match(child,/href="\/#quick-launch"/);
+ }
+});
 test('serves real interface and assets with restrictive CSP',async t=>{
  const {s}=await fixture(t);const r=await fetch(s.origin);assert.equal(r.status,200);assert.match(r.headers.get('content-security-policy'),/frame-ancestors 'none'/);assert.match(await r.text(),/Mission control/i);
  for(const p of ['/app.js','/style.css'])assert.equal((await fetch(s.origin+p)).status,200);

@@ -8,6 +8,9 @@ The Node server binds IPv4 loopback only, serves a fixed asset allowlist, verifi
 
 Future: React/TypeScript frontend, explicit hosted authentication and RLS, separate eligible Supabase project or local Postgres development fallback, hosted worker authorization, Cloudflare static build and staging. No paid service, existing Universe project or credential is changed.
 
+## Quick launch
+The top of the local workspace has shortcut cards for Conversation, AI Planner, Manual Mission, Operations, Engineering, Memory, Receipts, and Customize. The grid uses two columns on phones. The mobile Home, Agent, and Apps tabs jump to the overview, conversation, and quick launcher; they also link back from Operations and Engineering. Customize opens the existing Profile → Personalization panel. Shortcuts do not enable any optional capability or change local authorization.
+
 ## Opening the workspace
 Type http://127.0.0.1:4173/ directly into the browser address bar. User-initiated top-level document navigation from another site may also open the static landing page, including the exact `?utm_source=chatgpt.com` tracking suffix. This exception never applies to API routes, other assets, iframes or cross-site POST requests. Host, Origin, request token and mission approval checks remain unchanged. Browser-level private-network policies may still block external links; direct address entry is the reliable fallback.
 
