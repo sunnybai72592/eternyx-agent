@@ -24,6 +24,8 @@ function normalize(input){
  }
  return {baseline,scenarios:scenarios.sort((a,b)=>cmp(a.id,b.id))};
 }
+// Shared validation only; independent solvers implement their own search.
+export function normalizeCounterfactualProblem(input){return normalize(input);}
 function worlds(p){
  return [{id:'baseline',problem:p.baseline},...p.scenarios.map(s=>{
   const changes=new Map(s.overrides.map(o=>[o.id,o]));
