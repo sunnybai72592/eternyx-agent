@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,readdirSync,readFileSync} from 'node:fs';
+import {mkdtempSync,rmSync,readdirSync,readFileSync,mkdirSync,writeFileSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {performance} from 'node:perf_hooks';
@@ -7,6 +7,7 @@ import {startLocalWeb} from './local-web.mjs';
 import {openObjectiveQueue} from './objective-queue.mjs';
 import {buildPreview} from '../scripts/build-edge-preview.mjs';
 import {compareRecordings} from './reasoning-benchmark.mjs';
+import {runComparisonConsole} from './comparison-console.mjs';
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
  let queue=null,server=null,checks=[];
@@ -52,6 +53,21 @@ export async function acceptLocalRelease(){
   assert.equal((await post('queue/dispatch',{confirmation:'DISPATCH_NEXT_APPROVED'})).record,null);
   assert.deepEqual((await post('queue/list',{})).records[0],done);pass('persistent-review-restart-and-worker',t);
   t=start();const benchmark=await compareRecordings(readFileSync(new URL('../examples/planning-replay.json',import.meta.url),'utf8'));assert.equal(benchmark.candidatePasses,8);assert.equal(benchmark.baselinePasses,7);assert.equal(benchmark.decision,'eligible-for-review');pass('synthetic-reasoning-regression',t);
+  t=start();
+  if(process.platform==='linux'){
+   const src=join(dir,'comparison-input'),out=join(dir,'comparison-output'),ledger=join(dir,'comparison.sqlite'),target=join(out,'report.json');
+   mkdirSync(src,{mode:0o700});mkdirSync(out,{mode:0o700});
+   writeFileSync(join(src,'a.txt'),'alpha alpha');writeFileSync(join(src,'b.txt'),'beta alpha');
+   const args=['run',ledger,src,out,'report.json','release-comparison','alpha','a.txt','b.txt'],messages=[],stages=[];
+   const result=await runComparisonConsole(args,{write:line=>messages.push(JSON.parse(line)),ask:async prompt=>{
+    const v=messages.at(-1);assert.ok(v.review);assert.equal(existsSync(target),false);
+    const answer='APPROVE '+v.review.reviewHash;assert.ok(prompt.includes(answer));stages.push(v.stage);return answer;
+   }});
+   assert.equal(result.state,'completed');assert.deepEqual(stages,['source-read','source-read','comparison','publication']);
+   assert.equal(JSON.parse(readFileSync(target,'utf8')).comparisonResult.comparison.total.occurrences,3);
+   const history=[];await runComparisonConsole(['inspect',ledger,src,out,'report.json',result.id,'a.txt','b.txt'],{write:line=>history.push(JSON.parse(line))});
+   assert.equal(history[0].receiptVerified,true);pass('durable-comparison-deliverable',t);
+  }else checks.push({id:'durable-comparison-deliverable',state:'skipped',reason:'Linux local acceptance required'});
   return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:false,hostedExecutionVerified:false,productionReady:false,externalActions:false};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}
 }
