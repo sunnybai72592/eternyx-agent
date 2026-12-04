@@ -1,0 +1,7 @@
+{
+  "objective": "Analyze sample business notes and total sample sales quantities",
+  "tasks": [
+    {"id":"notes","tool":"text.stats","input":{"text":"Research products\nReview inventory"}},
+    {"id":"sales","tool":"math.sum","input":{"values":[12,25,8]}}
+  ]
+}

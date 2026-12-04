@@ -1,2 +1,23 @@
-# eternyx-agent
-ETERNYX — Universal Autonomous Intelligence &amp; Execution System
+# ETERNYX Agent — Genesis 0.1.0
+
+Standalone universal autonomous intelligence project. This first local slice is a deterministic mission executor, **not an AI model or production service**. It executes two real, read-only computation tools, checks output, and produces receipts. Objectives are descriptive; the caller supplies the task manifest explicitly. No external operations, network access, authentication, persistence, model inference, payments, scanning, shell execution or parallel workers are implemented.
+
+## Run locally
+Node.js 22 and npm required. No third-party runtime dependencies.
+
+```sh
+npm ci --ignore-scripts
+npm test
+npm run demo
+npm start -- examples/mission.json
+```
+
+The CLI reads a local JSON manifest (maximum 256 KiB). A mission is a nonempty objective and up to eight tasks. Allowed tools are `math.sum` (bounded integer array) and `text.stats` (bounded string). The full mission is checked before execution. Output receipts include SHA-256 digests; these are not signed or durable audit evidence. Cost is zero for the implemented local tools, excluding the user's own computing costs. This is trusted single-user local code; do not expose it as an API or process untrusted files without further isolation.
+
+## Next milestones
+1. Review Genesis in a private repository and verify hosted CI (standard GitHub-hosted minutes may count against plan limits).
+2. Add model adapter and structured planner, with explicit configuration and no default paid provider.
+3. Introduce authenticated tenant boundaries, durable mission storage, approvals, cancellation and independent policy checks before any external tool.
+4. Add bounded parallel workforce, sandboxed browser and code runtime, then scoped connectors to Universe, commerce and security labs.
+
+See `docs/architecture.md` and `SECURITY.md` for the initial engineering contract. Nothing in this package deploys or modifies the existing Eternyx Universe.
