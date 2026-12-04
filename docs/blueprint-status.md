@@ -1,0 +1,39 @@
+# Master Blueprint V1.0 implementation review
+
+This review covers the standalone Agent at commit `79dbc033` and identifies the durable-receipt change introduced alongside it. Evidence comes from the Agent source, test fixtures and executable acceptance paths. Universe development, illustrative workforce counts and the blueprint's initial dashboard do not establish Agent readiness.
+
+| Roadmap phase | Demonstrated in the Agent | Next acceptance evidence |
+| --- | --- | --- |
+| 00 Genesis | Independent repository, CI, CLI, local web workspace, static preview build and fixed tool registry. See `test/core.test.mjs` and `test/edge-preview.test.mjs`. | Maintain the reproducible baseline as capabilities expand. |
+| 01 Cognitive Core | CORE plans with replaceable purpose-bound adapters, validates model output and can decline unsupported objectives. Selected memory can supply context. | Record a real local model digest and task-specific results using the existing acceptance runner. |
+| 02 Execution & Governance | EXECUTION runs reviewed local tasks. SENTINEL enforces one-use grants. VERITAS checks deterministic receipts. The operations workspace exercises six engines over loopback HTTP. | Independently validate authenticated identity, revocation and audit evidence across a hosted execution boundary. |
+| 03 Parallel Workforce | EXECUTIVE schedules bounded priority batches. WORKFORCE executes dependency graphs in threads; separate tests exercise failure isolation and concurrent SQLite claims. | Demonstrate cancellation through worker termination and durable task checkpoints across process loss. |
+| 04 Persistent Intelligence | MEMORY supports scoped SQLite CRUD, export, explicit context selection and restart. Search is literal. | Test authenticated multi-account isolation, semantic retrieval, encryption and backup recovery. |
+| 05 Universal Computer Runtime | COMPUTE controls fixed local worker threads with deadlines and limits. | Demonstrate an isolated browser or file task with enforced resource boundaries and termination. General desktop and terminal operation remain outstanding. |
+| 06 Full-Stack Engineering | ENGINEERING stages reviewed edits to selected virtual source files. | Build and test an actual application in isolation and deliver the reviewed change through a repository integration. |
+| 07 Cybersecurity Intelligence | CYBER assesses supplied configuration snapshots and verifies report consistency. | Show an authorized defensive review with source evidence, remediation and a passing regression test. |
+| 08 Universe Integration | CONNECT verifies signed offline status for nine pillars and eight Octad capabilities. | Verify an authenticated, least-privilege workflow against one pillar, including revocation and denial, before expanding. |
+| 09 Enterprise Intelligence | ENTERPRISE analyzes inventory, orders and margin. FINANCE reconciles seller snapshots. Reviewed rules create business drafts. DISCOVERY searches local sources with line-based evidence. | Exercise a complete simulated operating cycle through an interruption, reconciliation and recovery. |
+| 10 Amazon & Commerce | Generic seller settlement reconciliation works offline. | Verify an official sandbox seller operation end to end, including account scoping and replay handling. |
+| 11 Universal Integrations | A fixed registry and a specialized Universe contract provide limited integration boundaries. | Demonstrate an independently implemented connector using a scoped SDK without changing CORE. |
+| 12 Multimodal Intelligence | PERCEPTION inspects BMP pixels and PCM WAV samples. The web workspace can submit a one-pixel example. | Verify semantic image, audio or video understanding against labeled inputs and a usable deliverable. |
+| 13 Continuous Autonomy | Durable objectives survive restart. Manual recovery marks expired claims interrupted; late results cannot revive them. | Verify safe resume, cancellation and duplicate-action prevention before enabling scheduled or external work. |
+| 14 Sovereign Intelligence | Deterministic execution works without inference. EVOLUTION compares offline planning responses and gates human review. | Use independently captured, held-out results to measure actual model quality and resource use. |
+| 15 Production Excellence | Local acceptance, disposable PostgreSQL CI and a static preview build cover separate parts of the system. | Measure latency and resource ceilings on representative workloads, exercise disaster recovery, and complete browser, accessibility, isolation and security acceptance before a release decision. |
+
+## Current operator boundary
+
+The demonstrated operations workspace fits L2 for its six reviewed local capabilities. That description applies to a trusted loopback operator. It does not establish public multi-tenant L2 or a delegated L3–L5 workforce. Dynamic specialists, general computer control, production spending and continuous business management still require their own evidence.
+
+## First gap addressed after this review
+
+The durable queue verified receipts at dispatch. Its read path checked stored hashes, yet a completed row could be returned without a result. The accompanying change requires completion evidence on read and verifies each receipt against the corresponding reviewed task, including after reopening the database. Run `node --test test/objective-queue.test.mjs` for the missing-evidence and inconsistent-result cases.
+
+This check establishes deterministic output consistency within the trusted local database. Authenticating worker identity and protecting against replacement of the entire database require an independent trust anchor. SQLite remains plaintext.
+
+## Order of the next acceptance work
+
+1. Run a real browser from Mission Control through review, cancellation and receipt inspection. Include keyboard navigation, mobile width and stale receipt selection.
+2. Exercise running cancellation and crash recovery in separate processes. Observe worker termination, slot release and durable state before admitting replacement work.
+3. Run the existing inference acceptance on an approved local model. Record model digest, held-out task quality, elapsed time and failures alongside the deterministic replay baseline.
+4. Use those results in the release gates before connecting hosted identities or a live external system. Keep the Agent repository and Universe credentials separate.
