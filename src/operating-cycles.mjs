@@ -80,39 +80,42 @@ export function openOperatingCycles(path,{mode='locked',scope,clock=Date.now}={}
    return {eventId:r.event_id,sequence:r.seq,manifest:m,reviewHash:r.review_hash,state:r.state,createdAt:r.created_at,expiresAt:r.expires_at,result};
   });
  }
+ // Expected admission denials commit expiry and the observed clock high-water.
+ // Unexpected integrity or database errors still roll back the transaction.
+ function outcome(fn){const r=tx(fn);if(r.error)deny(r.error);return r.record;}
  function submit(req){
   if(!exact(req,['eventId','input'])||!label(req.eventId))deny('INVALID_CYCLE_REQUEST');
   const input=structuredClone(req.input);encode(input,65536);
   const w=createOperationalWorkflow({mode:'offline-review',scope:domain,input,clock:()=>0}),workflow=w.review().manifest;
-  return tx(()=>{
+  return outcome(()=>{
    const t=now();expire(t);const history=checkedHistory(),existing=history.find(r=>r.eventId===req.eventId);
-   if(existing){if(!isDeepStrictEqual(existing.manifest.workflow,workflow))deny('CYCLE_EVENT_CONFLICT');return existing;}
-   if(history.some(r=>r.state==='awaiting_review'))deny('CYCLE_REVIEW_PENDING');
-   if(history.length>=16)deny('CYCLE_CAPACITY');
+   if(existing){if(!isDeepStrictEqual(existing.manifest.workflow,workflow))return {error:'CYCLE_EVENT_CONFLICT'};return {record:existing};}
+   if(history.some(r=>r.state==='awaiting_review'))return {error:'CYCLE_REVIEW_PENDING'};
+   if(history.length>=16)return {error:'CYCLE_CAPACITY'};
    const prior=history.filter(r=>r.state==='completed').at(-1)?.result??null;
    const manifest={schema:'eternyx-operating-cycle-v1',scope:owner,eventId:req.eventId,sequence:history.length+1,previousResultHash:prior?.resultHash??null,workflow};
    db.prepare("INSERT INTO cycles(seq,event_id,manifest,review_hash,state,created_at,expires_at,result) VALUES(?,?,?,?,'awaiting_review',?,?,NULL)").run(manifest.sequence,req.eventId,encode(manifest,131072),hash(manifest),t,t+TTL);
-   return checkedHistory().at(-1);
+   return {record:checkedHistory().at(-1)};
   });
  }
  function analyze(req){
   if(!exact(req,['eventId','reviewHash','confirmation'])||!label(req.eventId))deny('INVALID_CYCLE_APPROVAL');
-  return tx(()=>{
+  return outcome(()=>{
    const t=now();expire(t);const history=checkedHistory(),r=history.find(x=>x.eventId===req.eventId);
-   if(!r||r.state!=='awaiting_review')deny('CYCLE_INACTIVE');
-   if(req.reviewHash!==r.reviewHash||req.confirmation!=='APPROVE '+r.reviewHash)deny('CYCLE_APPROVAL_REQUIRED');
+   if(!r||r.state!=='awaiting_review')return {error:'CYCLE_INACTIVE'};
+   if(req.reviewHash!==r.reviewHash||req.confirmation!=='APPROVE '+r.reviewHash)return {error:'CYCLE_APPROVAL_REQUIRED'};
    const input=inputFor(r.manifest),w=createOperationalWorkflow({mode:'offline-review',scope:domain,input,clock:()=>0}),workflow=w.analyze('APPROVE '+w.review().reviewHash);
    if(!verifyOperationalWorkflow(domain,input,workflow))deny('CYCLE_RESULT_INTEGRITY');
    const prior=history.filter(x=>x.state==='completed').at(-1)?.result??null;
    const result=resultFor(r.manifest,workflow,prior),finished=now();
-   if(finished>=r.expiresAt)deny('CYCLE_REVIEW_EXPIRED');
+   if(finished>=r.expiresAt){expire(finished);return {error:'CYCLE_REVIEW_EXPIRED'};}
    db.prepare("UPDATE cycles SET state='completed',result=? WHERE event_id=? AND state='awaiting_review'").run(encode(result,524288),r.eventId);
-   return checkedHistory().find(x=>x.eventId===r.eventId);
+   return {record:checkedHistory().find(x=>x.eventId===r.eventId)};
   });
  }
  function cancel(eventId){
-  return tx(()=>{expire(now());const r=checkedHistory().find(x=>x.eventId===eventId);if(!r||r.state!=='awaiting_review')deny('CYCLE_INACTIVE');
-   db.prepare("UPDATE cycles SET state='cancelled' WHERE event_id=?").run(eventId);return checkedHistory().find(x=>x.eventId===eventId);});
+  return outcome(()=>{expire(now());const r=checkedHistory().find(x=>x.eventId===eventId);if(!r||r.state!=='awaiting_review')return {error:'CYCLE_INACTIVE'};
+   db.prepare("UPDATE cycles SET state='cancelled' WHERE event_id=?").run(eventId);return {record:checkedHistory().find(x=>x.eventId===eventId)};});
  }
  function list(){return tx(()=>{expire(now());return checkedHistory();});}
  function close(){if(!closed){db.close();closed=true;}}

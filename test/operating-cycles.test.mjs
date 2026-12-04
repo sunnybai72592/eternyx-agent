@@ -55,3 +55,16 @@ test('retention bounds retain event tombstones; foreign database is not overwrit
  const dir=mkdtempSync(join(tmpdir(),'foreign-cycle-')),path=join(dir,'foreign.sqlite');t.after(()=>rmSync(dir,{recursive:true,force:true}));const db=new DatabaseSync(path);db.exec('CREATE TABLE preserve(x); INSERT INTO preserve VALUES(7)');db.close();
  assert.throws(()=>openOperatingCycles(path,{mode:'offline-review',scope}),/FOREIGN_CYCLE_DATABASE/);const check=new DatabaseSync(path);try{assert.equal(check.prepare('SELECT x FROM preserve').get().x,7);}finally{check.close();}
 });
+
+test('denied expired approval commits clock and expiry even without intervening history read',t=>{
+ const {q,reopen,advance}=fixture(t),r=q.submit({eventId:'expired-directly',input});
+ advance(300000);assert.throws(()=>q.analyze(approval(r)),/INACTIVE/);q.close();
+ advance(-1);const b=reopen();assert.throws(()=>b.analyze(approval(r)),/INVALID_CLOCK/);
+ advance(1);assert.equal(b.list()[0].state,'expired');assert.equal(b.list()[0].result,null);
+});
+test('wrong approval commits observed time and rejects later clock rollback',t=>{
+ const {q,advance}=fixture(t),r=q.submit({eventId:'wrong-digest',input});
+ advance(1000);assert.throws(()=>q.analyze({...approval(r),confirmation:'wrong'}),/APPROVAL_REQUIRED/);
+ advance(-1);assert.throws(()=>q.analyze(approval(r)),/INVALID_CLOCK/);
+ advance(1);assert.equal(q.analyze(approval(r)).state,'completed');
+});
