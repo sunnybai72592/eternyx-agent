@@ -116,5 +116,5 @@ export function openOperatingCycles(path,{mode='locked',scope,clock=Date.now}={}
  }
  function list(){return tx(()=>{expire(now());return checkedHistory();});}
  function close(){if(!closed){db.close();closed=true;}}
- return Object.freeze({submit,analyze,cancel,list,close});
+ return Object.freeze({scope:()=>structuredClone(owner),submit,analyze,cancel,list,close});
 }
