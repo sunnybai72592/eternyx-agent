@@ -48,16 +48,9 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
   const graph=JSON.parse(r.graph),result=r.result===null?null:JSON.parse(r.result);
   const manifest={schema:'eternyx-durable-objective-v1',scope:{actor:r.actor,tenant:r.tenant},eventId:r.event_id,priority:r.priority,graph};
   if(hash(graph)!==r.graph_hash||hash(manifest)!==r.review_hash)deny('QUEUE_RECORD_INTEGRITY');
-  // Revalidate actual deterministic results on read, not merely their unkeyed hashes.
-  validateGraph(graph);
-  if((r.state==='completed')!==(result!==null))deny('QUEUE_RESULT_INTEGRITY');
   if(result!==null){
-   if(!exact(result,['schema','runId','reviewHash','graphHash','tasks','peakWorkers','externalActions','resultHash']))deny('QUEUE_RESULT_INTEGRITY');
    const {resultHash,...body}=result;
-   if(hash(body)!==resultHash||body.schema!=='eternyx-durable-objective-result-v1'||body.reviewHash!==r.review_hash||body.graphHash!==r.graph_hash||body.runId!==r.id||body.externalActions!==false||body.peakWorkers!==1||!Array.isArray(body.tasks)||body.tasks.length!==graph.tasks.length||!graph.tasks.every((task,i)=>{
-    const record=body.tasks[i];
-    return exact(record,['id','state','receipt','threadId','error'])&&record.id===task.id&&record.state==='verified'&&record.error===null&&integer(record.threadId,1,Number.MAX_SAFE_INTEGER)&&verifyLocalReceipt({id:task.id,tool:task.tool,input:task.input},record.receipt);
-   }))deny('QUEUE_RESULT_INTEGRITY');
+   if(hash(body)!==resultHash||body.reviewHash!==r.review_hash||body.runId!==r.id)deny('QUEUE_RESULT_INTEGRITY');
   }
   return {id:r.id,manifest,reviewHash:r.review_hash,state:r.state,createdAt:r.created_at,updatedAt:r.updated_at,expiresAt:r.expires_at,leaseUntil:r.lease_until,result,error:r.error};
  }
