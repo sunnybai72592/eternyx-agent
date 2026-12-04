@@ -1,0 +1,83 @@
+import test from 'node:test';import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';
+import {spawnSync} from 'node:child_process';import {DatabaseSync} from 'node:sqlite';
+import {openObjectiveQueue} from '../src/objective-queue.mjs';
+const owner={actor:'owner',tenant:'local'},options={mode:'local-rehearsal'};
+const graph={objective:'Independent reviewed sums',tasks:[{id:'a',tool:'math.sum',input:{values:[2,3]},dependsOn:[]},{id:'b',tool:'math.sum',input:{values:[10,20]},dependsOn:['a']}]};
+const req=(eventId='e',priority=1)=>({eventId,priority,graph});
+const approval=r=>({id:r.id,reviewHash:r.reviewHash,confirmation:'APPROVE '+r.reviewHash});
+function fixture(t,opts={}){
+ const dir=mkdtempSync(join(tmpdir(),'eternyx-objectives-')),path=join(dir,'queue.sqlite'),stores=[];
+ const reopen=()=>{const s=openObjectiveQueue(path,{...options,...opts});stores.push(s);return s;};
+ t.after(()=>{for(const s of stores)s.close();rmSync(dir,{recursive:true,force:true});});
+ const store=reopen();return {store,q:store.scope(owner),path,reopen};
+}
+test('default lock, foreign database and path rejected without overwrite',t=>{
+ const dir=mkdtempSync(join(tmpdir(),'eternyx-foreign-queue-'));t.after(()=>rmSync(dir,{recursive:true,force:true}));const p=join(dir,'foreign.sqlite');
+ assert.throws(()=>openObjectiveQueue(p),/LOCKED/);assert.throws(()=>openObjectiveQueue(':memory:',options),/INVALID_QUEUE_CONFIG/);
+ const db=new DatabaseSync(p);db.exec("CREATE TABLE keep (v TEXT); INSERT INTO keep VALUES('preserved');");db.close();
+ assert.throws(()=>openObjectiveQueue(p,options),/FOREIGN_QUEUE_DATABASE/);const check=new DatabaseSync(p);try{assert.equal(check.prepare('SELECT v FROM keep').get().v,'preserved');}finally{check.close();}
+});
+test('durable review survives reopen; explicit approval dispatches real verified workers',async t=>{
+ const {q,store,reopen}=fixture(t);const r=q.submit(req());store.close();
+ const next=reopen().scope(owner);assert.deepEqual(next.inspect(r.id),r);assert.equal(await next.dispatchNext(),null);
+ assert.throws(()=>next.approve({...approval(r),confirmation:'yes'}),/APPROVAL_REQUIRED/);next.approve(approval(r));
+ const done=await next.dispatchNext();assert.equal(done.state,'completed');assert.deepEqual(done.result.tasks.map(x=>x.receipt.output.sum),[5,30]);assert.ok(done.result.tasks.every(x=>x.threadId>0&&x.state==='verified'));assert.equal(done.result.externalActions,false);
+ assert.deepEqual(reopen().scope(owner).inspect(r.id),done);assert.equal(await next.dispatchNext(),null);assert.throws(()=>next.approve(approval(r)),/INACTIVE/);
+});
+test('priority order and independent event deduplication persist across connections',async t=>{
+ let time=1000;const {q,reopen}=fixture(t,{clock:()=>time});const low=q.submit(req('low',0));time++;const high=q.submit(req('high',2));time++;const mid=q.submit(req('mid',1));
+ const q2=reopen().scope(owner);assert.equal(q2.submit(req('high',2)).id,high.id);assert.throws(()=>q2.submit(req('high',0)),/EVENT_CONFLICT/);
+ for(const r of [low,high,mid])q2.approve(approval(r));
+ assert.equal((await q.dispatchNext()).id,high.id);assert.equal((await q2.dispatchNext()).id,mid.id);assert.equal((await q.dispatchNext()).id,low.id);
+});
+test('scope isolation, event namespace and detached records',t=>{
+ const {q,store}=fixture(t),r=q.submit(req());
+ for(const x of [{actor:'other',tenant:'local'},{actor:'owner',tenant:'other'}]){
+  const other=store.scope(x);assert.deepEqual(other.list(),[]);assert.throws(()=>other.inspect(r.id),/OBJECTIVE_DENIED/);assert.throws(()=>other.approve(approval(r)),/OBJECTIVE_DENIED/);assert.throws(()=>other.cancel(r.id),/OBJECTIVE_DENIED/);assert.notEqual(other.submit(req()).id,r.id);
+ }
+ r.manifest.graph.tasks[0].input.values=[999];assert.deepEqual(q.inspect(r.id).manifest.graph,graph);
+});
+test('fixed worker registry and dependency validation reject bad inputs before persistence',t=>{
+ const {q}=fixture(t);
+ const g=structuredClone(graph);g.tasks[0].tool='shell';assert.throws(()=>q.submit({...req(),graph:g}),/TOOL_DENIED/);
+ const cycle=structuredClone(graph);cycle.tasks[0].dependsOn=['b'];assert.throws(()=>q.submit({...req(),graph:cycle}),/DEPENDENCY_CYCLE/);
+ assert.throws(()=>q.submit({...req(),priority:3}),/INVALID_OBJECTIVE_REQUEST/);assert.deepEqual(q.list(),[]);
+});
+test('model or manual mission can be persisted as sequential reviewed graph without approval',t=>{
+ const {q}=fixture(t);const mission={objective:graph.objective,tasks:graph.tasks.map(({dependsOn,...t})=>t)};
+ const r=q.submitMission({eventId:'planned',priority:2,mission});assert.equal(r.state,'awaiting_review');assert.deepEqual(r.manifest.graph,graph);
+ assert.throws(()=>q.submitMission({eventId:'bad',priority:2,mission,approved:true}),/INVALID_OBJECTIVE_REQUEST/);
+});
+test('two connections claim at most two active jobs across scopes',async t=>{
+ const {q,reopen}=fixture(t);const q2=reopen().scope(owner),other=reopen().scope({actor:'other',tenant:'local'});
+ for(const [x,e] of [[q,'a'],[q2,'b'],[other,'c']])x.approve(approval(x.submit(req(e))));
+ const a=q.dispatchNext(),b=q2.dispatchNext();
+ try{await assert.rejects(other.dispatchNext(),/OBJECTIVE_QUEUE_BUSY/);}finally{await Promise.all([a,b]);}
+ assert.equal((await other.dispatchNext()).state,'completed');assert.equal(q.list().filter(r=>r.state==='completed').length,2);
+});
+test('expired approvals and clock rollback across process reopen fail closed',async t=>{
+ let time=1000;const {q,store,reopen}=fixture(t,{clock:()=>time});const r=q.submit(req());q.approve(approval(r));time+=300000;
+ assert.equal(await q.dispatchNext(),null);assert.equal(q.inspect(r.id).state,'expired');store.close();time--;
+ assert.throws(()=>reopen().scope(owner).list(),/INVALID_CLOCK/);
+});
+test('cancelled reviews remain terminal and cannot be requeued',async t=>{
+ const {q,reopen}=fixture(t);const r=q.submit(req());q.approve(approval(r));q.cancel(r.id);
+ const second=reopen().scope(owner);assert.equal(second.submit(req()).state,'cancelled');assert.equal(await second.dispatchNext(),null);assert.throws(()=>second.approve(approval(r)),/INACTIVE/);
+});
+test('actual abrupt process exit after claim leaves durable interruption, never automatic retry',async t=>{
+ let time=1000;const {q,path}=fixture(t,{clock:()=>time});const r=q.submit(req());q.approve(approval(r));
+ const script="import {openObjectiveQueue} from "+JSON.stringify(new URL('../src/objective-queue.mjs',import.meta.url).href)+";const s=openObjectiveQueue(process.argv[1],{mode:'local-rehearsal',clock:()=>1000});s.scope({actor:'owner',tenant:'local'}).dispatchNext();process.exit(0);";
+ const p=spawnSync(process.execPath,['--input-type=module','-e',script,path],{encoding:'utf8',timeout:10000});assert.equal(p.status,0,p.stderr);
+ assert.equal(q.inspect(r.id).state,'running');assert.deepEqual(q.recoverExpired(),{interrupted:0,retried:0});time+=60000;
+ assert.equal(q.inspect(r.id).state,'running');assert.deepEqual(q.recoverExpired(),{interrupted:1,retried:0});assert.equal(q.inspect(r.id).state,'interrupted');assert.equal(await q.dispatchNext(),null);assert.equal(q.submit(req()).state,'interrupted');
+});
+test('late completion cannot revive explicitly recovered claim',async t=>{
+ let time=1000;const {q,reopen}=fixture(t,{clock:()=>time});const r=q.submit(req());q.approve(approval(r));const pending=q.dispatchNext();
+ time+=60000;assert.equal(reopen().scope(owner).recoverExpired().interrupted,1);const done=await pending;assert.equal(done.state,'interrupted');assert.equal(done.result,null);
+});
+test('bounded retention preserves terminal event tombstones',t=>{
+ const {q}=fixture(t);
+ for(let i=0;i<32;i++)q.cancel(q.submit(req('e'+i)).id);
+ assert.throws(()=>q.submit(req('extra')),/OBJECTIVE_QUEUE_CAPACITY/);assert.equal(q.submit(req('e0')).state,'cancelled');
+});

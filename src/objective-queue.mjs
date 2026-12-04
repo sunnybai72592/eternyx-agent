@@ -1,0 +1,143 @@
+import {DatabaseSync} from 'node:sqlite';
+import {createHash,randomUUID} from 'node:crypto';
+import {isAbsolute} from 'node:path';
+import {lstatSync} from 'node:fs';
+import {isDeepStrictEqual} from 'node:util';
+import {createGraphSession,validateGraph} from './graph.mjs';
+import {validateMission,verifyLocalReceipt} from './core.mjs';
+const APP=1163152729,LEASE=60000,REVIEW=300000;
+const deny=code=>{throw Error(code);};
+const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+const label=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(v);
+const integer=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
+const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const scopeOK=v=>exact(v,['actor','tenant'])&&label(v.actor)&&label(v.tenant);
+const encode=(v,max)=>{const s=JSON.stringify(v);if(typeof s!=='string'||Buffer.byteLength(s,'utf8')>max||!isDeepStrictEqual(v,JSON.parse(s)))deny('DURABLE_INPUT_LIMIT');return s;};
+// Dedicated private local database. No public service, remote actions or implicit
+// approvals. All dispatches claim persistent state before starting fixed workers.
+export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
+ if(mode!=='local-rehearsal')deny('OBJECTIVE_QUEUE_LOCKED');
+ if(typeof path!=='string'||!isAbsolute(path)||path.includes('\0')||typeof clock!=='function')deny('INVALID_QUEUE_CONFIG');
+ try{if(!lstatSync(path).isFile())deny('INVALID_QUEUE_PATH');}catch(e){if(e.code!=='ENOENT')throw e;}
+ const db=new DatabaseSync(path,{allowExtension:false,enableDoubleQuotedStringLiterals:false});
+ let closed=false,localActive=0;
+ const open=()=>{if(closed)deny('OBJECTIVE_QUEUE_CLOSED');};
+ function tx(fn){open();db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r;}catch(e){db.exec('ROLLBACK');throw e;}}
+ try{
+  db.exec('PRAGMA busy_timeout=2000; PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON; PRAGMA synchronous=FULL;');
+  tx(()=>{
+   const app=db.prepare('PRAGMA application_id').get().application_id,version=db.prepare('PRAGMA user_version').get().user_version;
+   if(app===0&&version===0){
+    if(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get().n!==0)deny('FOREIGN_QUEUE_DATABASE');
+    db.exec("CREATE TABLE queue_clock (id INTEGER PRIMARY KEY CHECK(id=1), last_ms INTEGER NOT NULL) STRICT; INSERT INTO queue_clock VALUES(1,0); CREATE TABLE objectives (id TEXT PRIMARY KEY, actor TEXT NOT NULL, tenant TEXT NOT NULL, event_id TEXT NOT NULL, priority INTEGER NOT NULL CHECK(priority BETWEEN 0 AND 2), graph TEXT NOT NULL, graph_hash TEXT NOT NULL, review_hash TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('awaiting_review','approved','running','completed','failed','cancelled','expired','interrupted')), created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, claim_id TEXT, lease_until INTEGER, result TEXT, error TEXT, UNIQUE(actor,tenant,event_id)) STRICT; CREATE INDEX objective_ready ON objectives(tenant,actor,state,priority,created_at,id); PRAGMA application_id=1163152729; PRAGMA user_version=1;");
+   }else if(app!==APP||version!==1)deny('UNSUPPORTED_QUEUE_SCHEMA');
+   if(db.prepare('PRAGMA quick_check').get().quick_check!=='ok')deny('QUEUE_INTEGRITY_FAILED');
+  });
+ }catch(e){db.close();throw e;}
+ // Persist clock high-water in the same transaction as each state transition.
+ function now(){
+  const t=clock(),prev=db.prepare('SELECT last_ms FROM queue_clock WHERE id=1').get().last_ms;
+  if(!integer(t,0,Number.MAX_SAFE_INTEGER-REVIEW)||t<prev)deny('INVALID_CLOCK');
+  db.prepare('UPDATE queue_clock SET last_ms=? WHERE id=1').run(t);return t;
+ }
+ function expire(owner,t){
+  db.prepare("UPDATE objectives SET state='expired',updated_at=?,error='REVIEW_EXPIRED' WHERE actor=? AND tenant=? AND state IN ('awaiting_review','approved') AND expires_at<=?").run(t,owner.actor,owner.tenant,t);
+ }
+ function view(r){
+  if(!r)return null;
+  const graph=JSON.parse(r.graph),result=r.result===null?null:JSON.parse(r.result);
+  const manifest={schema:'eternyx-durable-objective-v1',scope:{actor:r.actor,tenant:r.tenant},eventId:r.event_id,priority:r.priority,graph};
+  if(hash(graph)!==r.graph_hash||hash(manifest)!==r.review_hash)deny('QUEUE_RECORD_INTEGRITY');
+  if(result!==null){
+   const {resultHash,...body}=result;
+   if(hash(body)!==resultHash||body.reviewHash!==r.review_hash||body.runId!==r.id)deny('QUEUE_RESULT_INTEGRITY');
+  }
+  return {id:r.id,manifest,reviewHash:r.review_hash,state:r.state,createdAt:r.created_at,updatedAt:r.updated_at,expiresAt:r.expires_at,leaseUntil:r.lease_until,result,error:r.error};
+ }
+ function scope(ownerInput){
+  open();if(!scopeOK(ownerInput))deny('INVALID_QUEUE_SCOPE');const owner=structuredClone(ownerInput);
+  const row=id=>db.prepare('SELECT * FROM objectives WHERE actor=? AND tenant=? AND id=?').get(owner.actor,owner.tenant,id);
+  function requireRow(id){if(typeof id!=='string'||id.length!==36)deny('OBJECTIVE_DENIED');const r=row(id);if(!r)deny('OBJECTIVE_DENIED');return r;}
+  function submit(req){
+   if(!exact(req,['eventId','priority','graph'])||!label(req.eventId)||!integer(req.priority,0,2))deny('INVALID_OBJECTIVE_REQUEST');
+   const graph=structuredClone(req.graph),encoded=encode(graph,65536);validateGraph(graph);
+   const manifest={schema:'eternyx-durable-objective-v1',scope:owner,eventId:req.eventId,priority:req.priority,graph},digest=hash(manifest);
+   return tx(()=>{
+    const t=now();expire(owner,t);
+    const prior=db.prepare('SELECT * FROM objectives WHERE actor=? AND tenant=? AND event_id=?').get(owner.actor,owner.tenant,req.eventId);
+    if(prior){if(prior.review_hash!==digest)deny('OBJECTIVE_EVENT_CONFLICT');return view(prior);}
+    if(db.prepare('SELECT count(*) AS n FROM objectives').get().n>=128||db.prepare('SELECT count(*) AS n FROM objectives WHERE actor=? AND tenant=?').get(owner.actor,owner.tenant).n>=32)deny('OBJECTIVE_QUEUE_CAPACITY');
+    const id=randomUUID();
+    db.prepare("INSERT INTO objectives(id,actor,tenant,event_id,priority,graph,graph_hash,review_hash,state,created_at,expires_at,updated_at) VALUES(?,?,?,?,?,?,?,?,'awaiting_review',?,?,?)").run(id,owner.actor,owner.tenant,req.eventId,req.priority,encoded,hash(graph),digest,t,t+REVIEW,t);
+    return view(row(id));
+   });
+  }
+  function submitMission(req){
+   if(!exact(req,['eventId','priority','mission']))deny('INVALID_OBJECTIVE_REQUEST');
+   const mission=structuredClone(req.mission);validateMission(mission);
+   return submit({eventId:req.eventId,priority:req.priority,graph:{objective:mission.objective,tasks:mission.tasks.map((task,i)=>({...task,dependsOn:i?[mission.tasks[i-1].id]:[]}))}});
+  }
+  function approve(req){
+   if(!exact(req,['id','reviewHash','confirmation']))deny('INVALID_QUEUE_APPROVAL');
+   return tx(()=>{
+    const t=now();expire(owner,t);const r=requireRow(req.id);view(r);
+    if(r.state!=='awaiting_review')deny('OBJECTIVE_INACTIVE');
+    if(req.reviewHash!==r.review_hash||req.confirmation!=='APPROVE '+r.review_hash)deny('OBJECTIVE_APPROVAL_REQUIRED');
+    db.prepare("UPDATE objectives SET state='approved',updated_at=? WHERE id=?").run(t,r.id);return view(row(r.id));
+   });
+  }
+  function cancel(id){
+   return tx(()=>{const t=now();expire(owner,t);const r=requireRow(id);if(!['awaiting_review','approved'].includes(r.state))deny('OBJECTIVE_INACTIVE');
+    db.prepare("UPDATE objectives SET state='cancelled',updated_at=? WHERE id=?").run(t,id);return view(row(id));});
+  }
+  function list(){return tx(()=>{const t=now();expire(owner,t);return db.prepare('SELECT * FROM objectives WHERE actor=? AND tenant=? ORDER BY priority DESC,created_at,id').all(owner.actor,owner.tenant).map(view);});}
+  function inspect(id){return tx(()=>{const t=now();expire(owner,t);return view(requireRow(id));});}
+  function recoverExpired(){
+   return tx(()=>{
+    const t=now();expire(owner,t);
+    const r=db.prepare("UPDATE objectives SET state='interrupted',updated_at=?,error='CLAIM_EXPIRED',claim_id=NULL WHERE actor=? AND tenant=? AND state='running' AND lease_until<=?").run(t,owner.actor,owner.tenant,t);
+    return {interrupted:Number(r.changes),retried:0};
+   });
+  }
+  async function dispatchNext(){
+   const claim=tx(()=>{
+    const t=now();expire(owner,t);
+    // Fixed two running claims across the entire database; no automatic
+    // reclamation or retries. Expired claims occupy slots until reviewed recovery.
+    if(db.prepare("SELECT count(*) AS n FROM objectives WHERE state='running'").get().n>=2)deny('OBJECTIVE_QUEUE_BUSY');
+    const r=db.prepare("SELECT * FROM objectives WHERE actor=? AND tenant=? AND state='approved' ORDER BY priority DESC,created_at,id LIMIT 1").get(owner.actor,owner.tenant);
+    if(!r)return null;
+    const v=view(r);validateGraph(v.manifest.graph);
+    const token=randomUUID();
+    db.prepare("UPDATE objectives SET state='running',claim_id=?,lease_until=?,updated_at=? WHERE id=?").run(token,t+LEASE,t,r.id);
+    return {id:r.id,token,graph:v.manifest.graph,graphHash:r.graph_hash,reviewHash:r.review_hash,deadline:t+LEASE};
+   });
+   if(!claim)return null;
+   localActive++;let result=null,error=null;
+   try{
+    const worker=createGraphSession(claim.graph,{context:{...owner,resource:'local-compute'},maxParallel:1,timeoutMs:5000,clock});
+    // Prior durable approval is bound to graph, scope, event and priority.
+    worker.approve(claim.graphHash,LEASE);
+    const done=await worker.execute();
+    if(done.state!=='completed'||done.reviewHash!==claim.graphHash||done.tasks.length!==claim.graph.tasks.length||!claim.graph.tasks.every(t=>{
+     const r=done.tasks.find(x=>x.id===t.id);return r?.state==='verified'&&verifyLocalReceipt({id:t.id,tool:t.tool,input:t.input},r.receipt);
+    }))deny('OBJECTIVE_WORKER_FAILED');
+    const body={schema:'eternyx-durable-objective-result-v1',runId:claim.id,reviewHash:claim.reviewHash,graphHash:claim.graphHash,tasks:done.tasks,peakWorkers:done.peakWorkers,externalActions:false};
+    result=encode({...body,resultHash:hash(body)},131072);
+   }catch{error='OBJECTIVE_WORKER_FAILED';}
+   try{
+    return tx(()=>{
+     const t=now(),r=requireRow(claim.id);
+     // Late completion never revives a recovered or expired claim.
+     if(r.state!=='running'||r.claim_id!==claim.token)return view(r);
+     if(t>=claim.deadline){db.prepare("UPDATE objectives SET state='interrupted',updated_at=?,error='CLAIM_EXPIRED',claim_id=NULL WHERE id=?").run(t,r.id);}
+     else db.prepare("UPDATE objectives SET state=?,updated_at=?,result=?,error=?,claim_id=NULL WHERE id=?").run(error?'failed':'completed',t,result,error,r.id);
+     return view(row(r.id));
+    });
+   }finally{localActive--;}
+  }
+  return Object.freeze({submit,submitMission,approve,cancel,list,inspect,recoverExpired,dispatchNext});
+ }
+ function close(){if(closed)return;if(localActive)deny('OBJECTIVE_QUEUE_ACTIVE');db.close();closed=true;}
+ return Object.freeze({scope,close});
+}

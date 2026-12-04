@@ -105,3 +105,6 @@ Unified reviewed local dispatch across six analytical capabilities, including bo
 
 ## Model-independent Intelligence OS
 Purpose-bound model routing, reviewed objective planning and signed offline Universe status integration. See [Intelligence OS](docs/intelligence-os.md). No external provider or hosted activation.
+
+## Persistent objectives and workforce
+Dedicated default-locked SQLite objective queue with durable exact approvals, priority claims, real fixed workers and interruption recovery. See [objective queue](docs/objective-queue.md). No automatic retry or hosted execution.
