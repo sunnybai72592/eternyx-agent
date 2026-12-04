@@ -78,3 +78,6 @@ Five deterministic local tools, including integer summaries, literal search and 
 
 ## Executive workforce batch
 Default-locked supervised local multi-objective planning and bounded parallel execution. See [executive batch](docs/executive-batch.md). No hosted runtime or autonomous approvals.
+
+## Engineering workspace
+Default-locked virtual source inspection and reviewed model-proposed replacements. See [engineering workspace](docs/engineering-workspace.md). No repository writes or generated-code execution.
