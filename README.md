@@ -48,3 +48,6 @@ The dormant private PostgreSQL schema is a review candidate, not deployed. See [
 
 ## Transactional lifecycle candidate
 Private, non-exposed PostgreSQL review, approval, one-time claim, revocation and terminal failure routines. See [lifecycle](docs/postgres-lifecycle.md). Not deployed or exposed.
+
+## Verified completion candidate
+Private atomic receipt verification and explicit stale-execution failure reconciliation. See [completion](docs/postgres-completion.md). No hosted deployment or automatic retries.
