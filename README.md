@@ -102,3 +102,6 @@ Offline normalized seller settlement reconciliation with per-order exceptions an
 
 ## Intelligence Operating System kernel
 Unified reviewed local dispatch across six analytical capabilities, including bounded BMP and PCM WAV inspection. See [Intelligence kernel](docs/intelligence-kernel.md). No hosted or remote activation.
+
+## Model-independent Intelligence OS
+Purpose-bound model routing, reviewed objective planning and signed offline Universe status integration. See [Intelligence OS](docs/intelligence-os.md). No external provider or hosted activation.
