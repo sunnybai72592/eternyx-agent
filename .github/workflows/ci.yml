@@ -14,7 +14,8 @@ jobs:
         with:
           node-version: '22'
       - run: npm ci --ignore-scripts
-      - run: npm test
+      # Run all tests serially to avoid Chrome startup competing with worker-heavy tests.
+      - run: npm test -- --test-concurrency=1
       - run: npm run accept:release-local
       - run: npm run demo
       - run: npm run build:edge-preview

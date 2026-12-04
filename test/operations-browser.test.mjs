@@ -1,32 +1,25 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { launchTestDriver } from './helpers/browser-driver.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { startLocalWeb } from '../src/local-web.mjs';
 
 const enabled = process.env.GITHUB_ACTIONS === 'true' || process.env.ETERNYX_BROWSER_TEST === '1';
-test('Chrome operator reviews, authorizes and cancels at desktop and phone widths', { skip: !enabled, timeout: 60000 }, async t => {
+test('Chrome operator reviews, authorizes and cancels at desktop and phone widths', { skip: !enabled, timeout: 75000 }, async t => {
   const web = await startLocalWeb({port: 0});
   t.after(() => web.close());
-  const driver = spawn('chromedriver', ['--port=0'], {stdio: ['ignore','pipe','inherit']});
-  const exit = once(driver,'close');
-  t.after(async () => { driver.kill(); await exit; });
-  const endpoint = await new Promise((resolve,reject) => {
-    let log = '';
-    driver.once('error',reject);
-    driver.once('exit',() => reject(Error('ChromeDriver exited before reporting its port')));
-    driver.stdout.on('data', chunk => {
-      log = (log + chunk).slice(-4096);
-      const match = /successfully on port (\d+)/i.exec(log);
-      if (match) resolve('http://127.0.0.1:'+match[1]);
-    });
-  });
+  const driver = launchTestDriver('chromedriver',['--port=0']);
+  t.after(() => driver.stop());
+  const endpoint = await driver.ready;
+  const deadline=performance.now()+55000;
   async function command(path, method = 'POST', body) {
+    const remaining=Math.floor(deadline-performance.now());
+    if(method!=='DELETE'&&remaining<=0)throw Error('Browser acceptance deadline exceeded');
+    const budget=method==='DELETE'?3000:Math.min(path==='/session'?25000:10000,remaining);
     const response = await fetch(endpoint+path, {
       method, headers:{'Content-Type':'application/json'}, body: body && JSON.stringify(body),
-      signal: AbortSignal.timeout(15000)
-    });
+      signal: method==='DELETE'?AbortSignal.timeout(budget):AbortSignal.any([t.signal,AbortSignal.timeout(budget)])
+    }).catch(err=>{throw Error('WebDriver '+method+' '+path+' failed within '+budget+'ms',{cause:err});});
     const {value} = await response.json();
     if (!response.ok) throw Error(value?.message ?? 'WebDriver command failed');
     return value;
@@ -69,5 +62,8 @@ test('Chrome operator reviews, authorizes and cancels at desktop and phone width
       await wait("return document.querySelector('#review').textContent.includes('\"cancelled\"')");
       assert.equal(await script("return document.querySelector('#approve').disabled"),true);
     }
-  } finally { await command(session,'DELETE'); }
+  } finally {
+    try { await command(session,'DELETE'); }
+    finally { await driver.stop(); }
+  }
 });
