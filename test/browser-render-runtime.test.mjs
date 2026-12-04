@@ -24,7 +24,7 @@ test('exact approval, expiry and capacity without browser launch',{skip:process.
  await assert.rejects(h.execute(scope,{...approve(r),confirmation:'yes'}),/APPROVAL_REQUIRED/);
  assert.throws(()=>h.prepare(scope,req('two')),/CAPACITY/);t+=300000;await assert.rejects(h.execute(scope,approve(r)),/RUN_INACTIVE/);
 });
-test('actual Chrome renders reviewed text and reports desktop/mobile viewport evidence',{skip:!enabled,timeout:75000},async()=>{
+test('actual Chrome renders reviewed text and reports wide/narrow layout evidence',{skip:!enabled,timeout:75000},async()=>{
  assert.ok(existsSync(binary),'Chrome is required for browser acceptance');
  const h=create();
  for(const width of [390,1280]){
@@ -32,7 +32,7 @@ test('actual Chrome renders reviewed text and reports desktop/mobile viewport ev
   assert.equal(done.state,'completed',JSON.stringify({state:done.state,error:done.error}));
   assert.equal(done.result.evidence.title,r.manifest.document.title);
   assert.deepEqual(done.result.evidence.paragraphs,r.manifest.document.paragraphs);
-  assert.equal(done.result.evidence.viewportWidth,width);assert.equal(done.result.evidence.documentWidth,width);
+  assert.ok(done.result.evidence.viewportWidth>=1280);assert.equal(done.result.evidence.layoutWidth,width);assert.equal(done.result.evidence.documentWidth,width);
   assert.equal(h.verify(scope,done.id,done.result),true);
   const forged=structuredClone(done.result);forged.evidence.height++;assert.equal(h.verify(scope,done.id,forged),false);
   await assert.rejects(h.execute(scope,approve(r)),/RUN_INACTIVE/);

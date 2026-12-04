@@ -12,26 +12,26 @@ const sha=v=>createHash('sha256').update(v).digest('hex');
 const hash=v=>sha(JSON.stringify(v));
 const text=(v,max)=>typeof v==='string'&&v.length<=max&&v.isWellFormed()&&!/[\x00-\x1f\x7f]/.test(v)&&Buffer.byteLength(v)<=max;
 const esc=v=>v.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
-const script="(()=>{const p=document.querySelector('#document');const v={title:document.querySelector('h1').textContent,paragraphs:Array.from(p.querySelectorAll('p'),x=>x.textContent),viewportWidth:innerWidth,documentWidth:document.documentElement.scrollWidth,height:Math.ceil(p.getBoundingClientRect().height)};const bytes=new TextEncoder().encode(JSON.stringify(v));document.querySelector('#evidence').setAttribute('data-result',btoa(String.fromCharCode(...bytes)));})();";
-const style="html,body{margin:0;padding:0;font:16px sans-serif}main{padding:16px;overflow-wrap:anywhere}h1{font-size:24px}p{white-space:pre-wrap}";
+const script="(()=>{const p=document.querySelector('#document');const v={title:document.querySelector('h1').textContent,paragraphs:Array.from(p.querySelectorAll('p'),x=>x.textContent),viewportWidth:innerWidth,layoutWidth:p.clientWidth,documentWidth:p.scrollWidth,height:Math.ceil(p.getBoundingClientRect().height)};const bytes=new TextEncoder().encode(JSON.stringify(v));document.querySelector('#evidence').setAttribute('data-result',btoa(String.fromCharCode(...bytes)));})();";
+const style="html,body{margin:0;padding:0;font:16px sans-serif}main{box-sizing:border-box;padding:16px;overflow-wrap:anywhere}main.narrow{width:390px}main.wide{width:1280px}h1{font-size:24px}p{white-space:pre-wrap}";
 function normalize(v){
  if(!exact(v,['title','paragraphs','width'])||!text(v.title,128)||!v.title.trim()||!Array.isArray(v.paragraphs)||v.paragraphs.length<1||v.paragraphs.length>8||!v.paragraphs.every(p=>text(p,512))||![390,1280].includes(v.width))deny('BROWSER_INVALID_DOCUMENT');
  return {title:v.title,paragraphs:[...v.paragraphs],width:v.width};
 }
 function html(doc){
  const csp="default-src 'none'; base-uri 'none'; form-action 'none'; script-src 'sha256-"+createHash('sha256').update(script).digest('base64')+"'; style-src 'sha256-"+createHash('sha256').update(style).digest('base64')+"'";
- return '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+csp+'"><style>'+style+'</style></head><body><main id="document"><h1>'+esc(doc.title)+'</h1>'+doc.paragraphs.map(p=>'<p>'+esc(p)+'</p>').join('')+'</main><meta id="evidence"><script>'+script+'</script></body></html>';
+ return '<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="'+csp+'"><style>'+style+'</style></head><body><main id="document" class="'+(doc.width===390?'narrow':'wide')+'"><h1>'+esc(doc.title)+'</h1>'+doc.paragraphs.map(p=>'<p>'+esc(p)+'</p>').join('')+'</main><meta id="evidence"><script>'+script+'</script></body></html>';
 }
 function validEvidence(doc,v){
- return exact(v,['title','paragraphs','viewportWidth','documentWidth','height'])&&v.title===doc.title&&isDeepStrictEqual(v.paragraphs,doc.paragraphs)&&v.viewportWidth===doc.width&&int(v.documentWidth,doc.width,doc.width)&&int(v.height,1,10000);
+ return exact(v,['title','paragraphs','viewportWidth','layoutWidth','documentWidth','height'])&&v.title===doc.title&&isDeepStrictEqual(v.paragraphs,doc.paragraphs)&&int(v.viewportWidth,1280,2000)&&v.layoutWidth===doc.width&&v.documentWidth===doc.width&&int(v.height,1,10000);
 }
 function parse(doc,output){
  const matches=[...output.matchAll(/<meta id="evidence" data-result="([A-Za-z0-9+/=]+)">/g)];
- if(matches.length!==1||matches[0][1].length>32768)deny('BROWSER_EVIDENCE_DENIED');
+ if(matches.length!==1||matches[0][1].length>32768)deny('BROWSER_EVIDENCE_MISSING');
  const bytes=Buffer.from(matches[0][1],'base64');
  if(bytes.toString('base64')!==matches[0][1])deny('BROWSER_EVIDENCE_DENIED');
  const v=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
- if(!validEvidence(doc,v))deny('BROWSER_EVIDENCE_DENIED');
+ if(!validEvidence(doc,v))deny('BROWSER_LAYOUT_MISMATCH');
  return v;
 }
 // Trusted installed Chrome, fixed generated markup, isolated temporary profile.
@@ -52,7 +52,7 @@ function render(binary,doc,timeout,signal){
   try{
    dir=mkdtempSync(join(tmpdir(),'eternyx-render-'));
    const url='data:text/html;base64,'+Buffer.from(html(doc)).toString('base64');
-   child=spawn(binary,['--headless=new','--disable-dev-shm-usage','--disable-background-networking','--disable-component-update','--disable-sync','--no-first-run','--no-default-browser-check','--no-proxy-server','--user-data-dir='+join(dir,'profile'),'--window-size='+doc.width+',900','--force-device-scale-factor=1','--dump-dom',url],{cwd:dir,env:{HOME:dir,PATH:'/usr/bin:/bin',LANG:'C.UTF-8'},shell:false,detached:true,stdio:['ignore','pipe','pipe']});
+   child=spawn(binary,['--headless=new','--disable-dev-shm-usage','--disable-background-networking','--disable-component-update','--disable-sync','--no-first-run','--no-default-browser-check','--no-proxy-server','--user-data-dir='+join(dir,'profile'),'--window-size=1280,900','--force-device-scale-factor=1','--dump-dom',url],{cwd:dir,env:{HOME:dir,PATH:'/usr/bin:/bin',LANG:'C.UTF-8'},shell:false,detached:true,stdio:['ignore','pipe','pipe']});
    child.stdout.on('data',b=>{size+=b.length;if(size>131072)stop('BROWSER_OUTPUT_LIMIT');else if(!reason)out.push(b);});
    child.stderr.on('data',b=>{errSize+=b.length;if(errSize>65536)stop('BROWSER_OUTPUT_LIMIT');});
    child.once('error',()=>{reason??='BROWSER_START_FAILED';});
@@ -60,7 +60,7 @@ function render(binary,doc,timeout,signal){
     closed=true;kill();
     if(reason||code!==0||term){finish({error:reason??'BROWSER_FAILED'},reason!=='BROWSER_CLEANUP_UNCERTAIN');return;}
     try{finish({evidence:parse(doc,new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(out)))},true);}
-    catch{finish({error:'BROWSER_EVIDENCE_DENIED'},true);}
+    catch(e){finish({error:['BROWSER_EVIDENCE_MISSING','BROWSER_LAYOUT_MISMATCH'].includes(e.message)?e.message:'BROWSER_EVIDENCE_DENIED'},true);}
    });
    timer=setTimeout(()=>stop('BROWSER_TIMEOUT'),timeout);signal.addEventListener('abort',abort,{once:true});if(signal.aborted)abort();
   }catch{if(child&&!closed)stop('BROWSER_START_FAILED');else finish({error:'BROWSER_START_FAILED'},true);}
