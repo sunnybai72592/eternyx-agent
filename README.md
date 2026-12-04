@@ -51,3 +51,6 @@ Private, non-exposed PostgreSQL review, approval, one-time claim, revocation and
 
 ## Verified completion candidate
 Private atomic receipt verification and explicit stale-execution failure reconciliation. See [completion](docs/postgres-completion.md). No hosted deployment or automatic retries.
+
+## Account foundation candidate
+Dormant profile schema, owner-bound RLS and rollback-only prospective permission tests. See [accounts](docs/postgres-accounts.md). Real authentication and hosted integration remain pending.
