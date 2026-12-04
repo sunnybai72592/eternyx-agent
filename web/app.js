@@ -3,7 +3,7 @@ let token=null,pending=null,busy=false,planningEnabled=false;
 function message(role,value){const p=document.createElement('p');p.className='message '+role;p.textContent=value;const log=$('conversation-log');log.append(p);while(log.children.length>20)log.firstElementChild.remove();log.scrollTop=log.scrollHeight;}
 import {resolveAppearance,validTheme,validAccent,taskSummary,receiptSummary} from './presentation.js';
 function renderItems(id,items){const target=$(id);target.replaceChildren();for(const item of items){const node=document.createElement('div');node.className='summary-item'+(item.verified?' verified':'');const heading=document.createElement('strong');heading.textContent=item.title;const detail=document.createElement('p');detail.textContent=item.detail;node.append(heading,detail);target.append(node);}}
-function presentReview(value){pending=value;show('preview',value.mission);renderItems('review-summary',value.mission.tasks.map(taskSummary));show('review-state','Awaiting approval');}
+function presentReview(value){pending=value;$('preview').parentElement.open=true;show('preview',value.mission);renderItems('review-summary',value.mission.tasks.map(taskSummary));show('review-state','Awaiting approval');}
 function resetResults(){show('output','Results will appear here.');renderItems('receipt-summary',[]);}
 const show=(id,v)=>$(id).textContent=typeof v==='string'?v:JSON.stringify(v,null,2);
 const refresh=()=>{
