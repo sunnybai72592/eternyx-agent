@@ -93,3 +93,6 @@ Default-locked signed offline status bridge for nine pillars and eight Octad cap
 
 ## Research and discovery
 Default-locked offline lexical source retrieval and optional local-model interpretation with exact quotation validation. See [Discovery](docs/discovery.md). Claims are unverified; no live web access.
+
+## Business automation
+Default-locked local enterprise alert workflows producing explicitly approved draft follow-ups. See [business automation](docs/business-automation.md). No scheduler or external actions.
