@@ -29,6 +29,7 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
  try{if(!lstatSync(path).isFile())deny('INVALID_QUEUE_PATH');}catch(e){if(e.code!=='ENOENT')throw e;}
  const db=new DatabaseSync(path,{allowExtension:false,enableDoubleQuotedStringLiterals:false});
  let closed=false,localActive=0;
+ const activeWorkers=new Map();
  const open=()=>{if(closed)deny('OBJECTIVE_QUEUE_CLOSED');};
  function tx(fn){open();db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r;}catch(e){db.exec('ROLLBACK');throw e;}}
  try{
@@ -105,8 +106,16 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
    });
   }
   function cancel(id){
-   return tx(()=>{const t=now();expire(owner,t);const r=requireRow(id);if(!['awaiting_review','approved'].includes(r.state))deny('OBJECTIVE_INACTIVE');
+   const v=tx(()=>{const t=now();expire(owner,t);const r=requireRow(id);view(r);
+    if(r.state==='running'){
+     // A request is not a termination receipt. Keep the durable claim and slot.
+     if(r.error!=='CANCEL_REQUESTED')db.prepare("UPDATE objectives SET error='CANCEL_REQUESTED',updated_at=? WHERE id=?").run(t,id);
+     return view(row(id));
+    }
+    if(!['awaiting_review','approved'].includes(r.state))deny('OBJECTIVE_INACTIVE');
     db.prepare("UPDATE objectives SET state='cancelled',updated_at=? WHERE id=?").run(t,id);return view(row(id));});
+   if(v.state==='running')activeWorkers.get(id)?.stop();
+   return v;
   }
   function list(){return tx(()=>{const t=now();expire(owner,t);return db.prepare('SELECT * FROM objectives WHERE actor=? AND tenant=? ORDER BY priority DESC,created_at,id').all(owner.actor,owner.tenant).map(view);});}
   function inspect(id){return tx(()=>{const t=now();expire(owner,t);return view(requireRow(id));});}
@@ -131,22 +140,38 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
     return {id:r.id,token,graph:v.manifest.graph,graphHash:r.graph_hash,reviewHash:r.review_hash,deadline:t+LEASE};
    });
    if(!claim)return null;
-   localActive++;let result=null,error=null;
+   localActive++;let result=null,error=null,cleanupFailed=false,timer=null;
    try{
     const worker=createGraphSession(claim.graph,{context:{...owner,resource:'local-compute'},maxParallel:1,timeoutMs:5000,clock});
     // Prior durable approval is bound to graph, scope, event and priority.
     worker.approve(claim.graphHash,LEASE);
-    const done=await worker.execute();
+    const stop=()=>{if(['approved','executing'].includes(worker.snapshot().state))worker.cancel();};
+    activeWorkers.set(claim.id,{stop});
+    // Other trusted connections/processes communicate via the durable request.
+    const observe=()=>{try{
+     const r=requireRow(claim.id);
+     if(r.state!=='running'||r.claim_id!==claim.token||r.error==='CANCEL_REQUESTED')stop();
+    }catch{stop();}};
+    const execution=worker.execute();
+    timer=setInterval(observe,20);observe();
+    const done=await execution;
+    cleanupFailed=done.tasks.some(t=>t.error==='WORKER_CLEANUP_FAILED');
+    if(cleanupFailed)deny('OBJECTIVE_WORKER_CLEANUP_FAILED');
     if(done.state!=='completed'||done.reviewHash!==claim.graphHash||!verifiedTasks(claim.graph,done.tasks))deny('OBJECTIVE_WORKER_FAILED');
     const body={schema:'eternyx-durable-objective-result-v1',runId:claim.id,reviewHash:claim.reviewHash,graphHash:claim.graphHash,tasks:done.tasks,peakWorkers:done.peakWorkers,externalActions:false};
     result=encode({...body,resultHash:hash(body)},131072);
    }catch{error='OBJECTIVE_WORKER_FAILED';}
+   finally{if(timer!==null)clearInterval(timer);activeWorkers.delete(claim.id);}
    try{
     return tx(()=>{
      const t=now(),r=requireRow(claim.id);
      // Late completion never revives a recovered or expired claim.
      if(r.state!=='running'||r.claim_id!==claim.token)return view(r);
-     if(t>=claim.deadline){db.prepare("UPDATE objectives SET state='interrupted',updated_at=?,error='CLAIM_EXPIRED',claim_id=NULL WHERE id=?").run(t,r.id);}
+     if(cleanupFailed)return view(r); // Do not release an unconfirmed physical slot.
+     if(r.error==='CANCEL_REQUESTED'){
+      db.prepare("UPDATE objectives SET state='cancelled',updated_at=?,result=NULL,error='CANCELLED',claim_id=NULL,lease_until=NULL WHERE id=?").run(t,r.id);
+     }
+     else if(t>=claim.deadline){db.prepare("UPDATE objectives SET state='interrupted',updated_at=?,error='CLAIM_EXPIRED',claim_id=NULL WHERE id=?").run(t,r.id);}
      else db.prepare("UPDATE objectives SET state=?,updated_at=?,result=?,error=?,claim_id=NULL WHERE id=?").run(error?'failed':'completed',t,result,error,r.id);
      return view(row(r.id));
     });
