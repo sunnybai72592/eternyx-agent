@@ -72,7 +72,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
   const accountRoutes=['/api/account/open','/api/account/sign-in','/api/account/status','/api/account/refresh','/api/account/sign-out'];
   if(account&&!accountRoutes.includes(req.url))return json(403,{error:'WORKSPACE_LOCKED'});
   if(!account&&accountRoutes.includes(req.url))return json(503,{error:'ACCOUNT_PREVIEW_DISABLED'});
-  const operationRoutes=['/api/operations/catalog','/api/operations/prepare','/api/operations/execute','/api/operations/cancel','/api/operations/inspect','/api/operations/queue/list','/api/operations/queue/submit','/api/operations/queue/approve','/api/operations/queue/cancel','/api/operations/queue/dispatch','/api/operations/queue/recover'];
+  const operationRoutes=['/api/operations/catalog','/api/operations/recommend','/api/operations/prepare','/api/operations/execute','/api/operations/cancel','/api/operations/inspect','/api/operations/queue/list','/api/operations/queue/submit','/api/operations/queue/approve','/api/operations/queue/cancel','/api/operations/queue/dispatch','/api/operations/queue/recover'];
   if(!account&&!operationRoutes.includes(req.url)&&!['/api/review','/api/execute','/api/cancel','/api/plan','/api/chat','/api/memory/list','/api/memory/search','/api/memory/rank','/api/memory/related','/api/memory/save','/api/memory/remove'].includes(req.url))return json(404,{error:'NOT_FOUND'});
   if(req.headers['content-type']!=='application/json')return json(415,{error:'CONTENT_TYPE_DENIED'});
   if(!/^\d+$/.test(req.headers['content-length']??''))return json(411,{error:'LENGTH_REQUIRED'});

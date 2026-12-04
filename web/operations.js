@@ -7,7 +7,7 @@ try{const t=localStorage.getItem('eternyx-theme'),a=localStorage.getItem('eterny
 for(const id of ['theme','accent'])$(id).addEventListener('change',()=>{appearance();try{localStorage.setItem('eternyx-'+id,$(id).value);}catch{}});
 matchMedia('(prefers-color-scheme: light)').addEventListener('change',appearance);appearance();
 function controls(){
- for(const id of ['capability','payload','prepare-button'])$(id).disabled=!token||busy;
+ for(const id of ['capability','payload','prepare-button','recommend'])$(id).disabled=!token||busy;
  for(const id of ['priority','mission','submit-queue','refresh-queue','dispatch','recover'])$(id).disabled=!token||busy||!queue;
  const review=selected?.record?.state==='awaiting_review';
  $('confirm').disabled=busy||!review;$('approve').disabled=busy||!review||!$('confirm').checked;
@@ -20,7 +20,9 @@ async function action(fn){if(busy||!token)return;busy=true;controls();try{await 
 const eventId=()=>crypto.randomUUID();
 async function refreshQueue(){const {records}=await post('queue/list',{});const list=$('queue-list');list.replaceChildren();for(const r of records){const box=document.createElement('div');box.className='summary-item';const t=document.createElement('strong');t.textContent=r.manifest.graph.objective;const p=document.createElement('p');p.textContent=r.state+' · priority '+r.manifest.priority;const b=document.createElement('button');b.textContent='Inspect';b.type='button';b.className='secondary';b.addEventListener('click',()=>select('queue',r));box.append(t,p,b);list.append(box);}if(selected?.type==='queue'){const current=records.find(r=>r.id===selected.record.id);if(current)select('queue',current);}controls();}
 $('confirm').addEventListener('change',controls);$('capability').addEventListener('change',()=>showInput());
-function showInput(){$('payload').value=JSON.stringify(samples[$('capability').value]??{},null,2);}
+function showInput(){$('payload').value=JSON.stringify(samples[$('capability').value]??{},null,2);show('recommendation','Optional: identify the operation from the exact JSON structure. No execution or approval.');}
+$('payload').addEventListener('input',()=>show('recommendation','Input changed. Identify again if needed.'));
+$('recommend').addEventListener('click',()=>action(async()=>{const r=await post('recommend',{input:JSON.parse($('payload').value)});show('recommendation',r.state==='suggested'?r.capability+' · '+r.reason:r.reason);if(r.state==='suggested')$('capability').value=r.capability;}));
 $('prepare').addEventListener('submit',e=>{e.preventDefault();action(async()=>{select('kernel',await post('prepare',{eventId:eventId(),capability:$('capability').value,input:JSON.parse($('payload').value)}));});});
 $('queue-form').addEventListener('submit',e=>{e.preventDefault();action(async()=>{select('queue',await post('queue/submit',{eventId:eventId(),priority:Number($('priority').value),mission:JSON.parse($('mission').value)}));await refreshQueue();});});
 $('approve').addEventListener('click',()=>action(async()=>{if(!selected||!$('confirm').checked)return;const {type,record:r}=selected;const result=await post(type==='queue'?'queue/approve':'execute',{id:r.id,reviewHash:r.reviewHash,confirmation:'APPROVE '+r.reviewHash});select(type,result);show('result',result.result??result);if(type==='queue')await refreshQueue();}));

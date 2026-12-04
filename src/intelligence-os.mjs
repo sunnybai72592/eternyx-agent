@@ -6,9 +6,9 @@ const deny=code=>{throw Error(code);};
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const label=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(v);
 // Optional model layer; deterministic kernel remains usable without any model.
-export function createIntelligenceOS({mode='locked',scope,modelConfig=null,universePublicKey=null,clock=Date.now,maxRuns=16}={}){
+export function createIntelligenceOS({mode='locked',scope,modelConfig=null,universePublicKey=null,collectiveAssetId=null,clock=Date.now,maxRuns=16}={}){
  if(mode!=='local-rehearsal')deny('INTELLIGENCE_OS_LOCKED');
- const kernel=createIntelligenceKernel({mode,scope,clock,maxRuns,universePublicKey});
+ const kernel=createIntelligenceKernel({mode,scope,clock,maxRuns,universePublicKey,collectiveAssetId});
  const router=modelConfig===null?null:createModelRouter({...modelConfig,mode});
  const routes=router?.status().routes??{};
  const planner=Object.hasOwn(routes,'planning')?createPlanner(router.adapter('planning')):null;
