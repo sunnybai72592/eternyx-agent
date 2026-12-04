@@ -69,3 +69,6 @@ Opt-in account-only loopback interface, with all workspace actions locked. See [
 
 ## Cloudflare preview preparation
 Build an isolated static-only preview using npm run build:edge-preview. See [deployment preparation](docs/cloudflare-preview.md). No Cloudflare deployment or live service activation.
+
+## Compute control-plane rehearsal
+Default-locked, explicitly enabled local graph job admission and dispatch controller. See [compute controller](docs/compute-controller.md). No hosted execution or provider activation.
