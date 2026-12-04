@@ -28,8 +28,8 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
  if(typeof path!=='string'||!isAbsolute(path)||path.includes('\0')||typeof clock!=='function')deny('INVALID_QUEUE_CONFIG');
  try{if(!lstatSync(path).isFile())deny('INVALID_QUEUE_PATH');}catch(e){if(e.code!=='ENOENT')throw e;}
  const db=new DatabaseSync(path,{allowExtension:false,enableDoubleQuotedStringLiterals:false});
+ const active = new Map();
  let closed=false,localActive=0;
- const activeWorkers=new Map();
  const open=()=>{if(closed)deny('OBJECTIVE_QUEUE_CLOSED');};
  function tx(fn){open();db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r;}catch(e){db.exec('ROLLBACK');throw e;}}
  try{
@@ -106,24 +106,49 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
    });
   }
   function cancel(id){
-   const v=tx(()=>{const t=now();expire(owner,t);const r=requireRow(id);view(r);
-    if(r.state==='running'){
-     // A request is not a termination receipt. Keep the durable claim and slot.
-     if(r.error!=='CANCEL_REQUESTED')db.prepare("UPDATE objectives SET error='CANCEL_REQUESTED',updated_at=? WHERE id=?").run(t,id);
-     return view(row(id));
-    }
-    if(!['awaiting_review','approved'].includes(r.state))deny('OBJECTIVE_INACTIVE');
+   return tx(()=>{const t=now();expire(owner,t);const r=requireRow(id);if(!['awaiting_review','approved'].includes(r.state))deny('OBJECTIVE_INACTIVE');
     db.prepare("UPDATE objectives SET state='cancelled',updated_at=? WHERE id=?").run(t,id);return view(row(id));});
-   if(v.state==='running')activeWorkers.get(id)?.stop();
-   return v;
+  }
+  // Request cancellation without claiming that the owning process has stopped.
+  function requestCancellation(id) {
+   const record=tx(()=>{
+    const t=now(),r=requireRow(id);view(r);
+    if(r.state!=='running')deny('OBJECTIVE_INACTIVE');
+    if(r.error!=='CANCEL_REQUESTED')db.prepare("UPDATE objectives SET error='CANCEL_REQUESTED',updated_at=? WHERE id=?").run(t,id);
+    return view(row(id));
+   });
+   const run=active.get(id);
+   if(run)run.stop();
+   return record;
+  }
+  async function cancelRunning(id) {
+   const record = requireRow(id);
+   const run = active.get(id);
+   if (record.state !== 'running' || !run || run.token !== record.claim_id) deny('OBJECTIVE_NOT_RUNNING_HERE');
+   requestCancellation(id);
+   await run.stop();
+   return inspect(id);
   }
   function list(){return tx(()=>{const t=now();expire(owner,t);return db.prepare('SELECT * FROM objectives WHERE actor=? AND tenant=? ORDER BY priority DESC,created_at,id').all(owner.actor,owner.tenant).map(view);});}
   function inspect(id){return tx(()=>{const t=now();expire(owner,t);return view(requireRow(id));});}
   function recoverExpired(){
    return tx(()=>{
     const t=now();expire(owner,t);
-    const r=db.prepare("UPDATE objectives SET state='interrupted',updated_at=?,error='CLAIM_EXPIRED',claim_id=NULL WHERE actor=? AND tenant=? AND state='running' AND lease_until<=?").run(t,owner.actor,owner.tenant,t);
-    return {interrupted:Number(r.changes),retried:0};
+    const expired = db.prepare("SELECT id,claim_id FROM objectives WHERE actor=? AND tenant=? AND state='running' AND lease_until<=?").all(owner.actor,owner.tenant,t);
+    const interrupt = db.prepare("UPDATE objectives SET state='interrupted',updated_at=?,error='CLAIM_EXPIRED',claim_id=NULL WHERE id=?");
+    let interrupted = 0;
+    for (const claim of expired) {
+     // Old v1 UUID-only claims retain their historical recovery semantics.
+     const parts = claim.claim_id?.split(':');
+     if (parts?.length === 2) {
+      const pid = Number(parts[0]);
+      if (!Number.isSafeInteger(pid) || pid < 1) continue;
+      try { process.kill(pid, 0); continue; }
+      catch (error) { if (error.code !== 'ESRCH') continue; }
+     }
+     interrupted += Number(interrupt.run(t,claim.id).changes);
+    }
+    return {interrupted,retried:0};
    });
   }
   async function dispatchNext(){
@@ -135,23 +160,26 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
     const r=db.prepare("SELECT * FROM objectives WHERE actor=? AND tenant=? AND state='approved' ORDER BY priority DESC,created_at,id LIMIT 1").get(owner.actor,owner.tenant);
     if(!r)return null;
     const v=view(r);validateGraph(v.manifest.graph);
-    const token=randomUUID();
+    const token=process.pid+':'+randomUUID();
     db.prepare("UPDATE objectives SET state='running',claim_id=?,lease_until=?,updated_at=? WHERE id=?").run(token,t+LEASE,t,r.id);
     return {id:r.id,token,graph:v.manifest.graph,graphHash:r.graph_hash,reviewHash:r.review_hash,deadline:t+LEASE};
    });
    if(!claim)return null;
-   localActive++;let result=null,error=null,cleanupFailed=false,timer=null;
+   localActive++;let result=null,error=null,cancelled=false,cleanupFailed=false,timer=null;
+   let finish;
+   const settled = new Promise(resolve => { finish = resolve; });
    try{
     const worker=createGraphSession(claim.graph,{context:{...owner,resource:'local-compute'},maxParallel:1,timeoutMs:5000,clock});
     // Prior durable approval is bound to graph, scope, event and priority.
     worker.approve(claim.graphHash,LEASE);
-    const stop=()=>{if(['approved','executing'].includes(worker.snapshot().state))worker.cancel();};
-    activeWorkers.set(claim.id,{stop});
-    // Other trusted connections/processes communicate via the durable request.
+    active.set(claim.id, {token:claim.token, stop() {
+     if (!cancelled) { cancelled=true; if(['approved','executing'].includes(worker.snapshot().state))worker.cancel(); }
+     return settled;
+    }});
     const observe=()=>{try{
      const r=requireRow(claim.id);
-     if(r.state!=='running'||r.claim_id!==claim.token||r.error==='CANCEL_REQUESTED')stop();
-    }catch{stop();}};
+     if(r.state!=='running'||r.claim_id!==claim.token||r.error==='CANCEL_REQUESTED')active.get(claim.id)?.stop();
+    }catch{active.get(claim.id)?.stop();}};
     const execution=worker.execute();
     timer=setInterval(observe,20);observe();
     const done=await execution;
@@ -161,23 +189,22 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
     const body={schema:'eternyx-durable-objective-result-v1',runId:claim.id,reviewHash:claim.reviewHash,graphHash:claim.graphHash,tasks:done.tasks,peakWorkers:done.peakWorkers,externalActions:false};
     result=encode({...body,resultHash:hash(body)},131072);
    }catch{error='OBJECTIVE_WORKER_FAILED';}
-   finally{if(timer!==null)clearInterval(timer);activeWorkers.delete(claim.id);}
+   finally{if(timer!==null)clearInterval(timer);}
    try{
     return tx(()=>{
      const t=now(),r=requireRow(claim.id);
      // Late completion never revives a recovered or expired claim.
      if(r.state!=='running'||r.claim_id!==claim.token)return view(r);
-     if(cleanupFailed)return view(r); // Do not release an unconfirmed physical slot.
-     if(r.error==='CANCEL_REQUESTED'){
-      db.prepare("UPDATE objectives SET state='cancelled',updated_at=?,result=NULL,error='CANCELLED',claim_id=NULL,lease_until=NULL WHERE id=?").run(t,r.id);
-     }
+     if(cleanupFailed)return view(r); // Retain the slot while cleanup is uncertain.
+     if(r.error==='CANCEL_REQUESTED'){db.prepare("UPDATE objectives SET state='cancelled',updated_at=?,error='CANCELLED',claim_id=NULL,lease_until=NULL WHERE id=?").run(t,r.id);}
+     else if(cancelled){db.prepare("UPDATE objectives SET state='failed',updated_at=?,error='OBJECTIVE_WORKER_FAILED',claim_id=NULL WHERE id=?").run(t,r.id);}
      else if(t>=claim.deadline){db.prepare("UPDATE objectives SET state='interrupted',updated_at=?,error='CLAIM_EXPIRED',claim_id=NULL WHERE id=?").run(t,r.id);}
      else db.prepare("UPDATE objectives SET state=?,updated_at=?,result=?,error=?,claim_id=NULL WHERE id=?").run(error?'failed':'completed',t,result,error,r.id);
      return view(row(r.id));
     });
-   }finally{localActive--;}
+   }finally{active.delete(claim.id);finish();localActive--;}
   }
-  return Object.freeze({submit,submitMission,approve,cancel,list,inspect,recoverExpired,dispatchNext});
+  return Object.freeze({submit,submitMission,approve,cancel,cancelRunning,requestCancellation,list,inspect,recoverExpired,dispatchNext});
  }
  function close(){if(closed)return;if(localActive)deny('OBJECTIVE_QUEUE_ACTIVE');db.close();closed=true;}
  return Object.freeze({scope,close});

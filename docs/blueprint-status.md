@@ -38,6 +38,6 @@ This check establishes deterministic output consistency within the trusted local
 3. Run the existing inference acceptance on an approved local model. Record model digest, held-out task quality, elapsed time and failures alongside the deterministic replay baseline.
 4. Use those results in the release gates before connecting hosted identities or a live external system. Keep the Agent repository and Universe credentials separate.
 
-## Running cancellation candidate
+## Subsequent milestones
 
-The local objective queue now records owner-scoped cancellation requests in its existing durable claim and keeps the slot until graph cleanup. Same-store abort and other-store observation are implemented; cancellation after a crashed worker is recovered as interruption, never as confirmed termination. Regression tests cover scoped cancellation, idempotency, slot retention, independent work, and crash recovery. Browser controls, hosted termination and cross-process physical slot guarantees remain open. CI acceptance of this change is required before declaring it verified.
+PR #42 adds a desktop/narrow Chrome acceptance journey, owning-store running cancellation and PID-aware recovery. The cross-store cancellation candidate builds on that implementation: it persists an owner-scoped request, retains the running slot until cleanup, and preserves the PID guard and interruption semantics. Its new regression tests must pass before crediting the candidate as verified. Hosted execution and authenticated remote cancellation remain locked.

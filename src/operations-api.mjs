@@ -33,7 +33,7 @@ export function createOperations({clock=Date.now,queueStore=null}={}){
    case '/api/operations/queue/list':if(!exact(body,[]))deny();return {records:q.list()};
    case '/api/operations/queue/submit':return q.submitMission(body);
    case '/api/operations/queue/approve':return q.approve(body);
-   case '/api/operations/queue/cancel':if(!exact(body,['id']))deny();return q.cancel(body.id);
+   case '/api/operations/queue/cancel':if(!exact(body,['id']))deny();return q.inspect(body.id).state==='running' ? q.cancelRunning(body.id) : q.cancel(body.id);
    case '/api/operations/queue/dispatch':
     if(!exact(body,['confirmation'])||body.confirmation!=='DISPATCH_NEXT_APPROVED')deny();
     if(dispatch)throw Error('OBJECTIVE_QUEUE_BUSY');

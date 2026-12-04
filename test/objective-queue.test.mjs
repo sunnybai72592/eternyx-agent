@@ -1,6 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';
 import {mkdtempSync,rmSync} from 'node:fs';import {tmpdir} from 'node:os';import {join} from 'node:path';
-import {spawnSync} from 'node:child_process';import {DatabaseSync} from 'node:sqlite';
+import {spawn,spawnSync} from 'node:child_process';import {DatabaseSync} from 'node:sqlite';
+import {once} from 'node:events';
 import {openObjectiveQueue} from '../src/objective-queue.mjs';
 const owner={actor:'owner',tenant:'local'},options={mode:'local-rehearsal'};
 const graph={objective:'Independent reviewed sums',tasks:[{id:'a',tool:'math.sum',input:{values:[2,3]},dependsOn:[]},{id:'b',tool:'math.sum',input:{values:[10,20]},dependsOn:['a']}]};
@@ -72,9 +73,9 @@ test('actual abrupt process exit after claim leaves durable interruption, never 
  assert.equal(q.inspect(r.id).state,'running');assert.deepEqual(q.recoverExpired(),{interrupted:0,retried:0});time+=60000;
  assert.equal(q.inspect(r.id).state,'running');assert.deepEqual(q.recoverExpired(),{interrupted:1,retried:0});assert.equal(q.inspect(r.id).state,'interrupted');assert.equal(await q.dispatchNext(),null);assert.equal(q.submit(req()).state,'interrupted');
 });
-test('late completion cannot revive explicitly recovered claim',async t=>{
+test('expired live claim retains its slot until the worker settles',async t=>{
  let time=1000;const {q,reopen}=fixture(t,{clock:()=>time});const r=q.submit(req());q.approve(approval(r));const pending=q.dispatchNext();
- time+=60000;assert.equal(reopen().scope(owner).recoverExpired().interrupted,1);const done=await pending;assert.equal(done.state,'interrupted');assert.equal(done.result,null);
+ time+=60000;assert.equal(reopen().scope(owner).recoverExpired().interrupted,0);assert.equal(q.inspect(r.id).state,'running');const done=await pending;assert.equal(done.state,'interrupted');assert.equal(done.result,null);
 });
 test('bounded retention preserves terminal event tombstones',t=>{
  const {q}=fixture(t);
@@ -128,44 +129,83 @@ test('durable reads verify each reviewed task even with consistent result digest
  } finally { db.close(); }
 });
 
-test('running cancellation is durable, owner-scoped and holds slots until worker cleanup',async t=>{
+
+test('running cancellation drains the local worker before reuse and survives reopen', async t => {
+ const {q,store,reopen} = fixture(t);
+ const second = reopen().scope(owner);
+ const records = ['first','second','replacement'].map((id,i) => q.submit(req(id,2-i)));
+ for (const record of records) q.approve(approval(record));
+ const first = q.dispatchNext(), other = second.dispatchNext();
+ const id = records[0].id;
+ const foreign = store.scope({actor:'other',tenant:'local'});
+ await assert.rejects(foreign.cancelRunning(id), /OBJECTIVE_DENIED/);
+ await assert.rejects(second.cancelRunning(id), /NOT_RUNNING_HERE/);
+ const stopped = q.cancelRunning(id);
+ assert.equal(q.inspect(id).state,'running');
+ await assert.rejects(q.dispatchNext(), /QUEUE_BUSY/);
+ assert.equal((await stopped).state,'cancelled');
+ assert.equal((await first).result,null);
+ assert.equal((await second.dispatchNext()).id,records[2].id);
+ await other;
+ assert.equal(reopen().scope(owner).inspect(id).state,'cancelled');
+});
+
+test('paused dispatch process retains capacity until observed process exit', {skip: process.platform === 'win32',timeout:15000}, async t => {
+ let time=1000;
+ const {q,path}=fixture(t,{clock:()=>time});
+ const review=q.submit(req());
+ q.approve(approval(review));
+ const moduleUrl=new URL('../src/objective-queue.mjs',import.meta.url).href;
+ const script=`
+  import {writeSync} from 'node:fs';
+  import {openObjectiveQueue} from ${JSON.stringify(moduleUrl)};
+  const db=openObjectiveQueue(process.argv[1],{mode:'local-rehearsal',clock:()=>1000});
+  const queue=db.scope({actor:'owner',tenant:'local'});
+  const pending=queue.dispatchNext();
+  if(queue.inspect(process.argv[2]).state!=='running')process.exit(2);
+  writeSync(1,'claimed');
+  process.kill(process.pid,'SIGSTOP');
+  await pending;
+ `;
+ const child=spawn(process.execPath,['--input-type=module','-e',script,path,review.id],{stdio:['ignore','pipe','inherit']});
+ const exited=once(child,'exit');
+ try {
+  await Promise.race([once(child.stdout,'data'),exited.then(()=>{throw Error('child exited before claim');})]);
+  time+=60000;
+  assert.equal(q.recoverExpired().interrupted,0);
+  assert.equal(q.inspect(review.id).state,'running');
+ } finally {child.kill('SIGKILL');await exited;}
+ assert.equal(q.recoverExpired().interrupted,1);
+ assert.equal(q.inspect(review.id).state,'interrupted');
+ assert.equal(await q.dispatchNext(),null);
+});
+
+test('cross-store durable cancellation is scoped, idempotent and retains capacity until cleanup',async t=>{
  const {q,reopen,store}=fixture(t),reader=reopen().scope(owner),other=store.scope({actor:'other',tenant:'local'});
- const a=q.submit(req('a',2)),b=q.submit(req('b',1)),c=other.submit(req('c'));
+ const a=q.submit(req('cancel-a',2)),b=q.submit(req('keep-b',1)),c=other.submit(req('next-c'));
  q.approve(approval(a));q.approve(approval(b));other.approve(approval(c));
  const first=q.dispatchNext(),second=q.dispatchNext();
  try{
-  assert.equal(reader.inspect(a.id).state,'running');
-  assert.throws(()=>other.cancel(a.id),/OBJECTIVE_DENIED/);
-  const requested=reader.cancel(a.id);
+  assert.throws(()=>other.requestCancellation(a.id),/OBJECTIVE_DENIED/);
+  const requested=reader.requestCancellation(a.id);
   assert.equal(requested.state,'running');assert.equal(requested.error,'CANCEL_REQUESTED');
-  assert.deepEqual(reader.cancel(a.id),requested);
+  assert.deepEqual(reader.requestCancellation(a.id),requested);
   assert.equal(reopen().scope(owner).inspect(a.id).error,'CANCEL_REQUESTED');
   await assert.rejects(other.dispatchNext(),/OBJECTIVE_QUEUE_BUSY/);
-  const stopped=await first;
-  assert.equal(stopped.state,'cancelled');assert.equal(stopped.error,'CANCELLED');
-  assert.equal(stopped.result,null);assert.equal(stopped.leaseUntil,null);
-  assert.equal(reader.submit(req('a',2)).state,'cancelled');
-  assert.throws(()=>reader.approve(approval(a)),/INACTIVE/);
+  const done=await first;
+  assert.equal(done.state,'cancelled');assert.equal(done.error,'CANCELLED');
+  assert.equal(done.result,null);assert.equal(done.leaseUntil,null);
+  assert.equal(reader.submit(req('cancel-a',2)).state,'cancelled');
+  assert.throws(()=>reader.requestCancellation(a.id),/INACTIVE/);
   assert.equal((await other.dispatchNext()).state,'completed');
  }finally{await Promise.all([first,second]);}
  assert.equal((await second).state,'completed');
 });
-test('same-store running cancellation aborts graph and persists a terminal tombstone',async t=>{
- const {q,reopen}=fixture(t),r=q.submit(req());
- q.approve(approval(r));const pending=q.dispatchNext();
- try{
-  assert.equal(q.cancel(r.id).error,'CANCEL_REQUESTED');
-  const done=await pending;
-  assert.equal(done.state,'cancelled');assert.equal(done.result,null);
-  assert.equal(reopen().scope(owner).inspect(r.id).state,'cancelled');
-  assert.equal(await q.dispatchNext(),null);
- }finally{await pending;}
-});
-test('crashed worker with a durable cancel request is interrupted rather than claimed stopped',async t=>{
+test('cancellation request after abrupt dispatcher death recovers as interruption',async t=>{
  let time=1000;const {q,path}=fixture(t,{clock:()=>time});const r=q.submit(req());q.approve(approval(r));
  const script="import {openObjectiveQueue} from "+JSON.stringify(new URL('../src/objective-queue.mjs',import.meta.url).href)+";const s=openObjectiveQueue(process.argv[1],{mode:'local-rehearsal',clock:()=>1000});s.scope({actor:'owner',tenant:'local'}).dispatchNext();process.exit(0);";
  const p=spawnSync(process.execPath,['--input-type=module','-e',script,path],{encoding:'utf8',timeout:10000});assert.equal(p.status,0,p.stderr);
- assert.equal(q.cancel(r.id).error,'CANCEL_REQUESTED');
+ assert.equal(q.requestCancellation(r.id).error,'CANCEL_REQUESTED');
  assert.equal(q.recoverExpired().interrupted,0);time+=60000;
  assert.equal(q.recoverExpired().interrupted,1);assert.equal(q.inspect(r.id).state,'interrupted');
  assert.equal(q.inspect(r.id).result,null);assert.equal(await q.dispatchNext(),null);
