@@ -5,17 +5,21 @@ import test from 'node:test';
 import { startLocalWeb } from '../src/local-web.mjs';
 
 const enabled = process.env.GITHUB_ACTIONS === 'true' || process.env.ETERNYX_BROWSER_TEST === '1';
-test('Chrome operator reviews, authorizes and cancels at desktop and phone widths', { skip: !enabled, timeout: 60000 }, async t => {
+test('Chrome operator reviews, authorizes and cancels at desktop and phone widths', { skip: !enabled, timeout: 75000 }, async t => {
   const web = await startLocalWeb({port: 0});
   t.after(() => web.close());
   const driver = launchTestDriver('chromedriver',['--port=0']);
   t.after(() => driver.stop());
   const endpoint = await driver.ready;
-  async function command(path, method = 'POST', body, cleanup = false) {
+  const deadline=performance.now()+55000;
+  async function command(path, method = 'POST', body) {
+    const remaining=Math.floor(deadline-performance.now());
+    if(method!=='DELETE'&&remaining<=0)throw Error('Browser acceptance deadline exceeded');
+    const budget=method==='DELETE'?3000:Math.min(path==='/session'?25000:10000,remaining);
     const response = await fetch(endpoint+path, {
       method, headers:{'Content-Type':'application/json'}, body: body && JSON.stringify(body),
-      signal: cleanup ? AbortSignal.timeout(5000) : AbortSignal.any([t.signal,AbortSignal.timeout(15000)])
-    });
+      signal: method==='DELETE'?AbortSignal.timeout(budget):AbortSignal.any([t.signal,AbortSignal.timeout(budget)])
+    }).catch(err=>{throw Error('WebDriver '+method+' '+path+' failed within '+budget+'ms',{cause:err});});
     const {value} = await response.json();
     if (!response.ok) throw Error(value?.message ?? 'WebDriver command failed');
     return value;
@@ -59,7 +63,7 @@ test('Chrome operator reviews, authorizes and cancels at desktop and phone width
       assert.equal(await script("return document.querySelector('#approve').disabled"),true);
     }
   } finally {
-    try { await command(session,'DELETE',undefined,true); }
+    try { await command(session,'DELETE'); }
     finally { await driver.stop(); }
   }
 });

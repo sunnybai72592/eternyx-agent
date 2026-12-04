@@ -1,0 +1,45 @@
+{
+  "budget": 7,
+  "options": [
+    {
+      "id": "foundation",
+      "cost": 2,
+      "value": 3,
+      "required": true,
+      "dependsOn": []
+    },
+    {
+      "id": "engine",
+      "cost": 4,
+      "value": 9,
+      "required": false,
+      "dependsOn": [
+        "foundation"
+      ]
+    },
+    {
+      "id": "review",
+      "cost": 1,
+      "value": 2,
+      "required": false,
+      "dependsOn": [
+        "engine"
+      ]
+    },
+    {
+      "id": "alternative",
+      "cost": 5,
+      "value": 10,
+      "required": false,
+      "dependsOn": [
+        "foundation"
+      ]
+    }
+  ],
+  "conflicts": [
+    [
+      "engine",
+      "alternative"
+    ]
+  ]
+}

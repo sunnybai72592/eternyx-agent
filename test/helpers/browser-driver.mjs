@@ -40,16 +40,23 @@ export function launchTestDriver(command, args, {startupMs=10000}={}) {
         if(child.pid){
           // Only the dedicated group created by this spawn, never a global
           // Chrome process-name kill. Windows uses the direct child handle.
-          if(grouped){try{process.kill(-child.pid,'SIGKILL');}catch(e){if(e.code!=='ESRCH')throw e;}}
-          else if(!settled)child.kill('SIGKILL');
+          const signal=signal=>{
+            try{if(grouped)process.kill(-child.pid,signal);else if(!settled)child.kill(signal);}
+            catch(e){if(e.code!=='ESRCH')throw e;}
+          };
+          signal('SIGTERM');
+          const grace=new AbortController();
+          try{await Promise.race([exited,delay(1500,null,{signal:grace.signal})]);}
+          finally{grace.abort();}
+          signal('SIGKILL');
         }
         const timer=new AbortController();
         try{
-          await Promise.race([exited,delay(3000,null,{signal:timer.signal}).then(()=>{throw Error('BROWSER_DRIVER_CLEANUP_TIMEOUT');})]);
+          await Promise.race([exited,delay(1500,null,{signal:timer.signal}).then(()=>{throw Error('BROWSER_DRIVER_CLEANUP_TIMEOUT');})]);
         }finally{timer.abort();}
       }finally{
         // Do not wait for a descendant's inherited stdout pipe to close.
-        child.stdout.destroy();
+        child.stdout.destroy();child.unref();
       }
     })();
   }

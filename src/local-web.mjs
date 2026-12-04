@@ -5,6 +5,7 @@ import {createMissionRuntime,validateMission} from './core.mjs';
 import {createPlanner} from './planner.mjs';
 import {createConversation,validateChatRequest} from './conversation.mjs';
 import {resolveSelectedMemory} from './contextual-memory.mjs';
+import {rankMemory,relatedMemory} from './memory-retrieval.mjs';
 import {createAccountPreview} from './account-preview.mjs';
 import {createOperations} from './operations-api.mjs';
 const assets=new Map([['/operations',['operations.html','text/html; charset=utf-8']],['/operations.js',['operations.js','text/javascript; charset=utf-8']],['/',['index.html','text/html; charset=utf-8']],['/app.js',['app.js','text/javascript; charset=utf-8']],['/presentation.js',['presentation.js','text/javascript; charset=utf-8']],['/history.js',['history.js','text/javascript; charset=utf-8']],['/account.js',['account.js','text/javascript; charset=utf-8']],['/account',['account.html','text/html; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
@@ -71,8 +72,8 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
   const accountRoutes=['/api/account/open','/api/account/sign-in','/api/account/status','/api/account/refresh','/api/account/sign-out'];
   if(account&&!accountRoutes.includes(req.url))return json(403,{error:'WORKSPACE_LOCKED'});
   if(!account&&accountRoutes.includes(req.url))return json(503,{error:'ACCOUNT_PREVIEW_DISABLED'});
-  const operationRoutes=['/api/operations/catalog','/api/operations/prepare','/api/operations/execute','/api/operations/cancel','/api/operations/inspect','/api/operations/queue/list','/api/operations/queue/submit','/api/operations/queue/approve','/api/operations/queue/cancel','/api/operations/queue/dispatch','/api/operations/queue/recover'];
-  if(!account&&!operationRoutes.includes(req.url)&&!['/api/review','/api/execute','/api/cancel','/api/plan','/api/chat','/api/memory/list','/api/memory/search','/api/memory/save','/api/memory/remove'].includes(req.url))return json(404,{error:'NOT_FOUND'});
+  const operationRoutes=['/api/operations/catalog','/api/operations/recommend','/api/operations/prepare','/api/operations/execute','/api/operations/cancel','/api/operations/inspect','/api/operations/queue/list','/api/operations/queue/submit','/api/operations/queue/approve','/api/operations/queue/cancel','/api/operations/queue/dispatch','/api/operations/queue/recover'];
+  if(!account&&!operationRoutes.includes(req.url)&&!['/api/review','/api/execute','/api/cancel','/api/plan','/api/chat','/api/memory/list','/api/memory/search','/api/memory/rank','/api/memory/related','/api/memory/save','/api/memory/remove'].includes(req.url))return json(404,{error:'NOT_FOUND'});
   if(req.headers['content-type']!=='application/json')return json(415,{error:'CONTENT_TYPE_DENIED'});
   if(!/^\d+$/.test(req.headers['content-length']??''))return json(411,{error:'LENGTH_REQUIRED'});
   if(Number(req.headers['content-length'])>limit)return json(413,{error:'BODY_TOO_LARGE'});
@@ -86,6 +87,8 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
     if(!memory)return json(503,{error:'LOCAL_MEMORY_DISABLED'});
     if(req.url==='/api/memory/list'&&exact(body,[]))return json(200,{records:memory.list()});
     if(req.url==='/api/memory/search'&&exact(body,['query']))return json(200,{records:memory.search(body.query,20)});
+    if(req.url==='/api/memory/rank'&&exact(body,['query']))return json(200,{matches:rankMemory(memory,body.query)});
+    if(req.url==='/api/memory/related'&&exact(body,['id','revision']))return json(200,{matches:relatedMemory(memory,body.id,body.revision)});
     if(req.url==='/api/memory/save'&&exact(body,['kind','title','body']))return json(200,{record:memory.save(body)});
     if(req.url==='/api/memory/remove'&&exact(body,['id','revision']))return json(200,{removed:memory.remove(body.id,body.revision)});
     return json(400,{error:'INVALID_MEMORY_REQUEST'});
