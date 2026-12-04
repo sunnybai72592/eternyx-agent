@@ -42,3 +42,6 @@ Explicit local SQLite storage for notes, preferences, knowledge, procedures and 
 
 ## Local web workspace
 Run `npm run web` and open http://127.0.0.1:4173 for a functional local mission review and execution UI. See [local web](docs/local-web.md). Do not expose the local server publicly.
+
+## Hosted database preparation
+The dormant private PostgreSQL schema is a review candidate, not deployed. See [PostgreSQL foundation](docs/postgres-foundation.md). CI uses disposable PostgreSQL 17; no hosted project is modified.

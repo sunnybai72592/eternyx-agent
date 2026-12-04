@@ -1,0 +1,29 @@
+name: Agent PostgreSQL acceptance
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  dormant-schema:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: disposable-ci-only
+          POSTGRES_DB: agent_ci
+        options: >-
+          --health-cmd "pg_isready -U postgres -d agent_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Replay schema and acceptance in disposable PostgreSQL 17
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          for script in db/ci-fixture.sql db/bootstrap-candidate.sql db/acceptance.sql; do
+            docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d agent_ci < "$script"
+          done
