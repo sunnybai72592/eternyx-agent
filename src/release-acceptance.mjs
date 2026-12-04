@@ -1,0 +1,55 @@
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync,readdirSync,readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {performance} from 'node:perf_hooks';
+import {startLocalWeb} from './local-web.mjs';
+import {openObjectiveQueue} from './objective-queue.mjs';
+import {buildPreview} from '../scripts/build-edge-preview.mjs';
+import {compareRecordings} from './reasoning-benchmark.mjs';
+export async function acceptLocalRelease(){
+ const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
+ let queue=null,server=null,checks=[];
+ const pass=(id,start)=>checks.push({id,state:'passed',durationMs:Math.round(performance.now()-start)});
+ const start=()=>performance.now();
+ try{
+  let t=start();const assets=buildPreview(join(dir,'preview'));
+  assert.deepEqual(assets,['404.html','_headers','index.html','presentation.js','preview.js','style.css']);
+  assert.deepEqual(readdirSync(join(dir,'preview')).sort(),assets);
+  assert.match(readFileSync(join(dir,'preview','_headers'),'utf8'),/connect-src 'none'/);
+  pass('static-preview-boundary',t);
+  queue=openObjectiveQueue(path,{mode:'local-rehearsal'});
+  server=await startLocalWeb({port:0,queueStore:queue});
+  let token=(await(await fetch(server.origin+'/api/session')).json()).token;
+  const post=async(route,body,headers={},status=200)=>{
+   const r=await fetch(server.origin+'/api/operations/'+route,{method:'POST',headers:{Origin:server.origin,'X-Eternyx-Token':token,'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
+   assert.equal(r.status,status,route);return r.json();
+  };
+  t=start();const catalog=await post('catalog',{});
+  const expected={'compute.mission':r=>assert.equal(r.receipts[0].output.sum,45),'cyber.assess':r=>assert.equal(r.securityCertified,false),'enterprise.analyze':r=>assert.equal(r.totals.grossMarginMinor,'3600'),'commerce.reconcile':r=>assert.equal(r.totals.payoutDifferenceMinor,'200'),'discovery.search':r=>assert.equal(r.matchingLines,1),'perception.inspect':r=>assert.deepEqual(r.metrics.meanRgb,[255,0,0])};
+  assert.deepEqual(catalog.capabilities.filter(c=>c.mode==='local-reviewed').map(c=>c.id).sort(),Object.keys(expected).sort());
+  pass('capability-registry',t);
+  for(const [capability,check] of Object.entries(expected)){
+   t=start();const p=await post('prepare',{eventId:capability.replace('.','-'),capability,input:catalog.examples[capability]});
+   assert.equal(p.state,'awaiting_review');assert.equal(p.result,null);
+   const approval={id:p.id,reviewHash:p.reviewHash,confirmation:'APPROVE '+p.reviewHash};
+   await post('execute',{...approval,confirmation:'no'},{},400);
+   const r=await post('execute',approval);assert.equal(r.state,'completed');assert.equal(r.result.externalActions,false);check(r.result.output);
+   await post('execute',approval,{},400);pass(capability,t);
+  }
+  t=start();await post('catalog',{}, {Origin:'https://example.test'},403);await post('catalog',{}, {'X-Eternyx-Token':'wrong'},403);await post('catalog',{}, {'X-Forwarded-Host':'example.test'},403);await post('prepare',{eventId:'remote',capability:'connect.remote',input:{}},{},400);pass('request-and-remote-denials',t);
+  t=start();const q=await post('queue/submit',{eventId:'release',priority:2,mission:catalog.examples['compute.mission']});
+  assert.equal((await post('queue/dispatch',{confirmation:'DISPATCH_NEXT_APPROVED'})).record,null);
+  await post('queue/approve',{id:q.id,reviewHash:q.reviewHash,confirmation:'APPROVE '+q.reviewHash});
+  await server.close();server=null;queue.close();queue=null;
+  queue=openObjectiveQueue(path,{mode:'local-rehearsal'});server=await startLocalWeb({port:0,queueStore:queue});
+  token=(await(await fetch(server.origin+'/api/session')).json()).token;
+  assert.equal((await post('queue/list',{})).records[0].state,'approved');
+  const done=(await post('queue/dispatch',{confirmation:'DISPATCH_NEXT_APPROVED'})).record;
+  assert.equal(done.state,'completed');assert.equal(done.result.tasks[0].receipt.output.sum,45);assert.equal(done.result.externalActions,false);
+  assert.equal((await post('queue/dispatch',{confirmation:'DISPATCH_NEXT_APPROVED'})).record,null);
+  assert.deepEqual((await post('queue/list',{})).records[0],done);pass('persistent-review-restart-and-worker',t);
+  t=start();const benchmark=await compareRecordings(readFileSync(new URL('../examples/planning-replay.json',import.meta.url),'utf8'));assert.equal(benchmark.candidatePasses,8);assert.equal(benchmark.baselinePasses,7);assert.equal(benchmark.decision,'eligible-for-review');pass('synthetic-reasoning-regression',t);
+  return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:false,hostedExecutionVerified:false,productionReady:false,externalActions:false};
+ }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}
+}
