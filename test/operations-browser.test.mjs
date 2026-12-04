@@ -1,69 +1,40 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { launchTestDriver, startTestBrowser } from './helpers/browser-driver.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { startLocalWeb } from '../src/local-web.mjs';
 
 const enabled = process.env.GITHUB_ACTIONS === 'true' || process.env.ETERNYX_BROWSER_TEST === '1';
-test('Chrome operator reviews, authorizes and cancels at desktop and phone widths', { skip: !enabled, timeout: 75000 }, async t => {
+test('Chrome operator reviews, authorizes and cancels at desktop and phone widths', { skip: !enabled, timeout: 150000 }, async t => {
   const web = await startLocalWeb({port: 0});
   t.after(() => web.close());
-  // Own a process group on POSIX so a failed session cannot leave Chrome
-  // descendants holding inherited pipes. Never signal unrelated processes.
-  const grouped=process.platform!=='win32';
-  const driver = spawn('chromedriver', ['--port=0'], {detached:grouped,stdio: ['ignore','pipe','inherit']});
-  let ended=false;
-  const exit=new Promise(resolve=>{
-    driver.once('exit',()=>{ended=true;resolve();});
-    driver.once('error',()=>{ended=true;resolve();});
-  });
-  const signalDriver=signal=>{
-    if(!driver.pid)return;
-    try{if(grouped)process.kill(-driver.pid,signal);else if(!ended)driver.kill(signal);}
-    catch(e){if(e.code!=='ESRCH')throw e;}
-  };
-  t.after(async()=>{
-    try{
-      signalDriver('SIGTERM');
-      await Promise.race([exit,delay(1500)]);
-      signalDriver('SIGKILL');
-      await Promise.race([exit,delay(1500)]);
-      assert.ok(ended,'ChromeDriver did not exit after termination');
-    }finally{driver.stdout?.destroy();driver.unref();}
-  });
-  const endpoint = await new Promise((resolve,reject) => {
-    let log = '';
-    const timer=setTimeout(()=>finish(Error('ChromeDriver startup timed out')),10000);
-    const onError=e=>finish(e),onExit=()=>finish(Error('ChromeDriver exited before reporting its port'));
-    function finish(err,value){
-      clearTimeout(timer);driver.off('error',onError);driver.off('exit',onExit);driver.stdout.off('data',onData);
-      // Continue draining stdout even after startup.
-      driver.stdout.resume();
-      if(err)reject(err);else resolve(value);
-    }
-    function onData(chunk){
-      log=(log+chunk).slice(-4096);
-      const match=/successfully on port (\d+)/i.exec(log);
-      if(match)finish(null,'http://127.0.0.1:'+match[1]);
-    }
-    driver.once('error',onError);driver.once('exit',onExit);driver.stdout.on('data',onData);
-  });
-  const deadline=performance.now()+55000;
-  async function command(path, method = 'POST', body) {
-    const remaining=Math.floor(deadline-performance.now());
-    if(method!=='DELETE'&&remaining<=0)throw Error('Browser acceptance deadline exceeded');
-    const budget=method==='DELETE'?3000:Math.min(path==='/session'?25000:10000,remaining);
-    const response = await fetch(endpoint+path, {
-      method, headers:{'Content-Type':'application/json'}, body: body && JSON.stringify(body),
-      signal: AbortSignal.timeout(budget)
+  async function request(endpoint,path,method,body,budget,signal){
+    const response=await fetch(endpoint+path,{
+      method,headers:{'Content-Type':'application/json'},body:body&&JSON.stringify(body),
+      signal:signal?AbortSignal.any([signal,AbortSignal.timeout(budget)]):AbortSignal.timeout(budget)
     }).catch(err=>{throw Error('WebDriver '+method+' '+path+' failed within '+budget+'ms',{cause:err});});
-    const {value} = await response.json();
-    if (!response.ok) throw Error(value?.message ?? 'WebDriver command failed');
+    const {value}=await response.json();
+    if(!response.ok)throw Error(value?.message??'WebDriver command failed');
     return value;
   }
-  const {sessionId} = await command('/session','POST',{capabilities:{alwaysMatch:{
-    browserName:'chrome','goog:chromeOptions':{args:['--headless=new','--disable-dev-shm-usage','--disable-background-networking']}
-  }}});
+  const {driver,endpoint,sessionId}=await startTestBrowser(
+    ()=>launchTestDriver('chromedriver',['--port=0']),
+    async endpoint=>{
+      const value=await request(endpoint,'/session','POST',{capabilities:{alwaysMatch:{
+        browserName:'chrome','goog:chromeOptions':{args:['--headless=new','--disable-dev-shm-usage','--disable-background-networking']}
+      }}},25000,t.signal);
+      return value.sessionId;
+    },
+    {signal:t.signal,onRetry:error=>t.diagnostic('Browser bootstrap failed; cleaned up and retrying once: '+error.message)}
+  );
+  t.after(()=>driver.stop());
+  const deadline=performance.now()+55000;
+  async function command(path,method='POST',body){
+    const remaining=Math.floor(deadline-performance.now());
+    if(method!=='DELETE'&&remaining<=0)throw Error('Browser acceptance deadline exceeded');
+    const budget=method==='DELETE'?3000:Math.min(10000,remaining);
+    return request(endpoint,path,method,body,budget,method==='DELETE'?null:t.signal);
+  }
   const session = '/session/'+sessionId;
   try {
     const script = (source,...args) => command(session+'/execute/sync','POST',{script:source,args});
@@ -99,5 +70,8 @@ test('Chrome operator reviews, authorizes and cancels at desktop and phone width
       await wait("return document.querySelector('#review').textContent.includes('\"cancelled\"')");
       assert.equal(await script("return document.querySelector('#approve').disabled"),true);
     }
-  } finally { await command(session,'DELETE'); }
+  } finally {
+    try { await command(session,'DELETE'); }
+    finally { await driver.stop(); }
+  }
 });
