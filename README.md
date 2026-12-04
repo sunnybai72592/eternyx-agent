@@ -84,3 +84,6 @@ Default-locked virtual source inspection and reviewed model-proposed replacement
 
 ## Cybersecurity intelligence
 Default-locked offline assessment of explicitly supplied security evidence. See [offline baseline](docs/security-assessment.md). No active scanning or remediation execution.
+
+## Enterprise intelligence
+Offline order, inventory and gross-margin review with evidence-bound approval. See [enterprise review](docs/enterprise-review.md). No financial account access or order mutations.
