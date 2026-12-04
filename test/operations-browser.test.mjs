@@ -14,7 +14,7 @@ test('Chrome operator reviews, authorizes and cancels at desktop and phone width
   const dir=mkdtempSync(join(tmpdir(),'cycle-browser-')),path=join(dir,'cycles.sqlite');
   let time=1000,store=null,web=null;
   t.after(async()=>{try{await web?.close();}finally{store?.close();rmSync(dir,{recursive:true,force:true});}});
-  const reopen=async()=>{store=openOperatingCycles(path,{mode:'offline-review',scope:operatingCycleScope(),clock:()=>time});web=await startLocalWeb({port:0,cycleStore:store});};
+  const reopen=async()=>{store=openOperatingCycles(path,{mode:'offline-review',scope:operatingCycleScope(),clock:()=>time});web=await startLocalWeb({port:0,cycleStore:store,engineeringEnabled:true});};
   await reopen();
   async function request(endpoint,path,method,body,budget,signal){
     const response=await fetch(endpoint+path,{
@@ -113,6 +113,26 @@ test('Chrome operator reviews, authorizes and cancels at desktop and phone width
     await wait("return !document.querySelector('#refresh-cycles').disabled && document.querySelector('#review').textContent.includes('\"expired\"')");
     assert.equal(await script("return document.querySelector('#result').textContent.includes('No execution receipt')"),true);
     assert.equal(await script("return document.querySelector('#approve').disabled"),true);
+    // Application engineering uses the same verified browser session.
+    await command(session+'/url','POST',{url:web.origin+'/engineering'});
+    await wait("return document.querySelector('#app-status')?.textContent === 'Engineering workspace ready.'");
+    assert.equal(await script("return document.querySelector('#execute-app').disabled"),true);
+    await activate('#prepare-app',true);
+    await wait("return !document.querySelector('#confirm-app').disabled");
+    const appReview=await script("return JSON.parse(document.querySelector('#app-review').textContent)");
+    assert.equal(appReview.state,'awaiting_review');assert.equal(appReview.result,null);
+    await activate('#confirm-app');await activate('#execute-app',true);
+    await wait("return document.querySelector('#app-status').textContent === 'Application acceptance: completed.'");
+    const appReceipt=await script("return JSON.parse(document.querySelector('#app-receipt').textContent)");
+    assert.equal(appReceipt.checks.at(-1).name,'independent-crud-ledger');
+    assert.equal(appReceipt.externalActions,false);
+    await command(session+'/window/rect','POST',{width:1280,height:850});
+    await activate('#prepare-app',true);
+    await wait("return !document.querySelector('#confirm-app').disabled");
+    assert.equal(await script("return document.querySelector('#app-receipt').textContent"),'No receipt.');
+    await activate('#cancel-app',true);
+    await wait("return document.querySelector('#app-status').textContent === 'Application review: cancelled.'");
+    assert.equal(await script("return document.querySelector('#execute-app').disabled"),true);
   } finally {
     try { await command(session,'DELETE'); }
     finally { await driver.stop(); }

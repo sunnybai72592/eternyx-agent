@@ -24,7 +24,9 @@ try {
  if(memoryPath)memoryStore=openMemoryStore(privatePath(memoryPath));
  if(process.env.ETERNYX_QUEUE_PATH)queueStore=openObjectiveQueue(privatePath(process.env.ETERNYX_QUEUE_PATH),{mode:'local-rehearsal'});
  if(process.env.ETERNYX_CYCLES_PATH)cycleStore=openOperatingCycles(privatePath(process.env.ETERNYX_CYCLES_PATH),{mode:'offline-review',scope:operatingCycleScope()});
- const web=await startLocalWeb({modelRouter:router,memoryStore,queueStore,cycleStore});
+ const engineeringEnabled=process.env.ETERNYX_ENGINEERING_REHEARSAL==='1';
+ const web=await startLocalWeb({modelRouter:router,memoryStore,queueStore,cycleStore,engineeringEnabled});
+ console.log(engineeringEnabled?'Explicit local application engineering enabled. Synthetic fixtures only.':'Local application engineering disabled.');
  console.log(cycleStore?'Explicit local operating cycles enabled. Keep the database private.':'Local operating cycles disabled.');
  console.log(memoryStore?'Explicit local memory enabled. Keep the database private.':'Local SQLite memory disabled.');
  console.log(router?'Local model planning enabled. Ensure Ollama cloud features are disabled.':'Local model planning disabled. Manual tools available.');

@@ -1,0 +1,47 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {startLocalWeb} from '../src/local-web.mjs';
+const sample=eventId=>({eventId,spec:{title:'Synthetic stock',items:[{id:'old',label:'Pipe',quantity:3}]},operations:[{operation:'create',id:'new',label:'Valve',quantity:5},{operation:'update',id:'new',label:'Valve',quantity:8,expectedRevision:1},{operation:'delete',id:'old',expectedRevision:1}]});
+const approve=r=>({id:r.id,reviewHash:r.reviewHash,confirmation:'APPROVE '+r.reviewHash});
+async function fixture(t,engineeringEnabled=false){
+ const web=await startLocalWeb({port:0,engineeringEnabled});t.after(()=>web.close());
+ const session=await(await fetch(web.origin+'/api/session')).json();
+ const post=(path,body,headers={})=>fetch(web.origin+'/api/engineering/'+path,{method:'POST',headers:{Origin:web.origin,'X-Eternyx-Token':session.token,'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
+ return {web,post,session};
+}
+test('local engineering is explicitly enabled and static assets retain CSP',async t=>{
+ const {web,post,session}=await fixture(t);assert.equal(session.engineeringEnabled,false);
+ const page=await fetch(web.origin+'/engineering');assert.equal(page.status,200);assert.match(page.headers.get('content-security-policy'),/frame-ancestors 'none'/);
+ assert.match(await page.text(),/id="prepare-app"/);assert.equal((await fetch(web.origin+'/engineering.js')).status,200);
+ assert.deepEqual(await(await post('status',{})).json(),{enabled:false,record:null,capacity:null});
+ assert.equal((await post('prepare',sample('locked'))).status,400);
+});
+test('real local HTTP review, refresh, approval, receipt and one-use denial',async t=>{
+ const {post,session}=await fixture(t,true);assert.equal(session.engineeringEnabled,true);
+ const review=await(await post('prepare',sample('one'))).json();
+ assert.equal(review.state,'awaiting_review');assert.equal(review.result,null);
+ assert.equal((await post('prepare',sample('two'))).status,400);
+ assert.equal((await post('execute',{...approve(review),confirmation:'yes'})).status,400);
+ assert.equal((await(await post('status',{})).json()).record.reviewHash,review.reviewHash);
+ const done=await(await post('execute',approve(review))).json();assert.equal(done.state,'completed',done.error);
+ assert.equal(done.result.checks.at(-1).name,'independent-crud-ledger');
+ assert.equal((await(await post('inspect',{id:review.id})).json()).result.resultHash,done.result.resultHash);
+ assert.equal((await post('execute',approve(review))).status,400);
+ const next=await(await post('prepare',sample('two'))).json();
+ assert.equal((await post('inspect',{id:review.id})).status,400);
+ assert.equal((await(await post('cancel',{id:next.id})).json()).state,'cancelled');
+});
+test('origin, token, scope injection and unknown operations fail closed',async t=>{
+ const {post}=await fixture(t,true);
+ assert.equal((await post('prepare',sample('a'),{Origin:'https://invalid.test'})).status,403);
+ assert.equal((await post('prepare',sample('a'),{'X-Eternyx-Token':'wrong'})).status,403);
+ assert.equal((await post('prepare',{...sample('a'),scope:{actor:'other',tenant:'other'}})).status,400);
+ const bad=sample('a');bad.operations[0].operation='shell';assert.equal((await post('prepare',bad)).status,400);
+ assert.equal((await post('unknown',{})).status,404);
+});
+test('shutdown cancels any active rehearsal and waits for cleanup',async t=>{
+ const {web,post}=await fixture(t,true);
+ const review=await(await post('prepare',sample('shutdown'))).json();
+ const pending=post('execute',approve(review)).then(r=>r.json()).catch(()=>null);
+ await web.close();await pending;
+});

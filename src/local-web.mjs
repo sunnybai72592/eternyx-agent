@@ -8,7 +8,8 @@ import {resolveSelectedMemory} from './contextual-memory.mjs';
 import {rankMemory,relatedMemory} from './memory-retrieval.mjs';
 import {createAccountPreview} from './account-preview.mjs';
 import {createOperations} from './operations-api.mjs';
-const assets=new Map([['/operations',['operations.html','text/html; charset=utf-8']],['/operations.js',['operations.js','text/javascript; charset=utf-8']],['/',['index.html','text/html; charset=utf-8']],['/app.js',['app.js','text/javascript; charset=utf-8']],['/presentation.js',['presentation.js','text/javascript; charset=utf-8']],['/history.js',['history.js','text/javascript; charset=utf-8']],['/account.js',['account.js','text/javascript; charset=utf-8']],['/account',['account.html','text/html; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
+import {createEngineeringAPI} from './engineering-api.mjs';
+const assets=new Map([['/engineering',['engineering.html','text/html; charset=utf-8']],['/engineering.js',['engineering.js','text/javascript; charset=utf-8']],['/operations',['operations.html','text/html; charset=utf-8']],['/operations.js',['operations.js','text/javascript; charset=utf-8']],['/',['index.html','text/html; charset=utf-8']],['/app.js',['app.js','text/javascript; charset=utf-8']],['/presentation.js',['presentation.js','text/javascript; charset=utf-8']],['/history.js',['history.js','text/javascript; charset=utf-8']],['/account.js',['account.js','text/javascript; charset=utf-8']],['/account',['account.html','text/html; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
 const exact=(v,keys)=>v&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const limit=65536;
@@ -18,13 +19,16 @@ function checkJsonShape(value){
  const stack=[[value,0]];let nodes=0;
  while(stack.length){const [v,depth]=stack.pop();if(++nodes>20000||depth>32)deny('JSON_COMPLEXITY_LIMIT');if(v&&typeof v==='object'){for(const key of Object.keys(v)){if(['__proto__','constructor','prototype'].includes(key))deny('JSON_KEY_DENIED');stack.push([v[key],depth+1]);}}}
 }
-export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,modelRouter=null,memoryStore=null,accountOptions=null,queueStore=null,cycleStore=null}={}){
+export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,modelRouter=null,memoryStore=null,accountOptions=null,queueStore=null,cycleStore=null,engineeringEnabled=false}={}){
+ if(typeof engineeringEnabled!=='boolean')deny('INVALID_ENGINEERING_CONFIG');
+ if(accountOptions!==null&&engineeringEnabled)deny('ACCOUNT_PREVIEW_ISOLATION');
  if(!Number.isInteger(port)||port<0||port>65535)deny('INVALID_PORT');
  if(modelAdapter!==null&&modelRouter!==null)deny('MODEL_CONFIG_CONFLICT');
  if(accountOptions!==null&&(modelAdapter!==null||modelRouter!==null||memoryStore!==null||queueStore!==null||cycleStore!==null))deny('ACCOUNT_PREVIEW_ISOLATION');
  const account=accountOptions===null?null:createAccountPreview({authOptions:accountOptions,clock});
  const content=new Map([...assets].map(([route,[file,type]])=>[route,{type,body:readFileSync(new URL('../web/'+file,import.meta.url))}]));
  const operations=account?null:createOperations({clock,queueStore,cycleStore});
+ const engineering=account?null:createEngineeringAPI({enabled:engineeringEnabled,clock});
  const token=randomBytes(32).toString('hex');
  const context={actor:'local-operator',tenant:'local',resource:'local-compute'};
  const planner=modelRouter!==null?createPlanner(modelRouter.adapter('planning')):modelAdapter===null?null:createPlanner(modelAdapter);
@@ -58,7 +62,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
     req.headers['sec-fetch-dest']==='document'&&req.headers['sec-fetch-user']==='?1';
   if(req.headers['sec-fetch-site']&&!['same-origin','none'].includes(req.headers['sec-fetch-site'])&&!userNavigation)return json(403,{error:'SITE_DENIED'});
   if(req.method==='GET'){
-   if(req.url==='/api/session')return json(200,{token,accountPreview:!!account,mode:account?'account-preview':planner?'local-model':'local-manual',planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,tools:account?[]:['math.sum','text.stats','math.summary','text.find','data.columnTotals']});
+   if(req.url==='/api/session')return json(200,{token,accountPreview:!!account,engineeringEnabled:!account&&engineeringEnabled,mode:account?'account-preview':planner?'local-model':'local-manual',planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,tools:account?[]:['math.sum','text.stats','math.summary','text.find','data.columnTotals']});
    // Account preview mode serves only its own interface and shared stylesheet.
    const route=landing?(account?'/account':'/'):req.url;
    if(account&&!['/account','/account.js','/style.css'].includes(route))return json(404,{error:'NOT_FOUND'});
@@ -73,7 +77,8 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
   if(account&&!accountRoutes.includes(req.url))return json(403,{error:'WORKSPACE_LOCKED'});
   if(!account&&accountRoutes.includes(req.url))return json(503,{error:'ACCOUNT_PREVIEW_DISABLED'});
   const operationRoutes=['/api/operations/catalog','/api/operations/recommend','/api/operations/prepare','/api/operations/execute','/api/operations/cancel','/api/operations/inspect','/api/operations/queue/list','/api/operations/queue/submit','/api/operations/queue/approve','/api/operations/queue/cancel','/api/operations/queue/dispatch','/api/operations/queue/recover','/api/operations/cycles/list','/api/operations/cycles/inspect','/api/operations/cycles/submit','/api/operations/cycles/analyze','/api/operations/cycles/cancel'];
-  if(!account&&!operationRoutes.includes(req.url)&&!['/api/review','/api/execute','/api/cancel','/api/plan','/api/chat','/api/memory/list','/api/memory/search','/api/memory/rank','/api/memory/related','/api/memory/save','/api/memory/remove'].includes(req.url))return json(404,{error:'NOT_FOUND'});
+  const engineeringRoutes=['/api/engineering/status','/api/engineering/prepare','/api/engineering/execute','/api/engineering/cancel','/api/engineering/inspect'];
+  if(!account&&!engineeringRoutes.includes(req.url)&&!operationRoutes.includes(req.url)&&!['/api/review','/api/execute','/api/cancel','/api/plan','/api/chat','/api/memory/list','/api/memory/search','/api/memory/rank','/api/memory/related','/api/memory/save','/api/memory/remove'].includes(req.url))return json(404,{error:'NOT_FOUND'});
   if(req.headers['content-type']!=='application/json')return json(415,{error:'CONTENT_TYPE_DENIED'});
   if(!/^\d+$/.test(req.headers['content-length']??''))return json(411,{error:'LENGTH_REQUIRED'});
   if(Number(req.headers['content-length'])>limit)return json(413,{error:'BODY_TOO_LARGE'});
@@ -94,6 +99,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
     return json(400,{error:'INVALID_MEMORY_REQUEST'});
    }
    if(planning)return json(409,{error:'PLANNER_BUSY'});
+   if(engineeringRoutes.includes(req.url))return json(200,await engineering.handle(req.url,body));
    if(operationRoutes.includes(req.url))return json(200,await operations.handle(req.url,body));
    if(req.url==='/api/chat'){
     if(!conversation)return json(503,{error:'LOCAL_MODEL_DISABLED'});
@@ -133,7 +139,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
    const result=runtime.execute(context,grant.grantId,mission);
    return json(200,{state:'completed',result});
   }catch(e){
-   const allowed=['CYCLE_STORE_DISABLED','CYCLE_INACTIVE','CYCLE_APPROVAL_REQUIRED','CYCLE_REVIEW_PENDING','CYCLE_EVENT_CONFLICT','CYCLE_CAPACITY','CYCLE_REVIEW_EXPIRED','CYCLE_RESULT_INTEGRITY','CYCLE_RECORD_INTEGRITY','JSON_COMPLEXITY_LIMIT','JSON_KEY_DENIED','INVALID_MISSION','INVALID_TASK','TOOL_DENIED','INVALID_INPUT','INVALID_REVIEW','BODY_TOO_LARGE','INVALID_MEMORY','MEMORY_CAPACITY','MEMORY_CONFLICT','MEMORY_NOT_FOUND','INVALID_MEMORY_ID','INVALID_REVISION','INVALID_MEMORY_QUERY','MEMORY_CONSENT_REQUIRED','LOCAL_MEMORY_DISABLED','INVALID_CONTEXT_REFERENCE','CONTEXT_STALE','CONTEXT_TOO_LARGE','INVALID_CONTEXT','INVALID_CHAT_REQUEST','CHAT_HISTORY_CONSENT_REQUIRED','INVALID_CHAT_HISTORY','CHAT_HISTORY_TOO_LARGE'];
+   const allowed=['ENGINEERING_DISABLED','ENGINEERING_CLOSED','ENGINEERING_REVIEW_PENDING','ENGINEERING_REQUEST_INVALID','ENGINEERING_RECEIPT_INVALID','APP_RUN_INACTIVE','APP_RUN_DENIED','APP_APPROVAL_REQUIRED','APP_BUSY','APP_CAPACITY','APP_EVENT_CONFLICT','APP_SCOPE_DENIED','INVALID_CRUD_APP','CYCLE_STORE_DISABLED','CYCLE_INACTIVE','CYCLE_APPROVAL_REQUIRED','CYCLE_REVIEW_PENDING','CYCLE_EVENT_CONFLICT','CYCLE_CAPACITY','CYCLE_REVIEW_EXPIRED','CYCLE_RESULT_INTEGRITY','CYCLE_RECORD_INTEGRITY','JSON_COMPLEXITY_LIMIT','JSON_KEY_DENIED','INVALID_MISSION','INVALID_TASK','TOOL_DENIED','INVALID_INPUT','INVALID_REVIEW','BODY_TOO_LARGE','INVALID_MEMORY','MEMORY_CAPACITY','MEMORY_CONFLICT','MEMORY_NOT_FOUND','INVALID_MEMORY_ID','INVALID_REVISION','INVALID_MEMORY_QUERY','MEMORY_CONSENT_REQUIRED','LOCAL_MEMORY_DISABLED','INVALID_CONTEXT_REFERENCE','CONTEXT_STALE','CONTEXT_TOO_LARGE','INVALID_CONTEXT','INVALID_CHAT_REQUEST','CHAT_HISTORY_CONSENT_REQUIRED','INVALID_CHAT_HISTORY','CHAT_HISTORY_TOO_LARGE'];
    return json(400,{error:allowed.includes(e.message)?e.message:'INVALID_REQUEST'});
   }
  });
@@ -141,5 +147,5 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
  await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
  host='127.0.0.1:'+server.address().port;origin='http://'+host;
  let closing=null;
- return {origin,close:()=>closing??=(async()=>{await new Promise((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();account?.close();});await operations?.close();})()};
+ return {origin,close:()=>closing??=(async()=>{await new Promise((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();account?.close();});await engineering?.close();await operations?.close();})()};
 }
