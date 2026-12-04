@@ -23,7 +23,7 @@ const refresh=()=>{
  $('prompt').disabled=busy||!planningEnabled;
  $('clear-chat').disabled=busy;
  $('retain-chat').disabled=busy;
- for(const id of ['memory-kind','memory-title','memory-body','memory-save','memory-load','memory-query','memory-search'])$(id).disabled=!token||!memoryEnabled||memoryBusy||busy;
+ for(const id of ['memory-kind','memory-title','memory-body','memory-save','memory-load','memory-query','memory-search','memory-rank'])$(id).disabled=!token||!memoryEnabled||memoryBusy||busy;
  for(const button of $('memory-list').querySelectorAll('button'))button.disabled=memoryBusy||busy;
  for(const check of $('memory-list').querySelectorAll('input[type=checkbox]'))check.disabled=memoryBusy||busy||!planningEnabled||(!check.checked&&selectedMemory.size>=3);
  $('confirmation').disabled=!pending||busy;
@@ -96,10 +96,11 @@ $('retain-chat').checked=retaining;
 function retentionLabel(){show('history-status',retaining?'Saving up to 20 messages locally in plaintext. No history sent to the model.':'Conversation is temporary. Saved browser history is removed when disabled.');}
 retentionLabel();
 $('retain-chat').addEventListener('change',()=>{retaining=$('retain-chat').checked;retentionLabel();try{if(retaining)localStorage.setItem('eternyx-retain-chat','yes');else localStorage.removeItem('eternyx-retain-chat');}catch{show('history-status','Browser storage unavailable.');}persistHistory();});
-async function loadMemory(query=null){
+async function loadMemory(query=null,mode='literal'){
  clearSelection();
- const r=await (query===null?request('/api/memory/list',{}):request('/api/memory/search',{query}));const list=$('memory-list');list.replaceChildren();
- for(const record of r.records){
+ const r=await (mode==='related'?request('/api/memory/related',query):mode==='rank'?request('/api/memory/rank',{query}):query===null?request('/api/memory/list',{}):request('/api/memory/search',{query}));
+ const rows=r.matches??r.records.map(record=>({record}));const list=$('memory-list');list.replaceChildren();
+ for(const {record,matchedTerms} of rows){
   const item=document.createElement('div');item.className='summary-item';
   const title=document.createElement('strong');title.textContent=record.title+' · '+record.kind;
   const body=document.createElement('p');body.textContent=record.body;
@@ -109,13 +110,17 @@ async function loadMemory(query=null){
   const select=document.createElement('input');select.type='checkbox';select.disabled=memoryBusy||busy||!planningEnabled;
   select.addEventListener('change',()=>{if(select.checked&&selectedMemory.size<3)selectedMemory.set(record.id,record);else{selectedMemory.delete(record.id);select.checked=false;}syncSelection();});
   selectLabel.append(select,document.createTextNode('Use this note in next plan'));
-  item.append(title,body,selectLabel,remove);list.append(item);
+  const related=document.createElement('button');related.type='button';related.className='secondary';related.textContent='Find related notes';related.addEventListener('click',()=>memoryAction(()=>loadMemory({id:record.id,revision:record.revision},'related')));
+  item.append(title,body);
+  if(matchedTerms){const evidence=document.createElement('p');evidence.textContent='Matching terms: '+matchedTerms.join(', ');item.append(evidence);}
+  item.append(selectLabel,related,remove);list.append(item);
  }
- show('memory-status',r.records.length+' saved note(s).');
+ show('memory-status',rows.length+(mode==='rank'?' ranked match(es).':mode==='related'?' related note(s).':' saved note(s).'));
 }
 async function memoryAction(fn){if(!memoryEnabled||!token||memoryBusy||busy)return;memoryBusy=true;refresh();try{await fn();}catch(e){show('memory-status',e.message);}finally{memoryBusy=false;refresh();}}
 $('memory-load').addEventListener('click',()=>memoryAction(()=>loadMemory()));
 $('memory-search').addEventListener('click',()=>{const q=$('memory-query').value.trim();if(q)memoryAction(()=>loadMemory(q));});
+$('memory-rank').addEventListener('click',()=>{const q=$('memory-query').value.trim();if(q)memoryAction(()=>loadMemory(q,'rank'));});
 $('memory-form').addEventListener('submit',e=>{e.preventDefault();memoryAction(async()=>{await request('/api/memory/save',{kind:$('memory-kind').value,title:$('memory-title').value,body:$('memory-body').value});$('memory-title').value='';$('memory-body').value='';await loadMemory();});});
 $('compose').addEventListener('submit',async e=>{
  e.preventDefault();if(busy||!token)return;busy=true;clearReview();refresh();resetResults();
