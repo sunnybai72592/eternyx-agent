@@ -13,10 +13,10 @@ export function createIntelligenceOS({mode='locked',scope,modelConfig=null,unive
  const routes=router?.status().routes??{};
  const planner=Object.hasOwn(routes,'planning')?createPlanner(router.adapter('planning')):null;
  const chat=Object.hasOwn(routes,'chat')?createConversation(router.adapter('chat')):null;
- const objectives=new Map();let closed=false;
+ const objectives=new Map();let closed=false,planningActive=false;
  const enabled=()=>{if(closed)deny('INTELLIGENCE_OS_CLOSED');};
  const copy=v=>structuredClone(v);
- function view(r){return copy({eventId:r.eventId,objective:r.objective,state:r.state,reason:r.reason,review:r.reviewId?kernel.inspect(r.reviewId):null,executed:r.reviewId?kernel.inspect(r.reviewId).state==='completed':false});}
+ function view(r){const review=r.reviewId?kernel.inspect(r.reviewId):null;return copy({eventId:r.eventId,objective:r.objective,state:r.state==='proposed'&&review?.state!=='awaiting_review'?review.state:r.state,reason:r.reason,review,executed:review?.state==='completed'});}
  async function plan(request){
   enabled();
   if(!planner)deny('OS_PLANNING_DISABLED');
@@ -27,8 +27,8 @@ export function createIntelligenceOS({mode='locked',scope,modelConfig=null,unive
   }
   if(objectives.size>=maxRuns)deny('OS_OBJECTIVE_CAPACITY');
   // One planner at a time; denied admission does not burn an event slot.
-  if([...objectives.values()].some(r=>r.state==='planning'))deny('OS_PLANNING_BUSY');
-  const r={eventId,objective,state:'planning',reason:null,reviewId:null};objectives.set(eventId,r);
+  if(planningActive)deny('OS_PLANNING_BUSY');
+  const r={eventId,objective,state:'planning',reason:null,reviewId:null};objectives.set(eventId,r);planningActive=true;
   try{
    const p=await planner.plan(objective);
    if(closed||r.state==='cancelled')return view(r);
@@ -38,7 +38,7 @@ export function createIntelligenceOS({mode='locked',scope,modelConfig=null,unive
     const review=kernel.prepare({eventId:'p-'+eventId,capability:'compute.mission',input:p.mission});
     r.reviewId=review.id;r.state='proposed';
    }
-  }catch{if(r.state!=='cancelled'){r.state='failed';r.reason='OS_PLANNING_FAILED';}}
+  }catch{if(r.state!=='cancelled'){r.state='failed';r.reason='OS_PLANNING_FAILED';}}finally{planningActive=false;}
   return view(r);
  }
  function prepare(request){

@@ -71,3 +71,13 @@ test('existing loopback web chat and planning use purpose-specific router with s
  const p=await(await post('/api/plan',{objective})).json();assert.equal(p.state,'awaiting_review');assert.equal((await post('/api/execute',{reviewId:p.reviewId,reviewHash:p.reviewHash,confirmation:'APPROVE '+p.reviewHash})).status,200);
  assert.equal((await post('/api/chat',{message:'again'})).status,502);assert.equal(r.status().calls,2);
 });
+
+test('cancelled planning holds its slot until adapter actually settles',async()=>{
+ let finish;const os=make({modelConfig:cfg([provider('p',()=>new Promise(r=>{finish=r;}))],{planning:'p'})});
+ const first=os.plan(request);os.cancelObjective('e');
+ await assert.rejects(os.plan({...request,eventId:'next'}),/OS_PLANNING_BUSY/);
+ assert.equal(os.status().objectives.length,1);finish(sum);await first;
+ const next=os.plan({...request,eventId:'next'});finish(sum);const r=await next;
+ assert.equal(r.state,'proposed');assert.equal(os.execute(approval(r.review)).state,'completed');
+ assert.equal((await os.plan({...request,eventId:'next'})).state,'completed');
+});
