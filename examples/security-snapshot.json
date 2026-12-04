@@ -1,0 +1,15 @@
+{
+  "assetId": "synthetic-web",
+  "transport": "https",
+  "headers": {
+    "strict-transport-security": "max-age=31536000",
+    "x-content-type-options": "nosniff",
+    "referrer-policy": "strict-origin-when-cross-origin"
+  },
+  "controls": {
+    "cspPresent": true,
+    "adminMfa": false,
+    "authorizationIsolationTested": true,
+    "secretsRedacted": true
+  }
+}

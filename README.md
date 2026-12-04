@@ -81,3 +81,6 @@ Default-locked supervised local multi-objective planning and bounded parallel ex
 
 ## Engineering workspace
 Default-locked virtual source inspection and reviewed model-proposed replacements. See [engineering workspace](docs/engineering-workspace.md). No repository writes or generated-code execution.
+
+## Cybersecurity intelligence
+Default-locked offline assessment of explicitly supplied security evidence. See [offline baseline](docs/security-assessment.md). No active scanning or remediation execution.

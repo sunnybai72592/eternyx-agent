@@ -14,6 +14,7 @@
     "mission": "node src/mission-cli.mjs",
     "web": "node src/web-cli.mjs",
     "build:edge-preview": "node scripts/build-edge-preview.mjs",
-    "accept:local-model": "node src/local-model-acceptance-cli.mjs"
+    "accept:local-model": "node src/local-model-acceptance-cli.mjs",
+    "audit:offline": "node src/security-assessment-cli.mjs"
   }
 }
