@@ -34,7 +34,9 @@ export function createExecutiveBatch({mode='locked',adapter,owner,objectives,max
    const p=planner.submit(e.objective,{priority:e.priority});
    const r={id:p.id,objective:e.objective,priority:e.priority,jobId:null,graph:null,error:null,ready:null};
    records.set(r.id,r);
-   r.ready=planner.waitForPlan(r.id).then(plan=>{
+   r.ready=planner.waitForPlan(r.id).then(()=>{
+    // Re-read current state: cancellation may have occurred between promise continuations.
+    const plan=planner.inspect(r.id);
     if(plan.state!=='awaiting_review')return;
     try{
      // Preserve original sequential task order. Do not invent dependencies or
