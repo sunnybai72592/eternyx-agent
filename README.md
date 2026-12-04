@@ -99,3 +99,6 @@ Default-locked local enterprise alert workflows producing explicitly approved dr
 
 ## Commerce intelligence
 Offline normalized seller settlement reconciliation with per-order exceptions and evidence-bound review. See [commerce review](docs/commerce-review.md). No Amazon account connection or financial mutations.
+
+## Intelligence Operating System kernel
+Unified reviewed local dispatch across six analytical capabilities, including bounded BMP and PCM WAV inspection. See [Intelligence kernel](docs/intelligence-kernel.md). No hosted or remote activation.
