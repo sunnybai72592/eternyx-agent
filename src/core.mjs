@@ -1,0 +1,50 @@
+import { createHash, randomUUID } from 'node:crypto';
+
+// Local Genesis only: no network, credentials, external writes or model calls.
+const record = v => v !== null && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype;
+const exact = (v, keys) => record(v) && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v,k));
+const bounded = (v, max) => typeof v === 'string' && v.trim().length > 0 && v.length <= max;
+const id = v => typeof v === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(v);
+const digest = v => createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const deny = code => { throw new Error(code); };
+
+// Registry is private; user-provided manifests cannot register executable code.
+const registry = new Map([
+  ['text.stats', {
+    validate: v => exact(v,['text']) && typeof v.text === 'string' && v.text.length <= 20000,
+    run: ({text}) => ({characters: [...text].length, words: text.trim() ? text.trim().split(/\s+/u).length : 0, lines: text ? text.split(/\r\n|\r|\n/u).length : 0}),
+    verify: (input, output) => exact(output,['characters','words','lines']) && output.characters === Array.from(input.text).length && output.words === (input.text.match(/\S+/gu) ?? []).length && output.lines === (input.text ? 1 + (input.text.match(/\r\n|\r|\n/gu) ?? []).length : 0)
+  }],
+  ['math.sum', {
+    validate: v => exact(v,['values']) && Array.isArray(v.values) && v.values.length <= 1000 && v.values.every(x => Number.isSafeInteger(x) && Math.abs(x) <= 1e9),
+    run: ({values}) => ({sum: values.reduce((a,b)=>a+b,0)}),
+    verify: (input, output) => exact(output,['sum']) && Number.isSafeInteger(output.sum) && BigInt(output.sum) === input.values.reduce((a,b)=>a+BigInt(b),0n)
+  }]
+]);
+const localPolicy = Object.freeze({ allowed: Object.freeze(['text.stats','math.sum']), maxTasks: 8, maxCostUsd: 0 });
+export function validateMission(m) {
+  if (!exact(m,['objective','tasks']) || !bounded(m.objective,2000) || !Array.isArray(m.tasks) || m.tasks.length < 1 || m.tasks.length > localPolicy.maxTasks) deny('INVALID_MISSION');
+  const seen = new Set();
+  for (const task of m.tasks) {
+    if (!exact(task,['id','tool','input']) || !id(task.id) || seen.has(task.id) || !bounded(task.tool,100)) deny('INVALID_TASK');
+    seen.add(task.id);
+    if (!localPolicy.allowed.includes(task.tool) || !registry.has(task.tool)) deny('TOOL_DENIED');
+    if (!registry.get(task.tool).validate(task.input)) deny('INVALID_INPUT');
+  }
+  return true;
+}
+export function executeMission(m) {
+  // Validate the entire manifest before executing any task. Copy data so the
+  // caller cannot alter inputs during a run. This is not a remote auth layer.
+  const mission = structuredClone(m);
+  validateMission(mission);
+  const missionId = randomUUID();
+  const receipts = [];
+  for (const task of mission.tasks) {
+    const tool = registry.get(task.tool);
+    const output = tool.run(task.input);
+    if (!tool.verify(task.input, output)) deny('VERIFICATION_FAILED');
+    receipts.push({taskId:task.id, tool:task.tool, inputHash:digest(task.input), outputHash:digest(output), output, status:'verified'});
+  }
+  return {missionId, objective:mission.objective, status:'completed', mode:'local-deterministic', costUsd:0, receipts};
+}

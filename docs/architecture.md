@@ -1,0 +1,19 @@
+# Architecture decision record: Genesis
+
+## Product boundary
+A standalone agent repository and deployment lifecycle; integrate with Eternyx Universe via scoped APIs later. No shared privileged credentials. Preserve all existing workloads. Octad stays eight modules.
+
+## Target systems
+Core (reasoning/planning), Executive (objectives), Workforce (delegation), Execution (tools), Memory (knowledge), Connect (integrations), Compute (isolation), Perception (multimodal), Enterprise (business), Finance (governance), Engineering (software), Cyber (authorized security), Discovery (research), Sentinel (policy), Veritas (verification), Evolution (evaluated improvement). These are capability boundaries, not empty packages.
+
+## Initial vertical slice
+CLI -> strict manifest validation -> private allowlisted tool registry -> deterministic sequential execution -> output-specific verification -> in-memory result receipts. No identity claims, persistence, or external tools. The example objective is not interpreted by an AI. Future model output must be parsed as untrusted data. Hashes aid comparison but are not tamper-proof logs.
+
+## Future work and gates
+- Model gateway: explicit providers, validated outputs, limits and actual inference tests.
+- Persistent runtime: durable state, ownership, authorization, restart recovery and concurrency tests.
+- Engineering: isolated build/test workflows and reviewed changes.
+- Cyber: authorized targets, scoped assessments, evidence and remediation.
+- Enterprise: marketplace sandbox, inventory, listings, orders, advertising, reconciliation and protected payment workflows; provider scopes and terms apply.
+- Universe: all nine pillars plus Octad through versioned, least-privilege contracts, with unavailable capabilities denied.
+- Release: mandatory CI green, independent security tests, recovery exercises and explicit deployment authorization. No paid infrastructure activation without owner approval.

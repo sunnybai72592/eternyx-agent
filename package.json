@@ -1,0 +1,8 @@
+{
+  "name": "eternyx-agent",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22 <23" },
+  "scripts": { "test": "node --test", "demo": "node src/cli.mjs examples/mission.json", "start": "node src/cli.mjs" }
+}
