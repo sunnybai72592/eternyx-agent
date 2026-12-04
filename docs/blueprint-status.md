@@ -37,3 +37,7 @@ This check establishes deterministic output consistency within the trusted local
 2. Exercise running cancellation and crash recovery in separate processes. Observe worker termination, slot release and durable state before admitting replacement work.
 3. Run the existing inference acceptance on an approved local model. Record model digest, held-out task quality, elapsed time and failures alongside the deterministic replay baseline.
 4. Use those results in the release gates before connecting hosted identities or a live external system. Keep the Agent repository and Universe credentials separate.
+
+## Subsequent milestones
+
+PR #42 adds a desktop/narrow Chrome acceptance journey, owning-store running cancellation and PID-aware recovery. The cross-store cancellation candidate builds on that implementation: it persists an owner-scoped request, retains the running slot until cleanup, and preserves the PID guard and interruption semantics. Its new regression tests must pass before crediting the candidate as verified. Hosted execution and authenticated remote cancellation remain locked.

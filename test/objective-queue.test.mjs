@@ -179,3 +179,34 @@ test('paused dispatch process retains capacity until observed process exit', {sk
  assert.equal(q.inspect(review.id).state,'interrupted');
  assert.equal(await q.dispatchNext(),null);
 });
+
+test('cross-store durable cancellation is scoped, idempotent and retains capacity until cleanup',async t=>{
+ const {q,reopen,store}=fixture(t),reader=reopen().scope(owner),other=store.scope({actor:'other',tenant:'local'});
+ const a=q.submit(req('cancel-a',2)),b=q.submit(req('keep-b',1)),c=other.submit(req('next-c'));
+ q.approve(approval(a));q.approve(approval(b));other.approve(approval(c));
+ const first=q.dispatchNext(),second=q.dispatchNext();
+ try{
+  assert.throws(()=>other.requestCancellation(a.id),/OBJECTIVE_DENIED/);
+  const requested=reader.requestCancellation(a.id);
+  assert.equal(requested.state,'running');assert.equal(requested.error,'CANCEL_REQUESTED');
+  assert.deepEqual(reader.requestCancellation(a.id),requested);
+  assert.equal(reopen().scope(owner).inspect(a.id).error,'CANCEL_REQUESTED');
+  await assert.rejects(other.dispatchNext(),/OBJECTIVE_QUEUE_BUSY/);
+  const done=await first;
+  assert.equal(done.state,'cancelled');assert.equal(done.error,'CANCELLED');
+  assert.equal(done.result,null);assert.equal(done.leaseUntil,null);
+  assert.equal(reader.submit(req('cancel-a',2)).state,'cancelled');
+  assert.throws(()=>reader.requestCancellation(a.id),/INACTIVE/);
+  assert.equal((await other.dispatchNext()).state,'completed');
+ }finally{await Promise.all([first,second]);}
+ assert.equal((await second).state,'completed');
+});
+test('cancellation request after abrupt dispatcher death recovers as interruption',async t=>{
+ let time=1000;const {q,path}=fixture(t,{clock:()=>time});const r=q.submit(req());q.approve(approval(r));
+ const script="import {openObjectiveQueue} from "+JSON.stringify(new URL('../src/objective-queue.mjs',import.meta.url).href)+";const s=openObjectiveQueue(process.argv[1],{mode:'local-rehearsal',clock:()=>1000});s.scope({actor:'owner',tenant:'local'}).dispatchNext();process.exit(0);";
+ const p=spawnSync(process.execPath,['--input-type=module','-e',script,path],{encoding:'utf8',timeout:10000});assert.equal(p.status,0,p.stderr);
+ assert.equal(q.requestCancellation(r.id).error,'CANCEL_REQUESTED');
+ assert.equal(q.recoverExpired().interrupted,0);time+=60000;
+ assert.equal(q.recoverExpired().interrupted,1);assert.equal(q.inspect(r.id).state,'interrupted');
+ assert.equal(q.inspect(r.id).result,null);assert.equal(await q.dispatchNext(),null);
+});
