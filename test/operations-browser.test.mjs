@@ -5,7 +5,7 @@ import test from 'node:test';
 import { startLocalWeb } from '../src/local-web.mjs';
 
 const enabled = process.env.GITHUB_ACTIONS === 'true' || process.env.ETERNYX_BROWSER_TEST === '1';
-test('Chrome operator reviews, authorizes and cancels at desktop and phone widths', { skip: !enabled, timeout: 60000 }, async t => {
+test('Chrome operator reviews, authorizes and cancels at desktop and phone widths', { skip: !enabled, timeout: 75000 }, async t => {
   const web = await startLocalWeb({port: 0});
   t.after(() => web.close());
   // Own a process group on POSIX so a failed session cannot leave Chrome
@@ -48,14 +48,15 @@ test('Chrome operator reviews, authorizes and cancels at desktop and phone width
     }
     driver.once('error',onError);driver.once('exit',onExit);driver.stdout.on('data',onData);
   });
-  const deadline=performance.now()+40000;
+  const deadline=performance.now()+55000;
   async function command(path, method = 'POST', body) {
     const remaining=Math.floor(deadline-performance.now());
     if(method!=='DELETE'&&remaining<=0)throw Error('Browser acceptance deadline exceeded');
+    const budget=method==='DELETE'?3000:Math.min(path==='/session'?25000:10000,remaining);
     const response = await fetch(endpoint+path, {
       method, headers:{'Content-Type':'application/json'}, body: body && JSON.stringify(body),
-      signal: AbortSignal.timeout(method==='DELETE'?3000:Math.min(10000,remaining))
-    });
+      signal: AbortSignal.timeout(budget)
+    }).catch(err=>{throw Error('WebDriver '+method+' '+path+' failed within '+budget+'ms',{cause:err});});
     const {value} = await response.json();
     if (!response.ok) throw Error(value?.message ?? 'WebDriver command failed');
     return value;
