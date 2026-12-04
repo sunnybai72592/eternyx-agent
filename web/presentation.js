@@ -6,7 +6,7 @@ export function resolveAppearance(theme,accent,light){
  return {theme:selected==='system'?(light?'light':'dark'):selected,accent:validAccent(accent)?accent:'violet'};
 }
 export function taskSummary(task){
- return {title:task.id+' · '+task.tool,detail:task.tool==='math.sum'?task.input.values.length+' integer(s) · inspect exact values below':Array.from(task.input.text).length+' characters · inspect exact text below'};
+ return {title:task.id+' · '+task.tool,detail:['math.sum','math.summary'].includes(task.tool)?task.input.values.length+' integer(s) · inspect exact values below':task.tool==='data.columnTotals'?task.input.rows.length+' row(s) · inspect exact table below':task.tool==='text.find'?'Literal search · inspect exact text and query below':Array.from(task.input.text).length+' characters · inspect exact text below'};
 }
 export function receiptSummary(receipt){
  return {title:receipt.taskId+' · '+receipt.tool,detail:JSON.stringify(receipt.output,null,2),verified:receipt.status==='verified'};

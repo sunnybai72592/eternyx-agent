@@ -47,7 +47,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
     req.headers['sec-fetch-dest']==='document'&&req.headers['sec-fetch-user']==='?1';
   if(req.headers['sec-fetch-site']&&!['same-origin','none'].includes(req.headers['sec-fetch-site'])&&!userNavigation)return json(403,{error:'SITE_DENIED'});
   if(req.method==='GET'){
-   if(req.url==='/api/session')return json(200,{token,accountPreview:!!account,mode:account?'account-preview':planner?'local-model':'local-manual',planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,tools:account?[]:['math.sum','text.stats']});
+   if(req.url==='/api/session')return json(200,{token,accountPreview:!!account,mode:account?'account-preview':planner?'local-model':'local-manual',planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,tools:account?[]:['math.sum','text.stats','math.summary','text.find','data.columnTotals']});
    // Account preview mode serves only its own interface and shared stylesheet.
    const route=landing?(account?'/account':'/'):req.url;
    if(account&&!['/account','/account.js','/style.css'].includes(route))return json(404,{error:'NOT_FOUND'});

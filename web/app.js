@@ -63,11 +63,13 @@ function clearReview(){pending=null;$('confirmation').checked=false;show('previe
 function build(){
  const objective=$('objective').value.trim(),tool=$('tool').value,payload=$('payload').value;
  let input;
- if(tool==='math.sum'){
+ if(tool==='math.sum'||tool==='math.summary'){
   const parts=payload.split(',').map(x=>x.trim());
   if(parts.length>1000||parts.some(x=>!/^[-+]?\d+$/.test(x)||!Number.isSafeInteger(Number(x))||Math.abs(Number(x))>1e9))throw Error('Enter up to 1,000 comma-separated integers, each within ±1 billion.');
   input={values:parts.map(Number)};
- }else input={text:payload};
+ }else if(tool==='text.stats')input={text:payload};
+ else if(tool==='text.find'||tool==='data.columnTotals'){try{input=JSON.parse(payload);}catch{throw Error('Enter a valid JSON object with the required fields.');}}
+ else throw Error('Unknown tool.');
  return {objective,tasks:[{id:'task-1',tool,input}]};
 }
 $('ask').addEventListener('submit',async e=>{
@@ -132,7 +134,9 @@ $('cancel').addEventListener('click',async()=>{
  catch(e){status(e.message);}finally{busy=false;clearReview();}
 });
 $('tool').addEventListener('change',()=>{
- const sum=$('tool').value==='math.sum';show('payload-label',sum?'Comma-separated integers':'Text to analyze');$('payload').value=sum?'12, 25, 8':'Sample business notes';
+ const tool=$('tool').value;
+ const examples={'math.sum':['Comma-separated integers','12, 25, 8'],'math.summary':['Comma-separated integers','12, 25, 8'],'text.stats':['Text to analyze','Sample business notes'],'text.find':['JSON: text and query',JSON.stringify({text:'red blue red',query:'red'},null,2)],'data.columnTotals':['JSON: rectangular integer rows',JSON.stringify({rows:[[12,25],[8,5]]},null,2)]};
+ const [label,value]=examples[tool];show('payload-label',label);$('payload').value=value;
 });
 for(const id of ['objective','tool','payload'])$(id).addEventListener('input',()=>{if(pending){clearReview();status('Inputs changed. Review again before execution.');}});
 const media=matchMedia('(prefers-color-scheme: light)');

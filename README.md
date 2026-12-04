@@ -72,3 +72,6 @@ Build an isolated static-only preview using npm run build:edge-preview. See [dep
 
 ## Compute control-plane rehearsal
 Default-locked, explicitly enabled local graph job admission and dispatch controller. See [compute controller](docs/compute-controller.md). No hosted execution or provider activation.
+
+## Advanced local tools
+Five deterministic local tools, including integer summaries, literal search and table column totals. See [advanced tools](docs/advanced-tools.md). Hosted database admission remains limited to the original two tools.
