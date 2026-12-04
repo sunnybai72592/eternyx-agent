@@ -19,6 +19,13 @@ const cases = [
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 export const objectives = () => cases.map(([id, objective]) => ({ id, objective }));
 
+export function scorePlan(plan, expected) {
+  if (expected === null) return plan.status === 'unsupported' ? 'pass' : 'expected-abstention';
+  if (plan.status !== 'awaiting_review') return 'expected-plan';
+  const actual = plan.mission.tasks.map(({ tool, input }) => ({ tool, input }));
+  return isDeepStrictEqual(actual, expected) ? 'pass' : 'semantic-mismatch';
+}
+
 function exactKeys(value, keys) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
     && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
@@ -40,10 +47,7 @@ export async function compareRecordings(json) {
     const planner = createPlanner({ generate: async () => raw });
     try {
       const plan = await planner.plan(objective);
-      if (expected === null) return plan.status === 'unsupported' ? 'pass' : 'expected-abstention';
-      if (plan.status !== 'awaiting_review') return 'expected-plan';
-      const actual = plan.mission.tasks.map(({ tool, input }) => ({ tool, input }));
-      return isDeepStrictEqual(actual, expected) ? 'pass' : 'semantic-mismatch';
+      return scorePlan(plan, expected);
     } catch {
       return 'invalid-proposal';
     }
