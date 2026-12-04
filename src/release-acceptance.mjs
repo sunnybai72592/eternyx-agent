@@ -26,9 +26,11 @@ export async function acceptLocalRelease(){
    assert.equal(r.status,status,route);return r.json();
   };
   t=start();const catalog=await post('catalog',{});
-  const expected={'cognitive.optimize':r=>{assert.equal(r.best.value,14);assert.equal(r.strategiesAgree,true);assert.equal(r.modelUsed,false);},'compute.mission':r=>assert.equal(r.receipts[0].output.sum,45),'cyber.assess':r=>assert.equal(r.securityCertified,false),'enterprise.analyze':r=>assert.equal(r.totals.grossMarginMinor,'3600'),'commerce.reconcile':r=>assert.equal(r.totals.payoutDifferenceMinor,'200'),'discovery.search':r=>assert.equal(r.matchingLines,1),'perception.inspect':r=>assert.deepEqual(r.metrics.meanRgb,[255,0,0])};
+  const expected={'collective.review':r=>{assert.equal(r.draftCount,10);assert.equal(r.crossSourceLinkageVerified,false);assert.equal(r.externalActions,false);},'cognitive.optimize':r=>{assert.equal(r.best.value,14);assert.equal(r.strategiesAgree,true);assert.equal(r.modelUsed,false);},'compute.mission':r=>assert.equal(r.receipts[0].output.sum,45),'cyber.assess':r=>assert.equal(r.securityCertified,false),'enterprise.analyze':r=>assert.equal(r.totals.grossMarginMinor,'3600'),'commerce.reconcile':r=>assert.equal(r.totals.payoutDifferenceMinor,'200'),'discovery.search':r=>assert.equal(r.matchingLines,1),'perception.inspect':r=>assert.deepEqual(r.metrics.meanRgb,[255,0,0])};
   assert.deepEqual(catalog.capabilities.filter(c=>c.mode==='local-reviewed').map(c=>c.id).sort(),Object.keys(expected).sort());
   pass('capability-registry',t);
+  t=start();for(const [capability,input] of Object.entries(catalog.examples)){const r=await post('recommend',{input});assert.equal(r.state,'suggested');assert.equal(r.capability,capability);assert.equal(r.executed,false);}
+  assert.equal((await post('recommend',{input:{enterprise:catalog.examples['enterprise.analyze']}})).state,'unrecognized_or_incomplete');pass('adaptive-capability-selection',t);
   for(const [capability,check] of Object.entries(expected)){
    t=start();const p=await post('prepare',{eventId:capability.replace('.','-'),capability,input:catalog.examples[capability]});
    assert.equal(p.state,'awaiting_review');assert.equal(p.result,null);

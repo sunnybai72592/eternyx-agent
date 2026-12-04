@@ -1,13 +1,13 @@
-// Independent connector example: real scoped inventory lookup in a detached
-// local fixture. No filesystem, network, credentials or external transactions.
-const valid=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(v);
-export function createInventoryConnector({scope,items}){
- if(!scope||!valid(scope.actor)||!valid(scope.tenant)||!Array.isArray(items)||items.length>128)throw Error('INVALID_INVENTORY');
- const stock=new Map();
- for(const row of items){
-  if(!row||Object.keys(row).length!==2||!Object.hasOwn(row,'sku')||!Object.hasOwn(row,'quantity')||!valid(row.sku)||!Number.isSafeInteger(row.quantity)||row.quantity<0||stock.has(row.sku))throw Error('INVALID_INVENTORY');
-  stock.set(row.sku,row.quantity);
- }
- const manifest={id:'inventory-lookup',version:'1',scope:{actor:scope.actor,tenant:scope.tenant},mode:'local-read-only',input:[{name:'sku',type:'label'}],output:[{name:'sku',type:'label'},{name:'found',type:'boolean'},{name:'quantity',type:'integer'}]};
- return {manifest,invoke:({sku})=>({sku,found:stock.has(sku),quantity:stock.get(sku)??0}),verify:({sku},result)=>result.sku===sku&&result.found===stock.has(sku)&&result.quantity===(stock.get(sku)??0)};
+// Data-only inventory definition for the canonical CONNECT registry (PR #51).
+// Explicit visible resources; no adapter callbacks or transport.
+export function createInventoryDefinition({scope,revision,rows,allowedIds}){
+ if(!Array.isArray(rows)||rows.length<1||rows.length>128||!Array.isArray(allowedIds)||allowedIds.length<1||allowedIds.length>128)throw Error('INVALID_INVENTORY');
+ const label=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(v)&&!['__proto__','constructor','prototype'].includes(v);
+ const ids=new Set();
+ const records=rows.map(row=>{
+  if(!row||Object.getPrototypeOf(row)!==Object.prototype||Object.keys(row).length!==4||!['id','warehouse','sku','quantity'].every(k=>Object.hasOwn(row,k))||![row.id,row.warehouse,row.sku].every(label)||ids.has(row.id)||!Number.isSafeInteger(row.quantity)||row.quantity<0||row.quantity>1000000)throw Error('INVALID_INVENTORY');
+  ids.add(row.id);return {id:row.id,values:{warehouse:row.warehouse,sku:row.sku,quantity:row.quantity}};
+ });
+ if(new Set(allowedIds).size!==allowedIds.length||!allowedIds.every(id=>ids.has(id)))throw Error('INVALID_INVENTORY');
+ return {id:'inventory',revision,scope:structuredClone(scope),fields:['warehouse','sku','quantity'],operations:[{id:'stock-lookup',fields:['sku','quantity'],resourceIds:[...allowedIds]}],records};
 }
