@@ -13,7 +13,7 @@ const statement=(id,polarity='supports')=>({...claim(id),polarity});
 const body=(origin,claims)=>({type:'signed-claims-v1',origin,claims});
 const model=(effect=true)=>({nodes:[{id:'X',kind:'root',probabilityTrueBps:0},{id:'Y',kind:'mechanism',parents:['X'],table:[false,effect]}],evidence:[{id:'X',value:false}],interventions:[{id:'X',value:true}],target:'Y'});
 const option=(id,value,required=false,dependsOn=[])=>({id,cost:1,value,required,dependsOn});
-const fixtureProblem=()=>({strategy:{baseline:{budget:1,options:[option('a',10),option('b',6)],conflicts:[]},scenarios:[{id:'stress',budget:1,overrides:[{id:'a',cost:1,value:3},{id:'b',cost:1,value:6}]}]},gates:['a','b'].map(optionId=>({optionId,claim:claim(optionId),causalModel:model(),minimumEffectBps:5000}))});
+const fixtureProblem=()=>({strategy:{baseline:{budget:1,options:[option('a',10),option('b',6)],conflicts:[]},scenarios:[{id:'stress',budget:1,overrides:[{id:'a',cost:1,value:1},{id:'b',cost:1,value:6}]}]},gates:['a','b'].map(optionId=>({optionId,claim:claim(optionId),causalModel:model(),minimumEffectBps:5000}))});
 const approve=r=>({eventId:r.manifest.eventId,reviewHash:r.reviewHash,confirmation:'APPROVE '+r.reviewHash});
 const request=(records,problem=fixtureProblem(),eventId='event')=>({eventId,refs:records.map(({id,revision})=>({id,revision})),consent:CONTEXT_CONSENT,problem});
 function fixture(t){
