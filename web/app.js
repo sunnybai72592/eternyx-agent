@@ -1,16 +1,25 @@
 const $=id=>document.getElementById(id);
-let token=null,pending=null,busy=false,planningEnabled=false;
-function message(role,value){const p=document.createElement('p');p.className='message '+role;p.textContent=value;const log=$('conversation-log');log.append(p);while(log.children.length>20)log.firstElementChild.remove();log.scrollTop=log.scrollHeight;}
+let token=null,pending=null,busy=false,planningEnabled=false,memoryEnabled=false,memoryBusy=false,retaining=false,history=[];
+import {normalizeHistory,appendHistory} from './history.js';
+function persistHistory(){
+ try{if(retaining)localStorage.setItem('eternyx-conversation',JSON.stringify(history));else localStorage.removeItem('eternyx-conversation');}
+ catch{show('history-status','Browser storage unavailable; conversation may not be saved or removed.');}
+}
+function drawMessage(role,value){const p=document.createElement('p');p.className='message '+role;p.textContent=value;const log=$('conversation-log');log.append(p);while(log.children.length>20)log.firstElementChild.remove();log.scrollTop=log.scrollHeight;}
 import {resolveAppearance,validTheme,validAccent,taskSummary,receiptSummary} from './presentation.js';
 function renderItems(id,items){const target=$(id);target.replaceChildren();for(const item of items){const node=document.createElement('div');node.className='summary-item'+(item.verified?' verified':'');const heading=document.createElement('strong');heading.textContent=item.title;const detail=document.createElement('p');detail.textContent=item.detail;node.append(heading,detail);target.append(node);}}
 function presentReview(value){pending=value;$('preview').parentElement.open=true;show('preview',value.mission);renderItems('review-summary',value.mission.tasks.map(taskSummary));show('review-state','Awaiting approval');}
 function resetResults(){show('output','Results will appear here.');renderItems('receipt-summary',[]);}
+function message(role,value){history=appendHistory(history,role,value);drawMessage(role,value);if(retaining)persistHistory();}
 const show=(id,v)=>$(id).textContent=typeof v==='string'?v:JSON.stringify(v,null,2);
 const refresh=()=>{
  $('review-button').disabled=!token||busy;
  $('plan-button').disabled=!token||busy||!planningEnabled;
  $('prompt').disabled=busy||!planningEnabled;
  $('clear-chat').disabled=busy;
+ $('retain-chat').disabled=busy;
+ for(const id of ['memory-kind','memory-title','memory-body','memory-save','memory-load'])$(id).disabled=!token||!memoryEnabled||memoryBusy;
+ for(const button of $('memory-list').querySelectorAll('button'))button.disabled=memoryBusy;
  $('confirmation').disabled=!pending||busy;
  $('execute').disabled=!pending||busy||!$('confirmation').checked;
  $('cancel').disabled=!pending||busy;
@@ -45,7 +54,30 @@ $('ask').addEventListener('submit',async e=>{
  }catch(e){message('assistant','Unable to prepare a mission: '+e.message);status('Planning failed. No task executed.');}
  finally{busy=false;refresh();}
 });
-$('clear-chat').addEventListener('click',()=>{if(!busy)$('conversation-log').replaceChildren();});
+$('clear-chat').addEventListener('click',()=>{if(!busy){history=[];$('conversation-log').replaceChildren();persistHistory();}});
+try{
+ retaining=localStorage.getItem('eternyx-retain-chat')==='yes';
+ if(retaining){history=normalizeHistory(JSON.parse(localStorage.getItem('eternyx-conversation')||'[]'));if(history.length){$('conversation-log').replaceChildren();for(const m of history)drawMessage(m.role,m.text);}}
+}catch{history=[];}
+$('retain-chat').checked=retaining;
+function retentionLabel(){show('history-status',retaining?'Saving up to 20 messages locally in plaintext. No history sent to the model.':'Conversation is temporary. Saved browser history is removed when disabled.');}
+retentionLabel();
+$('retain-chat').addEventListener('change',()=>{retaining=$('retain-chat').checked;retentionLabel();try{if(retaining)localStorage.setItem('eternyx-retain-chat','yes');else localStorage.removeItem('eternyx-retain-chat');}catch{show('history-status','Browser storage unavailable.');}persistHistory();});
+async function loadMemory(){
+ const r=await request('/api/memory/list',{});const list=$('memory-list');list.replaceChildren();
+ for(const record of r.records){
+  const item=document.createElement('div');item.className='summary-item';
+  const title=document.createElement('strong');title.textContent=record.title+' · '+record.kind;
+  const body=document.createElement('p');body.textContent=record.body;
+  const remove=document.createElement('button');remove.type='button';remove.className='secondary';remove.textContent='Delete note';remove.disabled=memoryBusy;
+  remove.addEventListener('click',()=>{if(!memoryBusy&&confirm('Delete this saved memory?'))memoryAction(async()=>{await request('/api/memory/remove',{id:record.id,revision:record.revision});await loadMemory();});});
+  item.append(title,body,remove);list.append(item);
+ }
+ show('memory-status',r.records.length+' saved note(s).');
+}
+async function memoryAction(fn){if(!memoryEnabled||!token||memoryBusy)return;memoryBusy=true;refresh();try{await fn();}catch(e){show('memory-status',e.message);}finally{memoryBusy=false;refresh();}}
+$('memory-load').addEventListener('click',()=>memoryAction(loadMemory));
+$('memory-form').addEventListener('submit',e=>{e.preventDefault();memoryAction(async()=>{await request('/api/memory/save',{kind:$('memory-kind').value,title:$('memory-title').value,body:$('memory-body').value});$('memory-title').value='';$('memory-body').value='';await loadMemory();});});
 $('compose').addEventListener('submit',async e=>{
  e.preventDefault();if(busy||!token)return;busy=true;clearReview();refresh();resetResults();
  try{presentReview(await request('/api/review',build()));status('Review ready. Explicit approval required.');}
@@ -75,4 +107,4 @@ function applyAppearance(){
 try{const theme=localStorage.getItem('eternyx-theme'),accent=localStorage.getItem('eternyx-accent');if(validTheme(theme))$('theme').value=theme;if(validAccent(accent))$('accent').value=accent;}catch{}
 applyAppearance();$('theme').addEventListener('change',applyAppearance);$('accent').addEventListener('change',applyAppearance);media.addEventListener('change',()=>{if($('theme').value==='system')applyAppearance();});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){const menu=document.querySelector('.preferences');if(menu.open){menu.open=false;menu.querySelector('summary').focus();}}});
-try{const r=await fetch('/api/session');if(!r.ok)throw Error();const s=await r.json();token=s.token;planningEnabled=s.planningEnabled===true;show('planner-tag',planningEnabled?'Configured':'Disabled');show('model-state',planningEnabled?'Local model configured (availability checked on request).':'Local model disabled.');show('model-help',planningEnabled?'Requests are sent to your configured local Ollama model. Each request is independent. Review all proposed inputs.':'Local model disabled. Configure offline Ollama and restart the runtime to enable planning. Manual missions remain available.');show('connection','Online');status('Local runtime ready.');}catch{show('connection','Offline');show('planner-tag','Offline');status('Local runtime unavailable. Restart npm run web.');}refresh();
+try{const r=await fetch('/api/session');if(!r.ok)throw Error();const s=await r.json();token=s.token;planningEnabled=s.planningEnabled===true;memoryEnabled=s.memoryEnabled===true;show('memory-state',memoryEnabled?'Enabled':'Disabled');show('memory-status',memoryEnabled?'Refresh to view saved notes.':'Set a private SQLite path before starting the runtime to enable memory.');show('planner-tag',planningEnabled?'Configured':'Disabled');show('model-state',planningEnabled?'Local model configured (availability checked on request).':'Local model disabled.');show('model-help',planningEnabled?'Requests are sent to your configured local Ollama model. Each request is independent. Review all proposed inputs.':'Local model disabled. Configure offline Ollama and restart the runtime to enable planning. Manual missions remain available.');show('connection','Online');status('Local runtime ready.');}catch{show('connection','Offline');show('planner-tag','Offline');show('memory-state','Offline');status('Local runtime unavailable. Restart npm run web.');}refresh();

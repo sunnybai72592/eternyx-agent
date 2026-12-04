@@ -136,3 +136,7 @@ test('planning provider failure does not disclose underlying details and release
 });
 
 test('premium interface serves presentation helper and exact review/receipt controls',async t=>{const {s}=await fixture(t);const page=await(await fetch(s.origin)).text();for(const id of ['theme','accent','review-summary','receipt-summary','preview','output','confirmation','execute'])assert.ok(page.includes('id="'+id+'"'));assert.match(page,/Exact mission manifest/);const asset=await fetch(s.origin+'/presentation.js');assert.equal(asset.status,200);assert.match(asset.headers.get('content-type'),/javascript/);assert.equal((await rawGet(s.origin,'/presentation.js',navigation)).status,403);});
+
+test('profile personalization contains all five colors and memory is opt-in',async t=>{
+ const {s,post}=await fixture(t);const html=await(await fetch(s.origin)).text();assert.match(html,/<summary>Profile<\/summary>/);assert.match(html,/id="personalization"/);for(const color of ['violet','blue','teal','amber','rose'])assert.ok(html.includes('value="'+color+'"'));assert.equal((await post('/api/memory/list',{})).status,503);assert.equal((await fetch(s.origin+'/history.js')).status,200);
+});
