@@ -6,9 +6,15 @@ function persistHistory(){
  catch{show('history-status','Browser storage unavailable; conversation may not be saved or removed.');}
 }
 function drawMessage(role,value){const p=document.createElement('p');p.className='message '+role;p.textContent=value;const log=$('conversation-log');log.append(p);while(log.children.length>20)log.firstElementChild.remove();log.scrollTop=log.scrollHeight;}
-import {resolveAppearance,validTheme,validAccent,taskSummary,receiptSummary} from './presentation.js';
+import {resolveAppearance,validTheme,validAccent,taskSummary,receiptSummary,reportsAllVerified} from './presentation.js';
 function renderItems(id,items){const target=$(id);target.replaceChildren();for(const item of items){const node=document.createElement('div');node.className='summary-item'+(item.verified?' verified':'');const heading=document.createElement('strong');heading.textContent=item.title;const detail=document.createElement('p');detail.textContent=item.detail;node.append(heading,detail);target.append(node);}}
-function presentReview(value){pending=value;$('preview').parentElement.open=true;show('preview',value.mission);renderItems('review-summary',value.mission.tasks.map(taskSummary));show('review-state','Awaiting approval');}
+function missionProgress(step,detail){
+ Array.from($('mission-steps').children).forEach((node,index)=>{
+  if(index===step)node.setAttribute('aria-current','step');else node.removeAttribute('aria-current');
+ });
+ show('mission-progress-status',detail);
+}
+function presentReview(value){pending=value;$('preview').parentElement.open=true;show('preview',value.mission);renderItems('review-summary',value.mission.tasks.map(taskSummary));show('review-state','Awaiting approval');missionProgress(1,value.mission.tasks.length+' task(s) awaiting authorization. Inspect the exact inputs before approving.');}
 function resetResults(){show('output','Results will appear here.');renderItems('receipt-summary',[]);}
 function message(role,value){history=appendHistory(history,role,value);drawMessage(role,value);if(retaining)persistHistory();}
 const show=(id,v)=>$(id).textContent=typeof v==='string'?v:JSON.stringify(v,null,2);
@@ -76,15 +82,16 @@ $('ask').addEventListener('submit',async e=>{
  e.preventDefault();if(!token||busy||memoryBusy||!planningEnabled||(selectedMemory.size&&!$('context-consent').checked))return;
  const objective=$('prompt').value.trim();if(!objective)return;
  busy=true;clearReview();refresh();resetResults();
+ missionProgress(0,'Preparing a local model proposal. No execution authorized.');
  message('user',objective);$('prompt').value='';status('Requesting a local model proposal. No execution authorized.');
  try{
   const body=selectedMemory.size?{objective,memoryRefs:[...selectedMemory.values()].map(({id,revision})=>({id,revision})),consent:'USE_SELECTED_LOCAL_MEMORY_ONCE'}:{objective};
   clearSelection();
   const r=await request('/api/plan',body);
-  if(r.state==='unsupported'){message('assistant',r.reason);status('No supported plan. No task executed.');}
+  if(r.state==='unsupported'){message('assistant',r.reason);status('No supported plan. No task executed.');missionProgress(0,'No supported plan. Try another objective or prepare a manual mission.');}
   else if(r.state==='awaiting_review'){presentReview(r);message('assistant','Proposed '+r.mission.tasks.length+' task(s). Review every input in the authorization section before executing.');status('AI proposal awaiting explicit approval.');}
   else throw Error('INVALID_PLAN_RESPONSE');
- }catch(e){message('assistant','Unable to prepare a mission: '+e.message);status('Planning failed. No task executed.');}
+ }catch(e){message('assistant','Unable to prepare a mission: '+e.message);status('Planning failed. No task executed.');missionProgress(0,'Unable to prepare a plan. No execution was requested.');}
  finally{busy=false;refresh();}
 });
 $('clear-chat').addEventListener('click',()=>{if(!busy){history=[];$('conversation-log').replaceChildren();persistHistory();}});
@@ -124,26 +131,41 @@ $('memory-rank').addEventListener('click',()=>{const q=$('memory-query').value.t
 $('memory-form').addEventListener('submit',e=>{e.preventDefault();memoryAction(async()=>{await request('/api/memory/save',{kind:$('memory-kind').value,title:$('memory-title').value,body:$('memory-body').value});$('memory-title').value='';$('memory-body').value='';await loadMemory();});});
 $('compose').addEventListener('submit',async e=>{
  e.preventDefault();if(busy||!token)return;busy=true;clearReview();refresh();resetResults();
+ missionProgress(0,'Preparing the manual mission for review.');
  try{presentReview(await request('/api/review',build()));status('Review ready. Explicit approval required.');}
- catch(e){status(e.message);}finally{busy=false;refresh();}
+ catch(e){status(e.message);missionProgress(0,'Review could not be confirmed. Prepare the mission again.');}finally{busy=false;refresh();}
 });
 $('confirmation').addEventListener('change',refresh);
 $('execute').addEventListener('click',async()=>{
- if(!pending||busy||!$('confirmation').checked)return;busy=true;refresh();
- try{const r=await request('/api/execute',{reviewId:pending.reviewId,reviewHash:pending.reviewHash,confirmation:'APPROVE '+pending.reviewHash});show('output',r.result);renderItems('receipt-summary',r.result.receipts.map(receiptSummary));status('Mission completed. Receipts verified.');}
- catch(e){status(e.message);}finally{busy=false;clearReview();}
+ if(!pending||busy||!$('confirmation').checked)return;
+ const review=pending;busy=true;refresh();
+ missionProgress(2,'Execution requested. Waiting for the local runtime to return receipts.');
+ try{
+  const r=await request('/api/execute',{reviewId:review.reviewId,reviewHash:review.reviewHash,confirmation:'APPROVE '+review.reviewHash});
+  show('output',r.result??r);
+  if(Array.isArray(r.result?.receipts))renderItems('receipt-summary',r.result.receipts.map(receiptSummary));
+  const verified=reportsAllVerified(review.mission,r);
+  const detail=verified?r.result.receipts.length+' of '+review.mission.tasks.length+' task receipts reported verified by the local runtime.':'The response did not confirm verified receipts for every reviewed task. Inspect the exact record.';
+  status(detail);missionProgress(3,detail);
+ }catch(e){status(e.message);missionProgress(-1,'Execution not confirmed. No verified result was received.');}
+ finally{busy=false;clearReview();}
 });
 $('cancel').addEventListener('click',async()=>{
  if(!pending||busy)return;busy=true;refresh();
- try{await request('/api/cancel',{reviewId:pending.reviewId,reviewHash:pending.reviewHash});status('Review cancelled. No task executed.');}
- catch(e){status(e.message);}finally{busy=false;clearReview();}
+ missionProgress(1,'Cancellation requested. Waiting for the local runtime to confirm.');
+ try{
+  const r=await request('/api/cancel',{reviewId:pending.reviewId,reviewHash:pending.reviewHash});
+  if(r.state!=='cancelled')throw Error('CANCELLATION_NOT_CONFIRMED');
+  status('Review cancelled. No task executed.');missionProgress(0,'Review cancelled. Prepare a new mission when ready.');
+ }catch(e){status(e.message);missionProgress(-1,'Cancellation not confirmed. Prepare a new review to continue.');}
+ finally{busy=false;clearReview();}
 });
 $('tool').addEventListener('change',()=>{
  const tool=$('tool').value;
  const examples={'math.sum':['Comma-separated integers','12, 25, 8'],'math.summary':['Comma-separated integers','12, 25, 8'],'text.stats':['Text to analyze','Sample business notes'],'text.find':['JSON: text and query',JSON.stringify({text:'red blue red',query:'red'},null,2)],'data.columnTotals':['JSON: rectangular integer rows',JSON.stringify({rows:[[12,25],[8,5]]},null,2)]};
  const [label,value]=examples[tool];show('payload-label',label);$('payload').value=value;
 });
-for(const id of ['objective','tool','payload'])$(id).addEventListener('input',()=>{if(pending){clearReview();status('Inputs changed. Review again before execution.');}});
+for(const id of ['objective','tool','payload'])$(id).addEventListener('input',()=>{if(pending){clearReview();status('Inputs changed. Review again before execution.');missionProgress(0,'Inputs changed. Review the new inputs before approving.');}});
 const media=matchMedia('(prefers-color-scheme: light)');
 function applyAppearance(){
  const appearance=resolveAppearance($('theme').value,$('accent').value,media.matches);
@@ -153,4 +175,4 @@ function applyAppearance(){
 try{const theme=localStorage.getItem('eternyx-theme'),accent=localStorage.getItem('eternyx-accent');if(validTheme(theme))$('theme').value=theme;if(validAccent(accent))$('accent').value=accent;}catch{}
 applyAppearance();$('theme').addEventListener('change',applyAppearance);$('accent').addEventListener('change',applyAppearance);media.addEventListener('change',()=>{if($('theme').value==='system')applyAppearance();});
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){const menu=document.querySelector('.preferences');if(menu.open){menu.open=false;menu.querySelector('summary').focus();}}});
-try{const r=await fetch('/api/session');if(!r.ok)throw Error();const s=await r.json();token=s.token;planningEnabled=s.planningEnabled===true;chatEnabled=s.chatEnabled===true;show('chat-state',chatEnabled?'Configured':'Disabled');memoryEnabled=s.memoryEnabled===true;show('memory-state',memoryEnabled?'Enabled':'Disabled');show('memory-status',memoryEnabled?'Refresh to view saved notes.':'Set a private SQLite path before starting the runtime to enable memory.');show('planner-tag',planningEnabled?'Configured':'Disabled');show('model-state',planningEnabled?'Local model configured (availability checked on request).':'Local model disabled.');show('model-help',planningEnabled?'Requests are sent to your configured local Ollama model. Each request is independent. Review all proposed inputs.':'Local model disabled. Configure offline Ollama and restart the runtime to enable planning. Manual missions remain available.');show('connection','Online');status('Local runtime ready.');}catch{show('connection','Offline');show('planner-tag','Offline');show('chat-state','Offline');show('memory-state','Offline');status('Local runtime unavailable. Restart npm run web.');}refresh();
+try{const r=await fetch('/api/session');if(!r.ok)throw Error();const s=await r.json();token=s.token;planningEnabled=s.planningEnabled===true;chatEnabled=s.chatEnabled===true;show('chat-state',chatEnabled?'Configured':'Disabled');memoryEnabled=s.memoryEnabled===true;show('memory-state',memoryEnabled?'Enabled':'Disabled');show('memory-status',memoryEnabled?'Refresh to view saved notes.':'Set a private SQLite path before starting the runtime to enable memory.');show('planner-tag',planningEnabled?'Configured':'Disabled');show('model-state',planningEnabled?'Local model configured (availability checked on request).':'Local model disabled.');show('model-help',planningEnabled?'Requests are sent to your configured local Ollama model. Each request is independent. Review all proposed inputs.':'Local model disabled. Configure offline Ollama and restart the runtime to enable planning. Manual missions remain available.');show('connection','Online');status('Local runtime ready.');}catch{show('connection','Offline');show('planner-tag','Offline');show('chat-state','Offline');show('memory-state','Offline');status('Local runtime unavailable. Restart npm run web.');missionProgress(-1,'Local runtime unavailable. Restart npm run web to prepare a mission.');}refresh();

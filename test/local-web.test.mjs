@@ -140,3 +140,15 @@ test('premium interface serves presentation helper and exact review/receipt cont
 test('profile personalization contains all five colors and memory is opt-in',async t=>{
  const {s,post}=await fixture(t);const html=await(await fetch(s.origin)).text();assert.match(html,/<summary>Profile<\/summary>/);assert.match(html,/id="personalization"/);for(const color of ['violet','blue','teal','amber','rose'])assert.ok(html.includes('value="'+color+'"'));assert.equal((await post('/api/memory/list',{})).status,503);assert.equal((await fetch(s.origin+'/history.js')).status,200);
 });
+
+test('mission progress is local, accessible, and leaves exact approval and receipt controls intact',async t=>{
+ const {s}=await fixture(t);
+ const page=await (await fetch(s.origin)).text();
+ assert.match(page,/id="mission-steps" aria-label="Mission stages"/);
+ assert.match(page,/<li aria-current="step"><a href="#manual">1\. Prepare/);
+ assert.equal((page.match(/aria-current="step"/g)??[]).length,1);
+ assert.match(page,/id="mission-progress-status" role="status"/);
+ assert.match(page,/id="confirmation" type="checkbox" disabled/);
+ assert.match(page,/id="execute" disabled/);
+ assert.match(page,/Exact execution record/);
+});

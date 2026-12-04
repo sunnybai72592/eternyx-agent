@@ -61,6 +61,24 @@ test('Chrome operator reviews, authorizes and cancels at desktop and phone width
     for (const width of [1280,390]) {
       await command(session+'/window/rect','POST',{width,height:850});
       await command(session+'/url','POST',{url:web.origin});
+      await wait("return !document.querySelector('#review-button').disabled");
+      const stage = "document.querySelector('#mission-steps [aria-current=step]')";
+      assert.equal(await script("return "+stage+".textContent"),'1. Prepare');
+      assert.equal(await script("const panel=document.querySelector('.mission-progress');return panel.scrollWidth<=panel.clientWidth"),true);
+      await activate('#review-button',true);
+      await wait("return "+stage+"?.textContent === '2. Review & authorize'");
+      assert.equal(await script("return document.querySelector('#execute').disabled"),true);
+      await activate('#cancel',true);
+      await wait("return document.querySelector('#mission-progress-status').textContent.startsWith('Review cancelled')");
+      assert.equal(await script("return "+stage+".textContent"),'1. Prepare');
+      await activate('#review-button',true);
+      await wait("return !document.querySelector('#confirmation').disabled");
+      await activate('#confirmation');
+      assert.equal(await script("return "+stage+".textContent"),'2. Review & authorize');
+      await activate('#execute',true);
+      await wait("return document.querySelector('#mission-progress-status').textContent.startsWith('1 of 1 task receipts reported verified')");
+      assert.equal(await script("return "+stage+".textContent"),'4. Inspect receipts');
+      assert.equal(await script("return JSON.parse(document.querySelector('#output').textContent).receipts[0].output.sum"),45);
       await activate('a[href="/operations"]');
       await wait("return document.querySelector('#status')?.textContent === 'Local runtime ready.'");
       assert.equal(await script("return document.querySelector('#approve').disabled"),true);

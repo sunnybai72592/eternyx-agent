@@ -11,3 +11,14 @@ html[data-theme=light][data-accent=blue]{--accent:#195ca6;--button:#195ca6;--but
 .local-profile{font-size:.76rem;margin:0}.summary-item button{margin-top:10px}.preferences-body strong{font-size:.95rem}
 
 .account-preview{max-width:660px}.account-actions{margin-top:16px}
+
+.mission-progress{margin:0 0 16px}
+.mission-progress h2{margin:0}
+.mission-progress ol{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px;list-style:none;padding:0;margin:12px 0}
+.mission-progress li{display:flex;min-width:0;border:1px solid var(--edge);border-radius:10px;color:var(--muted);overflow-wrap:anywhere}
+.mission-progress li[aria-current=step]{border-color:var(--accent);color:var(--text);font-weight:700}
+.mission-progress li :is(a,span){display:flex;align-items:center;min-height:44px;width:100%;padding:7px 10px}
+.mission-progress a:focus-visible{outline:2px solid var(--accent);outline-offset:-3px;border-radius:9px}
+.mission-progress [role=status]{margin:0;color:var(--text)}
+@media(max-width:850px){.mission-progress ol{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:360px){.mission-progress ol{grid-template-columns:minmax(0,1fr)}}
