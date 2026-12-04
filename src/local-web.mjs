@@ -12,6 +12,11 @@ const exact=(v,keys)=>v&&Object.getPrototypeOf(v)===Object.prototype&&Object.key
 const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const limit=65536;
 const deny=code=>{throw Error(code);};
+// Bound structural complexity before forwarding parsed JSON to any engine.
+function checkJsonShape(value){
+ const stack=[[value,0]];let nodes=0;
+ while(stack.length){const [v,depth]=stack.pop();if(++nodes>20000||depth>32)deny('JSON_COMPLEXITY_LIMIT');if(v&&typeof v==='object'){for(const key of Object.keys(v)){if(['__proto__','constructor','prototype'].includes(key))deny('JSON_KEY_DENIED');stack.push([v[key],depth+1]);}}}
+}
 export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,modelRouter=null,memoryStore=null,accountOptions=null,queueStore=null}={}){
  if(!Number.isInteger(port)||port<0||port>65535)deny('INVALID_PORT');
  if(modelAdapter!==null&&modelRouter!==null)deny('MODEL_CONFIG_CONFLICT');
@@ -39,9 +44,11 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
   res.setHeader('Cross-Origin-Opener-Policy','same-origin');
   res.setHeader('Cross-Origin-Resource-Policy','same-origin');
   res.setHeader('Referrer-Policy','no-referrer');
+  res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=(), payment=()');
   res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'");
   const json=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value));};
   if(req.headers.host!==host)return json(403,{error:'HOST_DENIED'});
+  if(Object.keys(req.headers).some(k=>k==='forwarded'||k==='via'||k.startsWith('x-forwarded-')))return json(403,{error:'PROXY_DENIED'});
   // Permit only a user-initiated top-level navigation to the public HTML
   // entry point. Cross-site API requests, embedded documents and subresources
   // remain denied. The known tracking URL maps to the same static asset.
@@ -73,6 +80,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
    const chunks=[];let size=0;
    for await(const chunk of req){size+=chunk.length;if(size>limit)deny('BODY_TOO_LARGE');chunks.push(chunk);}
    const body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
+   checkJsonShape(body);
    if(account){const result=await account.handle(req.url,body);return json(result.status,result.body);}
    if(req.url.startsWith('/api/memory/')){
     if(!memory)return json(503,{error:'LOCAL_MEMORY_DISABLED'});
@@ -122,7 +130,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
    const result=runtime.execute(context,grant.grantId,mission);
    return json(200,{state:'completed',result});
   }catch(e){
-   const allowed=['INVALID_MISSION','INVALID_TASK','TOOL_DENIED','INVALID_INPUT','INVALID_REVIEW','BODY_TOO_LARGE','INVALID_MEMORY','MEMORY_CAPACITY','MEMORY_CONFLICT','MEMORY_NOT_FOUND','INVALID_MEMORY_ID','INVALID_REVISION','INVALID_MEMORY_QUERY','MEMORY_CONSENT_REQUIRED','LOCAL_MEMORY_DISABLED','INVALID_CONTEXT_REFERENCE','CONTEXT_STALE','CONTEXT_TOO_LARGE','INVALID_CONTEXT','INVALID_CHAT_REQUEST','CHAT_HISTORY_CONSENT_REQUIRED','INVALID_CHAT_HISTORY','CHAT_HISTORY_TOO_LARGE'];
+   const allowed=['JSON_COMPLEXITY_LIMIT','JSON_KEY_DENIED','INVALID_MISSION','INVALID_TASK','TOOL_DENIED','INVALID_INPUT','INVALID_REVIEW','BODY_TOO_LARGE','INVALID_MEMORY','MEMORY_CAPACITY','MEMORY_CONFLICT','MEMORY_NOT_FOUND','INVALID_MEMORY_ID','INVALID_REVISION','INVALID_MEMORY_QUERY','MEMORY_CONSENT_REQUIRED','LOCAL_MEMORY_DISABLED','INVALID_CONTEXT_REFERENCE','CONTEXT_STALE','CONTEXT_TOO_LARGE','INVALID_CONTEXT','INVALID_CHAT_REQUEST','CHAT_HISTORY_CONSENT_REQUIRED','INVALID_CHAT_HISTORY','CHAT_HISTORY_TOO_LARGE'];
    return json(400,{error:allowed.includes(e.message)?e.message:'INVALID_REQUEST'});
   }
  });
