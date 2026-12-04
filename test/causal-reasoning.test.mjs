@@ -46,7 +46,7 @@ test('truth table respects explicit ordered parents and simultaneous overrides',
 });
 test('cycles, unknown references, invalid tables and conflicting assignments deny',()=>{
  const bad=[
-  p=>p.nodes[1].parents=['Y']&& (p.nodes[2].parents=['X']),
+  p=>{p.nodes[1].parents=['Y'];p.nodes[2].parents=['X'];},
   p=>p.nodes[1].parents=['missing'],
   p=>p.nodes[1].table=[true],
   p=>p.nodes[0].probabilityTrueBps=10001,
