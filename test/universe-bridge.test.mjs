@@ -45,3 +45,11 @@ test('bounded replay cache fails closed until expired entries can be pruned',()=
 test('malformed signature and envelope extras rejected',()=>{
  const b=make(),e=envelope();for(const x of [{...e,publicKey:'untrusted'},{...e,signature:'bad'},{...e,signature:'A'.repeat(86)}])assert.throws(()=>b.accept(x),/INVALID_ENVELOPE|SIGNATURE_DENIED/);
 });
+
+test('clock rollback cannot resurrect a pruned nonce; private keys rejected',()=>{
+ assert.throws(()=>make({publicKey:keys.privateKey}),/INVALID_TRUST_KEY/);
+ assert.throws(()=>make({publicKey:keys.privateKey.export({type:'pkcs8',format:'pem'})}),/INVALID_TRUST_KEY/);
+ let time=1500;const b=make({clock:()=>time,maxReplay:1});b.accept(envelope());
+ time=2000;b.accept(envelope({...snapshot,nonce:'b'.repeat(32),expiresAt:2500}));
+ time=1500;assert.throws(()=>b.accept(envelope()),/INVALID_CLOCK/);
+});

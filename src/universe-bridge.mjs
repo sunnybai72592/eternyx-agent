@@ -32,9 +32,9 @@ export function createUniverseBridge({mode='locked',owner,tenant,publicKey,clock
  if(mode!=='offline-rehearsal')deny('UNIVERSE_BRIDGE_LOCKED');
  if(!label(owner)||!label(tenant)||typeof clock!=='function'||!integer(maxReplay,1,256))deny('INVALID_BRIDGE_CONFIG');
  let key;
- try{key=publicKey?.type==='public'?publicKey:createPublicKey(publicKey);if(key.type!=='public'||key.asymmetricKeyType!=='ed25519')throw Error();}catch{deny('INVALID_TRUST_KEY');}
- const seen=new Map();let latestIssued=-1;
- const now=()=>{const t=clock();if(!integer(t,0,Number.MAX_SAFE_INTEGER))deny('INVALID_CLOCK');return t;};
+ try{if(publicKey?.type!=='public'&&(typeof publicKey!=='string'||!publicKey.startsWith('-----BEGIN PUBLIC KEY-----\n')||!publicKey.trimEnd().endsWith('-----END PUBLIC KEY-----')))throw Error();key=publicKey?.type==='public'?publicKey:createPublicKey(publicKey);if(key.type!=='public'||key.asymmetricKeyType!=='ed25519')throw Error();}catch{deny('INVALID_TRUST_KEY');}
+ const seen=new Map();let latestIssued=-1,lastObservedTime=-1;
+ const now=()=>{const t=clock();if(!integer(t,0,Number.MAX_SAFE_INTEGER)||t<lastObservedTime)deny('INVALID_CLOCK');lastObservedTime=t;return t;};
  function accept(envelope){
   if(!exact(envelope,['snapshot','signature'])||typeof envelope.signature!=='string'||!/^[A-Za-z0-9_-]{86}$/.test(envelope.signature))deny('INVALID_ENVELOPE');
   const canonical=encodeUniverseStatus(envelope.snapshot),s=JSON.parse(canonical);
