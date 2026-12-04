@@ -36,8 +36,8 @@ test('two stores serialize exact one-use approval and immutable outcomes',t=>{
  assert.deepEqual(s.prepare('one'),o);assert.equal(s.summary().paired,1);assert.equal(s.summary().candidateWins,1);
 });
 test('poor outcome remains recorded and subsequent abstention is not a candidate win',t=>{
- const {r}=fixture(t),c=r.commit(approve(r.prepare('one')));r.observe(actual(c,33));
- const s=r.summary();assert.equal(s.candidateLosses,1);assert.equal(s.baselineErrorPaired,0);assert.equal(s.candidateErrorPaired,3);
+ const {r}=fixture(t),c=r.commit(approve(r.prepare('one')));r.observe(actual(c,30));
+ const s=r.summary();assert.equal(s.candidateLosses,1);assert.equal(s.baselineErrorPaired,3);assert.equal(s.candidateErrorPaired,6);
  const p=r.prepare('two');assert.equal(p.manifest.forecast.candidate,null);
  const next=r.commit(approve(p));r.observe(actual(next,33));
  const total=r.summary();assert.equal(total.observed,2);assert.equal(total.paired,1);assert.equal(total.abstentions,1);assert.equal(total.candidateLosses,1);
