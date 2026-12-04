@@ -210,6 +210,65 @@ async function rehearseCrud(p,signal){
  }finally{rmSync(dir,{recursive:true,force:true});}
 }
 
+
+export const APPLICATION_PACKAGE_MAX_BYTES=131072;
+const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+// Reconstruct the request using only validated data, never imported code.
+function requestFor(p){
+ if(!exact(p,['spec','operations'])||!Array.isArray(p.operations)||!int(p.operations.length,1,4))deny('APP_PACKAGE_INVALID');
+ const event=p.operations[0]?.event;
+ if(typeof event!=='string'||!event.endsWith('-1')||!label(event.slice(0,-2)))deny('APP_PACKAGE_INVALID');
+ const request={eventId:event.slice(0,-2),spec:p.spec,operations:p.operations.map(o=>{
+  if(!o||Object.getPrototypeOf(o)!==Object.prototype||!Object.hasOwn(o,'event'))deny('APP_PACKAGE_INVALID');
+  const {event,...operation}=o;return operation;
+ })};
+ if(!same(crudPlan(request),p))deny('APP_PACKAGE_INVALID');
+ return request;
+}
+function expectedCheckList(p){
+ const checks=[['unauthenticated-read',403],['initial-state',200],['unauthenticated-write',403],['unreviewed-write',403]];
+ if(p.operations.length>1)checks.push(['out-of-order',409]);
+ checks.push(['apply-1',200],['state-1',200],['same-process-replay',409],['restart-state',200],['restart-replay',409]);
+ for(let i=2;i<=p.operations.length;i++)checks.push(['apply-'+i,200],['state-'+i,200]);
+ checks.push(['legacy-write-denied',404],['database-file-denied',404],['final-rendered-state',200]);
+ if(Object.hasOwn(p.spec,'template'))checks.push(['domain-summary',200]);
+ checks.push(['independent-crud-ledger',200]);return checks;
+}
+function packageFiles(p){return Object.entries(filesFor(p)).map(([name,content])=>({name,content}));}
+// This verifies consistency with the currently installed trusted template.
+// A hash is not an authenticated attestation of historical execution.
+function validatePackage(pkg){
+ if(!exact(pkg,['schema','manifest','reviewHash','receipt','files','packageHash'])||pkg.schema!=='eternyx-application-package-v1'||!hex(pkg.packageHash)||!hex(pkg.reviewHash))deny('APP_PACKAGE_INVALID');
+ let encoded;try{encoded=JSON.stringify(pkg);}catch{deny('APP_PACKAGE_INVALID');}
+ if(Buffer.byteLength(encoded)>APPLICATION_PACKAGE_MAX_BYTES)deny('APP_PACKAGE_LIMIT');
+ const {manifest:m,receipt:q}=pkg;
+ if(!exact(m,['schema','scope','plan','artifacts'])||m.schema!=='eternyx-crud-app-review-v1'||!exact(m.scope,['actor','tenant'])||!label(m.scope.actor)||!label(m.scope.tenant))deny('APP_PACKAGE_INVALID');
+ const request=requestFor(m.plan);
+ if(!same(pkg.files,packageFiles(m.plan))||!same(m.artifacts,artifacts(filesFor(m.plan)))||hash(m)!==pkg.reviewHash)deny('APP_PACKAGE_SOURCE_MISMATCH');
+ if(!exact(q,['schema','reviewHash','artifacts','checks','externalActions','resultHash'])||q.schema!=='eternyx-crud-app-receipt-v1'||q.reviewHash!==pkg.reviewHash||q.externalActions!==false||!hex(q.resultHash)||!same(q.artifacts,m.artifacts)||!Array.isArray(q.checks)||!q.checks.every(c=>exact(c,['name','status','sha256'])&&hex(c.sha256))||!same(q.checks.map(c=>[c.name,c.status]),expectedCheckList(m.plan)))deny('APP_PACKAGE_RECEIPT_INVALID');
+ const {resultHash,...receiptBody}=q;
+ const {packageHash,...body}=pkg;
+ if(hash(receiptBody)!==resultHash||hash(body)!==packageHash)deny('APP_PACKAGE_DIGEST_MISMATCH');
+ return request;
+}
+export function verifyApplicationPackage(pkg){
+ validatePackage(pkg);
+ return {state:'source_consistent',packageHash:pkg.packageHash,reviewHash:pkg.reviewHash,resultHash:pkg.receipt.resultHash,files:structuredClone(pkg.manifest.artifacts),historicalExecutionAuthenticated:false};
+}
+export async function replayApplicationPackage(pkg,confirmation){
+ validatePackage(pkg);
+ if(confirmation!=='REPLAY '+pkg.packageHash)deny('APP_PACKAGE_APPROVAL_REQUIRED');
+ // Snapshot after validation; never launch a file from the package.
+ const snapshot=structuredClone(pkg),request=validatePackage(snapshot),scope=snapshot.manifest.scope;
+ const app=createCrudApplicationAcceptance({mode:'local-rehearsal',scope});
+ const review=app.prepare(scope,request);
+ if(review.reviewHash!==snapshot.reviewHash)deny('APP_PACKAGE_SOURCE_MISMATCH');
+ const done=await app.execute(scope,{id:review.id,reviewHash:review.reviewHash,confirmation:'APPROVE '+review.reviewHash});
+ if(done.state!=='completed'||!app.verify(scope,done.id,done.result))deny('APP_PACKAGE_REPLAY_FAILED');
+ if(!same(done.result,snapshot.receipt))deny('APP_PACKAGE_REPLAY_MISMATCH');
+ return {state:'reproduced',packageHash:snapshot.packageHash,receipt:done.result,externalActions:false};
+}
+
 export function createPersistentApplicationAcceptance(options={}){return createAcceptance(options,false);}
 export function createCrudApplicationAcceptance(options={}){return createAcceptance(options,true);}
 function createAcceptance({mode='locked',scope,clock=Date.now,maxRuns=8}={},crud){
@@ -246,5 +305,15 @@ function createAcceptance({mode='locked',scope,clock=Date.now,maxRuns=8}={},crud
  }
  function cancel(ctx,id){const r=get(ctx,id),v=r.record;if(v.state==='awaiting_review')v.state='cancelled';else if(v.state==='running'){v.state='cancelling';r.controller.abort();}else if(v.state!=='cancelling')deny('APP_RUN_INACTIVE');return view(r);}
  function verify(ctx,id,receipt){const v=get(ctx,id).record;if(v.state!=='completed'||!same(receipt,v.result))return false;const {resultHash,...body}=receipt;return resultHash===hash(body)&&same(artifacts(filesFor(v.manifest.plan)),body.artifacts);}
- return Object.freeze({prepare,execute,cancel,verify,inspect:(ctx,id)=>view(get(ctx,id)),status:ctx=>{guard(ctx);return {active,retained:runs.size};}});
+ function exportPackage(ctx,request){
+  if(!crud||!exact(request,['id','reviewHash','confirmation']))deny('APP_PACKAGE_INVALID');
+  const v=get(ctx,request.id).record;
+  if(v.state!=='completed'||!verify(ctx,v.id,v.result))deny('APP_PACKAGE_NOT_READY');
+  if(request.reviewHash!==v.reviewHash||request.confirmation!=='EXPORT '+v.reviewHash)deny('APP_PACKAGE_APPROVAL_REQUIRED');
+  const body={schema:'eternyx-application-package-v1',manifest:v.manifest,reviewHash:v.reviewHash,receipt:v.result,files:packageFiles(v.manifest.plan)};
+  const pkg=structuredClone({...body,packageHash:hash(body)});
+  validatePackage(pkg);
+  return pkg;
+ }
+ return Object.freeze({prepare,execute,cancel,verify,exportPackage,inspect:(ctx,id)=>view(get(ctx,id)),status:ctx=>{guard(ctx);return {active,retained:runs.size};}});
 }
