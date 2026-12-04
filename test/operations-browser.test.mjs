@@ -89,6 +89,7 @@ test('Chrome operator reviews, authorizes and cancels at desktop and phone width
       assert.equal(await script("return document.querySelector('#personalization').parentElement.open && document.activeElement.id==='theme'"),true);
       assert.equal(await script("return getComputedStyle(document.querySelector('.mobile-nav')).display"),width===390?'grid':'none');
       if(width===390){
+        assert.equal(await script("const shell=document.querySelector('.shell'),nav=document.querySelector('.mobile-nav'); return shell.getBoundingClientRect().bottom <= nav.getBoundingClientRect().top && [...nav.querySelectorAll('a span')].every(el=>getComputedStyle(el).display!=='none')"),true);
         await activate('.mobile-nav a[href="#chat"]');
         await wait("return document.querySelector('.mobile-nav [aria-current]')?.hash==='#chat'");
         await activate('.mobile-nav a[href="#home"]');

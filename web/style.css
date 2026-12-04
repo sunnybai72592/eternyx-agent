@@ -17,10 +17,12 @@ html[data-theme=light] .launcher-blue{color:#0066a3}html[data-theme=light] .laun
 @media(max-width:340px){.launcher-grid{gap:8px}.launcher .launcher-tile{min-height:94px;padding:10px}}
 .mobile-nav{display:none}
 @media(max-width:800px){
- .has-mobile-nav{padding-bottom:calc(76px + env(safe-area-inset-bottom,0px))}
- html:has(.has-mobile-nav){scroll-padding-bottom:calc(78px + env(safe-area-inset-bottom,0px))}
- .mobile-nav{position:fixed;z-index:5;inset:auto 0 0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:7px max(12px,env(safe-area-inset-right,0px)) calc(7px + env(safe-area-inset-bottom,0px)) max(12px,env(safe-area-inset-left,0px));background:var(--surface);border-top:1px solid var(--edge)}
+ .has-mobile-nav{display:flex;flex-direction:column;height:100vh;height:100dvh;overflow:hidden}
+ .has-mobile-nav>.topbar{flex:none}
+ .has-mobile-nav>.shell{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
+ .mobile-nav{flex:none;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:7px max(12px,env(safe-area-inset-right,0px)) calc(7px + env(safe-area-inset-bottom,0px)) max(12px,env(safe-area-inset-left,0px));background:var(--surface);border-top:1px solid var(--edge)}
  .mobile-nav a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-height:48px;padding:4px;border-radius:16px;text-decoration:none;color:var(--muted);font-size:.75rem;line-height:1.2}
+ .mobile-nav a span{display:block}
  .mobile-nav a[aria-current=location]{background:var(--field);color:var(--accent);font-weight:750}
  .mobile-nav a:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
 }
