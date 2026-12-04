@@ -29,6 +29,16 @@ test('unexpected host denied',async t=>{
 test('approval and digest must match review',async t=>{
  const {post,review,approve}=await fixture(t);const p=await review();assert.equal((await post('/api/execute',{...approve(p),confirmation:'yes'})).status,403);assert.equal((await post('/api/execute',{...approve(p),reviewHash:'bad'})).status,409);assert.equal((await post('/api/execute',approve(p))).status,200);
 });
+test('mobile workspace dialogs and fixed shell script stay in the local workspace',async t=>{
+ const {s}=await fixture(t);const page=await (await fetch(s.origin)).text();
+ for(const id of ['workspace-drawer','workspace-settings','workspace-settings-search','workspace-pin-choice','workspace-pin-toggle','general-chat','chat-send'])assert.ok(page.includes('id="'+id+'"'));
+ assert.match(page,/<dialog class="workspace-drawer workspace-dialog"/);
+ assert.match(page,/<dialog class="workspace-settings workspace-dialog"/);
+ const asset=await fetch(s.origin+'/workspace-shell.js');
+ assert.equal(asset.status,200);assert.match(asset.headers.get('content-type'),/javascript/);
+ assert.match(asset.headers.get('content-security-policy'),/script-src 'self';/);
+});
+
 test('cancel and replacement invalidate stale reviews',async t=>{
  const {post,review,approve}=await fixture(t);const a=await review(),b=await review();assert.equal((await post('/api/execute',approve(a))).status,409);assert.equal((await post('/api/cancel',{reviewId:b.reviewId,reviewHash:b.reviewHash})).status,200);assert.equal((await post('/api/execute',approve(b))).status,409);
 });

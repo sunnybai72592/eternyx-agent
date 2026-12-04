@@ -133,6 +133,28 @@ test('Chrome operator reviews, authorizes and cancels at desktop and phone width
     await activate('#cancel-app',true);
     await wait("return document.querySelector('#app-status').textContent === 'Application review: cancelled.'");
     assert.equal(await script("return document.querySelector('#execute-app').disabled"),true);
+    // Mobile-only shell: real pins, searchable groups and existing controls.
+    await command(session+'/window/rect','POST',{width:390,height:850});
+    await command(session+'/url','POST',{url:web.origin});
+    await wait("return document.querySelector('#connection')?.textContent==='Online'");
+    await activate('#open-workspace-drawer');
+    assert.equal(await script("return document.querySelector('#workspace-drawer').open"),true);
+    await activate('#workspace-pin-toggle');
+    assert.equal(await script("return document.querySelector('#workspace-pins a')?.textContent"),'Manual mission');
+    await command(session+'/url','POST',{url:web.origin});
+    await activate('#open-workspace-drawer');
+    assert.equal(await script("return document.querySelector('#workspace-pins a')?.hash"),'#manual');
+    await activate('#workspace-pin-toggle');
+    assert.equal(await script("return document.querySelector('#workspace-pins a')===null"),true);
+    await activate('#drawer-open-settings');
+    await wait("return document.querySelector('#workspace-settings').open");
+    await script("const search=document.querySelector('#workspace-settings-search');search.value='appearance';search.dispatchEvent(new Event('input',{bubbles:true}));");
+    assert.deepEqual(await script("return Array.from(document.querySelectorAll('.shell-setting:not([hidden])')).map(el=>el.dataset.setting)"),['appearance']);
+    await activate('[data-setting="appearance"]',true);
+    assert.equal(await script("return !document.querySelector('#workspace-settings').open && document.activeElement.id==='theme'"),true);
+    assert.equal(await script("return document.querySelector('#chat-send').disabled"),true);
+    await command(session+'/window/rect','POST',{width:1280,height:850});
+    assert.equal(await script("return getComputedStyle(document.querySelector('.mobile-shell-controls')).display"),'none');
   } finally {
     try { await command(session,'DELETE'); }
     finally { await driver.stop(); }
