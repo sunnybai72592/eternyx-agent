@@ -1,0 +1,9 @@
+# CONNECT — scoped local connector SDK (Blueprint phase 11)
+
+The standalone host in `src/connector-sdk.mjs` admits up to eight explicitly registered, trusted synchronous adapters with versioned manifests, fixed actor/tenant scope, and exact typed scalar inputs and outputs. No changes to CORE, kernel, UI, or external services are required to add a connector. The independent inventory example snapshots supplied stock and performs real SKU lookup and source consistency checks. Another independently implemented adapter is exercised in tests.
+
+The host is locked by default. Opt in with mode local-rehearsal, inspect the catalog, prepare an event, review the exact manifest and hash, then execute using the matching ID, hash and confirmation APPROVE plus the hash. Reviews expire in five minutes, are single use even on failure, and cannot be revived by replay. Cancel and revoke deny later dispatch; a closed host denies operations. Bounded run retention never evicts or retries automatically. Output is validated before the adapter verifier is called. A receipt hashes the checked result; it is not an independent signature or proof of real-world truth.
+
+Trust boundary: connector code and its verifier are installed by the local operator, not by a model or user request. A declared read-only mode is not an enforceable sandbox. A malicious or stalled callback can have side effects, and the host cannot interrupt it. Only synchronous offline reviewed code is supported; do not expose this library to untrusted callers or load untrusted plugins. Scope labels are not authentication; state and revocation are volatile. No HTTP, MCP transport, arbitrary code execution, hosted credentials, financial transactions, paid infrastructure or remote connectors enabled. Hosted isolation, durable replay and independent verification remain mandatory before remote use.
+
+Run node --test test/connector-sdk.test.mjs.
