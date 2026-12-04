@@ -66,3 +66,6 @@ Optional Ollama-backed objective planning in the local browser, disabled by defa
 
 ## Isolated account preview
 Opt-in account-only loopback interface, with all workspace actions locked. See [account preview](docs/account-preview.md). Not enabled by the ordinary web CLI.
+
+## Cloudflare preview preparation
+Build an isolated static-only preview using npm run build:edge-preview. See [deployment preparation](docs/cloudflare-preview.md). No Cloudflare deployment or live service activation.
