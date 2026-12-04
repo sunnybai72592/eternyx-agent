@@ -8,3 +8,22 @@ test('origin token remote capability and disabled durable queue fail closed',asy
 test('actual durable queue approval and worker execution via HTTP',async t=>{const dir=mkdtempSync(join(tmpdir(),'ops-'));const store=openObjectiveQueue(join(dir,'q.sqlite'),{mode:'local-rehearsal'});const {w,post}=await setup(t,{queueStore:store});t.after(async()=>{await w.close();store.close();rmSync(dir,{recursive:true,force:true});});const p=await(await post('queue/submit',{eventId:'a',priority:1,mission})).json();assert.equal(p.state,'awaiting_review');assert.equal((await(await post('queue/dispatch',{confirmation:'DISPATCH_NEXT_APPROVED'})).json()).record,null);assert.equal((await post('queue/approve',approve(p))).status,200);assert.equal((await post('queue/dispatch',{confirmation:'yes'})).status,400);const r=await(await post('queue/dispatch',{confirmation:'DISPATCH_NEXT_APPROVED'})).json();assert.equal(r.record.result.tasks[0].receipt.output.sum,5);assert.equal((await(await post('queue/list',{})).json()).records[0].state,'completed');});
 
 test('local workspace shutdown is idempotent',async t=>{const {w}=await setup(t);const first=w.close(),second=w.close();assert.equal(first,second);await first;});
+
+test('every example offered by the operations catalog completes after exact review', async t => {
+  const { post } = await setup(t);
+  const { capabilities, examples } = await (await post('catalog', {})).json();
+  const enabled = capabilities.filter(item => item.mode === 'local-reviewed').map(item => item.id);
+  assert.deepEqual(Object.keys(examples).sort(), enabled.sort());
+  for (const capability of enabled) {
+    const response = await post('prepare', {
+      eventId: capability.replace('.', '-'), capability, input: examples[capability]
+    });
+    assert.equal(response.status, 200, capability);
+    const review = await response.json();
+    assert.equal(review.state, 'awaiting_review', capability);
+    const record = await (await post('execute', approve(review))).json();
+    assert.equal(record.state, 'completed', capability);
+    assert.equal(record.result.capability, capability);
+    assert.equal(record.result.externalActions, false);
+  }
+});
