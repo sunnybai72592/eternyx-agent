@@ -1,0 +1,7 @@
+# Sentinel: local authorization slice
+
+`createMissionRuntime()` exposes approve, execute and revoke to a trusted local operator. The runtime validates the complete mission and binds each one-time grant to an exact JSON representation, actor label, tenant label, local-compute resource and expiry (default 60s, maximum 5 minutes). A synchronous claim consumes the grant before execution. The private registry limits retained grants to 256, with expired records pruned on issuance. Only the two built-in computation tools can be approved.
+
+This is **not** authentication, durable authorization, an external approval UI, signed evidence, a multi-tenant service, or a security boundary against arbitrary code in the same process. Actor and tenant are supplied by the trusted caller, not verified credentials. The local CLI automatically issues a grant for its existing bounded tools; never expose that helper or the approval method to remote callers. Revocation prevents unclaimed execution; it cannot undo a completed action. Restart invalidates all grants. Exact JSON representation means property-order changes may deny a semantically identical mission.
+
+Before network tools: require authenticated tenant context, a separately privileged approval path, persistent transactional claims, revocation checks, scoped connector credentials, policy-version binding, independent audit storage, sandboxing and a real financial policy. Production access and paid operations remain disabled.

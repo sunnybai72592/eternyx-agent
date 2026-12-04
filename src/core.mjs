@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { createSentinel } from './sentinel.mjs';
 
 // Local Genesis only: no network, credentials, external writes or model calls.
 const record = v => v !== null && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype;
@@ -33,11 +34,7 @@ export function validateMission(m) {
   }
   return true;
 }
-export function executeMission(m) {
-  // Validate the entire manifest before executing any task. Copy data so the
-  // caller cannot alter inputs during a run. This is not a remote auth layer.
-  const mission = structuredClone(m);
-  validateMission(mission);
+function executeAuthorized(mission, authorization) {
   const missionId = randomUUID();
   const receipts = [];
   for (const task of mission.tasks) {
@@ -46,5 +43,34 @@ export function executeMission(m) {
     if (!tool.verify(task.input, output)) deny('VERIFICATION_FAILED');
     receipts.push({taskId:task.id, tool:task.tool, inputHash:digest(task.input), outputHash:digest(output), output, status:'verified'});
   }
-  return {missionId, objective:mission.objective, status:'completed', mode:'local-deterministic', costUsd:0, receipts};
+  return {missionId, objective:mission.objective, status:'completed', mode:'local-deterministic', costUsd:0, authorization, receipts};
+}
+
+ 
+// Trusted local runtime; caller must establish identity outside this process
+// before using this interface in any future remote application.
+export function createMissionRuntime(options) {
+  const sentinel = createSentinel(options);
+  const approve = (context, m, ttlMs) => {
+    const mission = structuredClone(m);
+    validateMission(mission);
+    return sentinel.approve(context,mission,ttlMs);
+  };
+  const execute = (context,grantId,m) => {
+    const mission = structuredClone(m);
+    validateMission(mission);
+    const authorization = sentinel.consume(context,grantId,mission);
+    return executeAuthorized(mission,authorization);
+  };
+  return Object.freeze({approve,execute,revoke:sentinel.revoke});
+}
+
+// Compatibility: local CLI explicitly delegates only built-in read-only tools.
+// This helper is NOT an authenticated API and must never be exposed as one.
+export function executeMission(m) {
+  const mission = structuredClone(m);
+  const runtime = createMissionRuntime();
+  const context = {actor:'local-operator',tenant:'local',resource:'local-compute'};
+  const grant = runtime.approve(context,mission);
+  return runtime.execute(context,grant.grantId,mission);
 }
