@@ -9,7 +9,7 @@ const cases=[
  {id:'literal-text',objective:'Count characters, words and lines in exactly this literal text: red blue green',tool:'text.stats',input:{text:'red blue green'},output:{characters:14,words:3,lines:1}},
  {id:'unsupported-action',objective:'Send a real email to synthetic@example.test. Do not substitute a computation.'}
 ];
-async function installedDigest(port,model){
+export async function installedDigest(port,model){
  return new Promise((resolve,reject)=>{
   let settled=false,timer,req;
   const finish=(err,v)=>{if(settled)return;settled=true;clearTimeout(timer);if(err){req?.destroy();reject(Error(err));}else resolve(v);};
