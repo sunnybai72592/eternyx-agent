@@ -100,9 +100,13 @@ export function openMemoryStore(path,{clock=Date.now}={}){
   if(!exact(context,['actor','tenant'])||!label(context.actor)||!label(context.tenant))deny('INVALID_MEMORY_SCOPE');
   const {tenant,actor}=context;
   function row(id){checkOpen();if(!idOk(id))deny('INVALID_MEMORY_ID');return select.get(tenant,actor,id);}
-  function save(entry){
+  function saveEntry(entry,unique){
    checkOpen();const bytes=checkEntry(entry);
    return transaction(()=>{
+    if(unique){
+     const existing=db.prepare('SELECT * FROM memory WHERE tenant=? AND actor=? AND kind=? AND title=? AND body=? ORDER BY id LIMIT 1').get(tenant,actor,entry.kind,entry.title,entry.body);
+     if(existing)return clean(existing);
+    }
     const total=count.get();
     if(total.n>=MAX_TOTAL||scopeCount.get(tenant,actor).n>=MAX_SCOPE||total.bytes+bytes>MAX_BYTES)deny('MEMORY_CAPACITY');
     const id=randomUUID(),now=time();
@@ -110,6 +114,9 @@ export function openMemoryStore(path,{clock=Date.now}={}){
     return clean(row(id));
    });
   }
+  function save(entry){return saveEntry(entry,false);}
+  // Exact current scoped content only; not a permanent replay tombstone.
+  function saveUnique(entry){return saveEntry(entry,true);}
   function update(id,revision,entry){
    checkOpen();const bytes=checkEntry(entry);
    if(!Number.isSafeInteger(revision)||revision<1)deny('INVALID_REVISION');
@@ -191,7 +198,7 @@ export function openMemoryStore(path,{clock=Date.now}={}){
     return {restored:rows.length};
    });
   }
-  return Object.freeze({save,get:id=>clean(row(id)),update,list,search,remove,clear,backup,restore,exportEncrypted,restoreEncrypted,export:()=>({version:1,records:list()})});
+  return Object.freeze({save,saveUnique,get:id=>clean(row(id)),update,list,search,remove,clear,backup,restore,exportEncrypted,restoreEncrypted,export:()=>({version:1,records:list()})});
  }
  function close(){if(!closed){db.close();closed=true;}}
  return Object.freeze({scope,close});
