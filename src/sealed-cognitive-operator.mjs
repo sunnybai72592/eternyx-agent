@@ -3,6 +3,7 @@ import {isAbsolute,dirname,basename,join,relative,sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomBytes} from 'node:crypto';
 import {runMissionOperator} from './cognitive-mission-operator.mjs';
+import {safeCognitiveJSON} from './cognitive-console.mjs';
 import {sealMissionEvidence,verifySealedMissionEvidence,evidenceHash} from './sealed-cognitive-evidence.mjs';
 const deny=c=>{throw Error(c);};
 const root=realpathSync(fileURLToPath(new URL('..',import.meta.url)));
@@ -63,7 +64,7 @@ export function parseSealedArgs(argv){
 export async function runSealedOperator(argv,{write,ask}={}){
  platform();const c=parseSealedArgs(argv);
  if(typeof write!=='function'||c.interactive&&typeof ask!=='function')deny('SEALED_OPERATOR_INTERACTIVE_REQUIRED');
- const emit=v=>{write(JSON.stringify(v));return v;},anchor={...owner,eventId:c.eventId,reviewHash:c.reviewHash};
+ const emit=v=>{write(safeCognitiveJSON(v));return v;},anchor={...owner,eventId:c.eventId,reviewHash:c.reviewHash};
  const key=readPrivate(c.keyFile,32,32);
  try{
   if(c.command==='verify'){
