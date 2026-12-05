@@ -58,7 +58,16 @@ test('scope mismatch and stale mission cannot authorize publication',{skip:!supp
 test('publication never overwrites a destination created after review',{skip:!supported},async t=>{
  const f=fixture(t),h=f.open();await computed(h,f.input);const p=h.preparePublication(scope,proposal()).record;
  writeFileSync(join(f.root,'report.json'),'preserve');const d=h.publish(scope,approve(p));
- assert.equal(d.record.state,'failed');assert.equal(readFileSync(join(f.root,'report.json'),'utf8'),'preserve');
+ // The collision occurs during the ledger's post-claim runtime preparation.
+ // Without a verified receipt, the ledger consumes the approval as uncertain.
+ assert.equal(d.record.state,'uncertain');assert.equal(d.record.error,'LEDGER_PUBLICATION_UNCERTAIN');
+ assert.equal(d.record.result,null);
+ assert.equal(readFileSync(join(f.root,'report.json'),'utf8'),'preserve');
+ assert.deepEqual(h.observe(scope,p.id,'OBSERVE_WITHOUT_RETRY'),{
+  id:p.id,ledgerState:'uncertain',observation:'different-bytes',provesPublication:false,retried:false
+ });
+ assert.throws(()=>h.publish(scope,approve(p)),/INACTIVE/);
+ assert.equal(readFileSync(join(f.root,'report.json'),'utf8'),'preserve');
 });
 test('rehashed but incorrect computation rejected on durable inspection',{skip:!supported},async t=>{
  const f=fixture(t),h=f.open();await computed(h,f.input);const p=h.preparePublication(scope,proposal()).record;h.close();
