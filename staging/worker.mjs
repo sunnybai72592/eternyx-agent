@@ -19,11 +19,12 @@ const sample=()=>({objective:'Verify two sample calculations in dependency order
  {id:'check',tool:'math.sum',input:{values:[40,5]},dependsOn:['total']}
 ]});
 function settings(env,now){
- if(!['admission','active'].includes(env.STAGING_PHASE)||!hostname.test(env.STAGING_HOST??'')||!digest.test(env.ACCESS_AUD??'')||!env.STAGE_DB)return null;
+ if(!['admission','evidence','active'].includes(env.STAGING_PHASE)||!hostname.test(env.STAGING_HOST??'')||!digest.test(env.ACCESS_AUD??'')||!env.STAGE_DB)return null;
  if(typeof env.STAGING_ALLOW_EMAILS!=='string'||env.STAGING_ALLOW_EMAILS.length>512)return null;
  const allow=env.STAGING_ALLOW_EMAILS.split(',').map(x=>x.trim().toLowerCase());
  if(allow.length>2||new Set(allow).size!==allow.length||!allow.every(x=>email.test(x)))return null;
  if(env.STAGING_PHASE==='admission')return {url:'https://'+env.STAGING_HOST,active:false,allow};
+ if(env.STAGING_PHASE==='evidence')return env.STAGING_EXPIRES_AT===undefined?{url:'https://'+env.STAGING_HOST,active:false,evidence:true,allow}:null;
  const end=Number(env.STAGING_EXPIRES_AT);
  if(!Number.isSafeInteger(end)||end<=now||end>now+86_400_000)return null;
  return {url:'https://'+env.STAGING_HOST,active:true,allow};
@@ -72,7 +73,7 @@ const browserHtml=`<!doctype html><html lang="en"><head><meta charset="utf-8"><m
 const browserCss=`:root{color-scheme:dark;background:#111521;color:#f0f1ff;font:1rem system-ui}main{max-width:54rem;padding:1.5rem;margin:auto}header,section,footer{margin-bottom:1rem}section{padding:1rem;border:1px solid #444969;border-radius:1rem;background:#1a2031}h1{margin:.25em 0}label{display:block;margin-top:.8rem}button,input,select{font:inherit;padding:.55rem;margin:.25rem .25rem .25rem 0;max-width:100%;border-radius:.4rem}input{box-sizing:border-box;width:100%}button:not(:disabled){background:#cbc3ff;color:#16132c}code{overflow-wrap:anywhere}pre{padding:.75rem;overflow:auto;max-height:23rem;background:#111521}details{margin:1rem 0}footer{font-size:.9rem}`;
 const browserJs=`
 const $=id=>document.getElementById(id), s=$('status'), list=$('jobs'), input=$('command');
-let active=null, busy=false, enabled=false, timer;
+let active=null, busy=false, enabled=false, evidence=false, timer;
 async function api(action,data){
  const r=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Eternyx-Staging':'1'},body:JSON.stringify(data)});
  const body=await r.json();if(!r.ok)throw Error(body.error);return body;
@@ -95,12 +96,13 @@ function draw(job){
   receipt.textContent=task.id+': '+task.receipt.output.sum+' (verified)';
   $('receipt-summary').append(receipt);
  }
- s.textContent=!enabled?'Staging is in sign-in verification mode. Execution is disabled.':
+ s.textContent=evidence?(job?'Execution is disabled. Showing your verified receipt.':'Execution is disabled. No completed receipts for this account.'):
+  !enabled?'Staging is in sign-in verification mode. Execution is disabled.':
   !job?'Ready to prepare a sample.':job.state==='approved'?'Approved. Waiting for the scheduled worker.':
   job.state==='completed'?'Completed. Inspect the verified receipts below.':job.state.replaceAll('_',' ');
 }
 async function refresh(id=active?.id){
- const data=await api('list',{});enabled=data.executionEnabled;list.replaceChildren();
+ const data=await api('list',{});enabled=data.executionEnabled;evidence=data.receiptsReadOnly===true;list.replaceChildren();
  for(const j of data.jobs){const option=document.createElement('option');option.value=j.id;option.textContent=j.id;list.append(option);}
  const target=data.jobs.find(x=>x.id===id)??data.jobs[0];draw(target?await api('inspect',{id:target.id}):null);
 }
@@ -135,8 +137,17 @@ export function createStagingWorker({clock=Date.now}={}){
     if(request.headers.get('origin')!==conf.url||request.headers.get('x-eternyx-staging')!=='1')return deny(403,'ORIGIN_DENIED');
     let body;try{body=await readBody(request);}catch{return deny(400,'INVALID_BODY');}
     if(!exact(body,routes[action])||(Object.hasOwn(body,'id')&&(typeof body.id!=='string'||!uuid.test(body.id))))return deny(400,'INVALID_REQUEST');
-    if(!conf.active)return action==='list'?reply(200,{executionEnabled:false,jobs:[]}):deny(503,'EXECUTION_LOCKED');
+    if(!conf.active&&!conf.evidence)return action==='list'?reply(200,{executionEnabled:false,jobs:[]}):deny(503,'EXECUTION_LOCKED');
     const db=env.STAGE_DB;
+    if(conf.evidence){
+     if(action==='list')return reply(200,{executionEnabled:false,receiptsReadOnly:true,
+      jobs:await all(db,"SELECT id FROM agent_stage_jobs WHERE owner=? AND state='completed' ORDER BY created_at DESC,id LIMIT 8",owner)});
+     if(action!=='inspect')return deny(503,'EXECUTION_LOCKED');
+     const completed=await first(db,"SELECT * FROM agent_stage_jobs WHERE id=? AND owner=? AND state='completed'",body.id,owner);
+     if(!completed)return deny(404,'NOT_FOUND');
+     if(JSON.stringify(await results(completed))!==completed.result)throw Error('RESULT_INTEGRITY');
+     return reply(200,responseJob(completed,now));
+    }
     if(action==='list')return reply(200,{executionEnabled:true,jobs:await all(db,'SELECT id FROM agent_stage_jobs WHERE owner=? ORDER BY created_at DESC,id LIMIT 8',owner)});
     if(action==='prepare'){
      const row={id:crypto.randomUUID(),owner,created_at:now,expires_at:now+windowMs,state:'awaiting_review',result:null};

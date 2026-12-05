@@ -114,3 +114,34 @@ test('bounded grants expire, stale claims are never retried, and account cap fai
  await f.worker().scheduled(cron,f.env);
  assert.equal(f.db().prepare("SELECT count(*) AS n FROM agent_stage_jobs WHERE state='completed'").get().n,0);
 });
+
+test('read-only evidence mode serves only its owner verified completed receipts and never writes',async t=>{
+ const f=fixture(t);
+ const finished=await (await f.request('prepare')).json();
+ assert.equal((await f.request('approve',review(finished))).status,200);
+ await f.worker().scheduled(cron,f.env);
+ const pending=await (await f.request('prepare')).json();
+ const before=f.db().prepare("SELECT state,id,result FROM agent_stage_jobs ORDER BY id").all();
+ f.env.STAGING_PHASE='admission';
+ assert.deepEqual(await (await f.request('list')).json(),{executionEnabled:false,jobs:[]});
+ f.env.STAGING_PHASE='evidence';
+ assert.equal((await f.request('list')).status,503);
+ delete f.env.STAGING_EXPIRES_AT;
+ const ownerList=await (await f.request('list')).json();
+ assert.deepEqual(ownerList,{executionEnabled:false,receiptsReadOnly:true,jobs:[{id:finished.id}]});
+ assert.deepEqual((await (await f.request('list',{},actor(neighbor))).json()).jobs,[]);
+ assert.equal((await f.request('inspect',{id:finished.id},actor(neighbor))).status,404);
+ assert.equal((await f.request('inspect',{id:pending.id})).status,404);
+ assert.equal((await f.request('list',{},{})).status,403);
+ const receipt=await (await f.request('inspect',{id:finished.id})).json();
+ assert.equal(receipt.state,'completed');
+ assert.equal(receipt.approvalCommand,undefined);
+ assert.deepEqual(receipt.result.tasks.map(task=>task.receipt.output.sum),[45,45]);
+ assert.equal((await f.request('prepare')).status,503);
+ assert.equal((await f.request('approve',review(pending))).status,503);
+ assert.equal((await f.request('cancel',{id:pending.id})).status,503);
+ f.tick(360_000);await f.worker().scheduled(cron,f.env);
+ assert.deepEqual(f.db().prepare("SELECT state,id,result FROM agent_stage_jobs ORDER BY id").all(),before);
+ f.db().prepare("UPDATE agent_stage_jobs SET result='{}' WHERE id=?").run(finished.id);
+ assert.equal((await f.request('inspect',{id:finished.id})).status,503);
+});
