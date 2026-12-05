@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; connect-src 'none'">
+<title>Eternyx · Coating Shift Report</title>
+<style>
+:root{color-scheme:dark;font:1rem/1.55 system-ui,sans-serif;--bg:#0d0d15;--panel:#181725;--line:#454059;--muted:#c4bfd7;--action:linear-gradient(110deg,#b19aff,#69dfeb);background:var(--bg);color:#f5f2ff}
+*{box-sizing:border-box}
+body{margin:0;background:radial-gradient(ellipse at top left,#271b37 0,transparent 42rem)}
+main{max-width:78rem;margin:auto;padding:clamp(1rem,4vw,3rem)}
+header{max-width:50rem;margin-bottom:1.4rem}h1{font-size:clamp(2rem,6vw,3.8rem);line-height:1.06;margin:.2em 0;letter-spacing:-.04em}h2{line-height:1.2;margin:0 0 .4rem}p{margin:.4rem 0 1rem}.kicker{color:#d6c8ff;font-weight:750;font-size:.8rem;letter-spacing:.14em}header p:not(.kicker),.hint{color:var(--muted)}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;align-items:start}
+section{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:1rem;padding:clamp(1rem,3vw,1.5rem)}
+textarea{width:100%;resize:vertical;min-height:19rem;padding:.8rem;border:1px solid var(--line);border-radius:.65rem;color:inherit;background:#100f19;font:1rem/1.5 ui-monospace,monospace}
+label{display:block;font-weight:700;margin-top:.8rem}
+.buttons{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.7rem}
+button{font:inherit;font-weight:700;min-height:44px;padding:.5rem .78rem;border-radius:.65rem;border:1px solid var(--line);background:#211e31;color:inherit;cursor:pointer}
+button.primary{background:var(--action);color:#171323;border-color:transparent}
+button:disabled{opacity:.58;cursor:not-allowed}
+:focus-visible{outline:3px solid #9befed;outline-offset:3px}
+#notice{color:#ffe0ac;min-height:1.6em;margin:.6rem 0 0;overflow-wrap:anywhere}
+details{margin-top:.8rem;color:var(--muted)}summary{cursor:pointer;min-height:44px;padding:.5rem 0}
+footer{margin-top:1.2rem;color:var(--muted);font-size:.9rem}
+@media(max-width:52rem){.grid{grid-template-columns:1fr}}
+</style>
+</head>
+<body><main>
+<header><p class="kicker">ETERNYX · FIELD TOOLS</p><h1>Coating Shift Report</h1><p>Turn labeled shift notes into an editable daily report. Missing entries are flagged, never guessed.</p></header>
+<div class="grid">
+<section aria-labelledby="notes-title">
+<h2 id="notes-title">1. Add shift notes</h2>
+<p class="hint">Use one field per line, such as <code>Work completed: Primed test spool S-04</code>. Load the example to see the format.</p>
+<label for="notes">Shift notes</label><textarea id="notes" maxlength="12000" spellcheck="false" autocomplete="off" placeholder="Project:&#10;Shift date:&#10;Work completed:"></textarea>
+<div class="buttons"><button type="button" id="generate" class="primary">Generate draft</button><button type="button" id="sample">Load synthetic example</button></div>
+<details><summary>Supported labels</summary><p>Project, Shift date, Area, Shift, Crew, Surface preparation, Coating applied, Work completed, Environmental readings, WFT, DFT, Holiday test, Holds and delays, Next shift.</p></details>
+</section>
+<section aria-labelledby="draft-title">
+<h2 id="draft-title">2. Review the draft</h2>
+<p class="hint">Check missing items against your records. “Not recorded” does not mean “not applicable” or “passed.”</p>
+<label for="draft">Editable report</label><textarea id="draft" maxlength="25000" placeholder="Generate a draft to start."></textarea>
+<div class="buttons"><button type="button" id="copy" disabled>Copy report</button><button type="button" id="download" disabled>Download text</button></div>
+<p id="notice" role="status" aria-live="polite"></p>
+</section>
+</div>
+<footer>Offline demo. No uploads, account, model, or saved history. Use synthetic data for demonstrations. This draft is not an inspection record, a compliance determination, or a sign-off.</footer>
+</main>
+<script>
+'use strict';
+const maxInput=12000;
+const fields=[
+ ['Project','job'],['Shift date','date'],['Area','location'],['Shift'],['Crew','manpower'],
+ ['Surface preparation','surface prep'],['Coating applied','coating'],['Work completed','progress'],
+ ['Environmental readings','environment'],['WFT'],['DFT'],['Holiday test','holiday detection'],
+ ['Holds and delays','holds','delays'],['Next shift','next steps']
+];
+const key=s=>s.trim().toLowerCase().replace(/[ \t]+/g,' ');
+const names=new Map(fields.flatMap(([label,...aliases])=>[label,...aliases].map(x=>[key(x),label])));
+const demo=[
+ 'Project: FICTIONAL TRAINING YARD', 'Shift date: 2026-12-04','Area: Bay B / demo spool S-04',
+ 'Shift: Day','Crew: 1 supervisor, 2 blasters, 3 painters','Surface preparation: Abrasive blasting completed on demo spool S-04.',
+ 'Coating applied: First coat of demo epoxy primer on S-04.','Work completed: Masked flanges and logged primer application on S-04.',
+ 'Environmental readings: At 09:20, air 25 °C; steel 28 °C; RH 56%. Dew point not entered in the shift notes.',
+ 'WFT: 190 µm at S-04 point A (recorded reading only).','DFT:', 'Holiday test:',
+ 'Holds and delays: QA/QC witness request pending for the next check.',
+ 'Next shift: Confirm DFT readings with QA/QC and review the hold before proceeding.',
+ 'Handover note: Instrument ID was not included in the notes.'
+].join('\n');
+
+function buildReport(value){
+ if(typeof value!=='string'||value.length>maxInput)throw new Error('Keep the shift notes within 12,000 characters.');
+ const byField=new Map(),unclassified=[];
+ for(const line of value.replace(/\r\n?/g,'\n').split('\n')){
+  if(!line.trim())continue;
+  const match=/^([^:]{1,80}):[ \t]*(.*)$/.exec(line.trim());
+  const label=match&&names.get(key(match[1]));
+  if(!label){unclassified.push(line.trim());continue;}
+  if(!match[2].trim())continue;
+  if(!byField.has(label))byField.set(label,[]);
+  byField.get(label).push(match[2].trim());
+ }
+ if(!byField.size&&!unclassified.length)throw new Error('Enter shift notes or load the synthetic example first.');
+ const missing=fields.map(([label])=>label).filter(label=>!byField.has(label));
+ const body=fields.flatMap(([label])=>{
+  const entries=byField.get(label);
+  return !entries?[label+': Not recorded']:entries.length===1?[label+': '+entries[0]]:[label+':',...entries.map(value=>'  - '+value)];
+ });
+ const report=['COATING DAILY SHIFT REPORT — DRAFT','Supervisor review required. No inspection or compliance sign-off.','',...body];
+ if(missing.length)report.push('','CHECK BEFORE ISSUING',...missing.map(label=>'- Confirm '+label+'.'));
+ if(unclassified.length)report.push('','UNCLASSIFIED NOTES — REVIEW BEFORE ISSUING',...unclassified.map(line=>'- '+line));
+ return {text:report.join('\n'),missing,unclassifiedCount:unclassified.length};
+}
+
+const $=id=>document.getElementById(id);
+const notes=$('notes'),draft=$('draft'),notice=$('notice');
+let generated=false;
+function sync(){
+ const disabled=!draft.value.trim();
+ $('copy').disabled=disabled;$('download').disabled=disabled;
+}
+function markStale(){
+ if(generated)notice.textContent='Shift notes changed. Generate a new draft or keep editing the current one.';
+}
+$('sample').addEventListener('click',()=>{
+ if(notes.value.trim()&&notes.value!==demo&&!window.confirm('Replace the current shift notes with the synthetic example? Your draft will stay unchanged.'))return;
+ notes.value=demo;markStale();notes.focus();
+});
+notes.addEventListener('input',markStale);
+draft.addEventListener('input',sync);
+$('generate').addEventListener('click',()=>{
+ try{
+  const r=buildReport(notes.value);
+  if(draft.value.trim()&&draft.value!==r.text&&!window.confirm('Replace the current editable draft with the new report?'))return;
+  draft.value=r.text;generated=true;sync();
+  notice.textContent='Draft ready. '+r.missing.length+' missing fields and '+r.unclassifiedCount+' unclassified notes to review.';
+ }catch(e){notice.textContent=e.message;}
+});
+$('copy').addEventListener('click',async()=>{
+ if(!draft.value.trim())return;
+ try{await navigator.clipboard.writeText(draft.value);notice.textContent='Report copied.';}
+ catch{draft.focus();draft.select();notice.textContent='Report selected. Use your device’s copy command, or download it.';}
+});
+$('download').addEventListener('click',()=>{
+ if(!draft.value.trim())return;
+ const url=URL.createObjectURL(new Blob([draft.value],{type:'text/plain;charset=utf-8'}));
+ const link=document.createElement('a');link.href=url;link.download='eternyx-coating-shift-report-draft.txt';
+ document.body.append(link);
+ try{link.click();notice.textContent='Text download started.';}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
+});
+</script></body></html>
