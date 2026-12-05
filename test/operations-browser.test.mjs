@@ -181,6 +181,16 @@ test('Chrome operator reviews, authorizes and cancels at desktop and phone width
     await activate('#cancel-app',true);
     await wait("return document.querySelector('#app-status').textContent === 'Application review: cancelled.'");
     assert.equal(await script("return document.querySelector('#execute-app').disabled"),true);
+    // Real DOM-built custom schema and the same exact approval controls.
+    assert.equal(await script("return document.querySelectorAll('[data-entity]').length"),2);
+    assert.ok((await script("return document.querySelector('#relationship-summary').textContent")).includes('tasks.project'));
+    await activate('#prepare-relational',true);
+    await wait("return document.querySelector('#app-status').textContent === 'Relational review prepared. No execution yet.'");
+    assert.equal(await script("return JSON.parse(document.querySelector('#app-review').textContent).manifest.schema"),'eternyx-relational-app-review-v1');
+    await activate('#confirm-app');await activate('#execute-app',true);
+    await wait("return document.querySelector('#app-status').textContent === 'Application acceptance: completed.'");
+    assert.equal(await script("return JSON.parse(document.querySelector('#app-receipt').textContent).foreignKeyViolations"),0);
+    assert.equal(await script("return document.querySelector('#export-app').disabled"),true);
     // Mobile-only shell: real pins, searchable groups and existing controls.
     await command(session+'/window/rect','POST',{width:390,height:850});
     await command(session+'/url','POST',{url:web.origin});
