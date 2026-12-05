@@ -8,7 +8,8 @@ import {openObjectiveQueue} from './objective-queue.mjs';
 import {isAbsolute,relative,dirname,join} from 'node:path';
 import {realpathSync,lstatSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
-let memoryStore=null,router=null,queueStore=null,cycleStore=null;
+import {openEngineeringRegistry} from './engineering-registry.mjs';
+let memoryStore=null,router=null,queueStore=null,cycleStore=null,engineeringRegistry=null;
 function privatePath(value){
  if(!isAbsolute(value))throw Error('INVALID_PRIVATE_PATH');
  const root=realpathSync(fileURLToPath(new URL('..',import.meta.url))),path=join(realpathSync(dirname(value)),value.split(/[\\/]/).pop());
@@ -25,10 +26,17 @@ try {
  if(process.env.ETERNYX_QUEUE_PATH)queueStore=openObjectiveQueue(privatePath(process.env.ETERNYX_QUEUE_PATH),{mode:'local-rehearsal'});
  if(process.env.ETERNYX_CYCLES_PATH)cycleStore=openOperatingCycles(privatePath(process.env.ETERNYX_CYCLES_PATH),{mode:'offline-review',scope:operatingCycleScope()});
  const engineeringEnabled=process.env.ETERNYX_ENGINEERING_REHEARSAL==='1';
+ const registryDir=process.env.ETERNYX_ENGINEERING_REGISTRY_DIR;
+ if(registryDir){
+  if(!engineeringEnabled||process.env.ETERNYX_ENGINEERING_REGISTRY!=='1')throw Error('REGISTRY_LOCKED');
+  if(realpathSync(registryDir)!==registryDir)throw Error('REGISTRY_PRIVATE_DIRECTORY_REQUIRED');
+  privatePath(join(registryDir,'engineering-registry.sqlite'));
+  engineeringRegistry=openEngineeringRegistry({mode:'local-rehearsal',directory:registryDir,scope:{actor:'local-operator',tenant:'local'}});
+ }
  const missionDemoEnabled=process.env.ETERNYX_MISSION_DEMO==='1';
  const missionDemoPath=missionDemoEnabled?process.env.ETERNYX_RUNTIME_QUEUE_PATH:null;
  if(missionDemoEnabled&&!missionDemoPath)throw Error('MISSION_DEMO_PRIVATE_QUEUE_REQUIRED');
- const web=await startLocalWeb({modelRouter:router,memoryStore,queueStore,cycleStore,engineeringEnabled,missionDemoPath});
+ const web=await startLocalWeb({modelRouter:router,memoryStore,queueStore,cycleStore,engineeringEnabled,engineeringRegistry,missionDemoPath});
  if(missionDemoEnabled)console.log('Mission Control background demo enabled. Start a separate demo worker to run approved samples.');
  console.log(engineeringEnabled?'Explicit local application engineering enabled. Synthetic fixtures only.':'Local application engineering disabled.');
  console.log(cycleStore?'Explicit local operating cycles enabled. Keep the database private.':'Local operating cycles disabled.');
@@ -36,5 +44,5 @@ try {
  console.log(router?'Local model planning enabled. Ensure Ollama cloud features are disabled.':'Local model planning disabled. Manual tools available.');
  console.log('ETERNYX local workspace: '+web.origin);
  console.log('Local trusted operator only. Do not expose this port or use a tunnel.');
- for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{router?.close();await web.close();memoryStore?.close();queueStore?.close();cycleStore?.close();process.exitCode=0;});
-}catch{memoryStore?.close();queueStore?.close();cycleStore?.close();console.error('Unable to start local workspace. Check port 4173, model tag and optional private database paths.');process.exitCode=1;}
+ for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{router?.close();await web.close();memoryStore?.close();queueStore?.close();cycleStore?.close();engineeringRegistry?.close();process.exitCode=0;});
+}catch{memoryStore?.close();queueStore?.close();cycleStore?.close();engineeringRegistry?.close();console.error('Unable to start local workspace. Check port 4173, model tag and optional private database paths.');process.exitCode=1;}
