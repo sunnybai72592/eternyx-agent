@@ -390,3 +390,49 @@ test('offline verification covers text, combined and composed receipts with inde
   assert.equal(cli.status,0,cli.stderr);
  }
 });
+
+test('objective compiler previews four bounded intents, joins checks, rejects unsupported or oversized plans, and never dispatches',async t=>{
+ const f=fixture(t);
+ const preview=async objective=>(await f.request('plan',{objective})).json();
+ const baseline=f.db().prepare('SELECT count(*) AS n FROM agent_stage_jobs').get().n;
+ for(const [objective,tools] of [
+  ['Sum 12, -5, 8',['math.sum']],
+  ['Verify total 12, -5, 8 equals 15',['math.sum','math.compare-total']],
+  ['Count words in "alpha beta; gamma"',['text.stats']],
+  ['Verify word count of "alpha beta" equals 2',['text.stats','text.compare-words']],
+  ['Verify total 1, 2 equals 3; verify word count of "alpha beta" equals 2',['math.sum','math.compare-total','text.stats','text.compare-words','mission.summarize-checks']]
+ ]){
+  const plan=await preview(objective);
+  assert.equal(plan.supported,true,objective);
+  assert.deepEqual(plan.graph.tasks.map(x=>x.tool),tools);
+  assert.equal(plan.requiresApproval,true);
+  assert.equal(plan.limits.modelCalls,0);assert.equal(plan.limits.externalActions,false);
+  assert.ok(plan.limits.graphBytes<=1024);
+  assert.deepEqual(await preview(objective),plan);
+ }
+ for(const objective of ['Run shell command','Sum 1, 2 then send email','Sum 1.5, 2','Sum 1000001','Verify total 1 equals 24000001','Count words in "  "','Count words in "unclosed','Sum 1; Sum 2; Sum 3','Sum 1;','Verify word count of "a" equals 241','x'.repeat(601)]){
+  assert.equal((await preview(objective)).supported,false,objective);
+ }
+ assert.equal((await f.request('plan',{objective:'Sum 1',extra:true})).status,400);
+ assert.equal((await f.request('plan',{objective:'Sum 1'},{})).status,403);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal(f.db().prepare('SELECT count(*) AS n FROM agent_stage_jobs').get().n,baseline);
+ const graph=(await preview('Verify total 1, 2 equals 4; verify word count of "alpha beta" equals 2')).graph;
+ for(const name of ['002-reconcile-totals.sql','003-text-analysis.sql','004-combined-mission.sql','005-composed-mission.sql'])f.db().exec(readFileSync(new URL('../staging/'+name,import.meta.url),'utf8'));
+ const response=await f.request('prepare',graph);assert.equal(response.status,201);
+ const job=await response.json();assert.deepEqual(job.manifest.graph,graph);
+ assert.equal((await f.request('approve',review(job),actor(neighbor))).status,404);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal((await (await f.request('inspect',{id:job.id})).json()).state,'awaiting_review');
+ assert.equal((await f.request('approve',{...review(job),confirmation:'APPROVE'})).status,403);
+ assert.equal((await f.request('approve',review(job))).status,200);
+ await f.worker().scheduled(cron,f.env);f.reopen();
+ const done=await (await f.request('inspect',{id:job.id})).json();
+ assert.equal(done.state,'completed');
+ assert.equal(done.result.tasks.at(-1).receipt.output.allMatch,false);
+ assert.equal(verifyStagingReceipt(JSON.stringify(done),job.id,job.reviewHash).verifiedTasks,5);
+ f.env.STAGING_PHASE='admission';
+ assert.equal((await f.request('plan',{objective:'Sum 1'})).status,503);
+ f.env.STAGING_PHASE='evidence';delete f.env.STAGING_EXPIRES_AT;
+ assert.equal((await f.request('plan',{objective:'Sum 1'})).status,503);
+});

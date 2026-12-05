@@ -59,6 +59,64 @@ function validComposed(x){
  }
  return true;
 }
+// Versioned, deliberately restricted English intent compiler. No model, eval or network.
+export function planObjective(request){
+ const invalid=()=>({supported:false,code:'UNSUPPORTED_OBJECTIVE',examples:[
+  'Sum 12, -5, 8','Verify total 12, -5, 8 equals 15','Count words in "alpha beta"',
+  'Verify word count of "alpha beta" equals 2','Verify total 1, 2 equals 3; verify word count of "alpha beta" equals 2'
+ ]});
+ if(!exact(request,['objective'])||typeof request.objective!=='string'||request.objective.length<1||request.objective.length>600||!/^[\x20-\x7e]+$/.test(request.objective))return invalid();
+ const source=request.objective.trim();
+ // Split only outside quoted text. Reject unbalanced quotes and empty clauses.
+ const clauses=[];let quoted=false,start=0;
+ for(let i=0;i<source.length;i++){
+  if(source[i]==='"')quoted=!quoted;
+  if(source[i]===';'&&!quoted){clauses.push(source.slice(start,i).trim());start=i+1;}
+ }
+ if(quoted)return invalid();
+ clauses.push(source.slice(start).trim());
+ if(clauses.length>2||clauses.some(x=>!x))return invalid();
+ const tasks=[],checks=[],intents=[];
+ const parseNumbers=s=>{
+  const parts=s.split(',').map(x=>x.trim());
+  if(parts.length>24||!parts.every(x=>/^-?[0-9]{1,8}$/.test(x)))return null;
+  const values=parts.map(Number);
+  return validTotals({values,expected:0})?values:null;
+ };
+ for(const [i,clause] of clauses.entries()){
+  const suffix=String(i+1);
+  let m,values,expected,text,checkId;
+  if((m=/^verify total ([-0-9, ]+) equals (-?[0-9]{1,8})$/i.exec(clause))||
+     (m=/^sum ([-0-9, ]+)$/i.exec(clause))){
+   values=parseNumbers(m[1]);if(!values)return invalid();
+   const id='sum-'+suffix;
+   tasks.push({id,tool:'math.sum',input:{values},dependsOn:[]});
+   if(m[2]!==undefined){
+    expected=Number(m[2]);if(!boundedInteger(expected,24_000_000))return invalid();
+    checkId='total-check-'+suffix;
+    tasks.push({id:checkId,tool:'math.compare-total',input:{expected},dependsOn:[id]});
+    checks.push(checkId);intents.push('verify-total');
+   }else intents.push('sum');
+  }else if((m=/^verify word count of "([^"]+)" equals ([0-9]{1,3})$/i.exec(clause))||
+           (m=/^count words in "([^"]+)"$/i.exec(clause))){
+   text=m[1];expected=m[2]===undefined?0:Number(m[2]);
+   if(!validText({text,expectedWords:expected}))return invalid();
+   const id='stats-'+suffix;
+   tasks.push({id,tool:'text.stats',input:{text},dependsOn:[]});
+   if(m[2]!==undefined){
+    checkId='word-check-'+suffix;
+    tasks.push({id:checkId,tool:'text.compare-words',input:{expectedWords:expected},dependsOn:[id]});
+    checks.push(checkId);intents.push('verify-words');
+   }else intents.push('text-stats');
+  }else return invalid();
+ }
+ if(checks.length>1)tasks.push({id:'report',tool:'mission.summarize-checks',input:{},dependsOn:checks});
+ // Original free text is not stored as a separate field. Exact interpreted inputs are reviewed.
+ const graph={objective:'Objective plan: '+intents.join(' + '),tasks};
+ const graphBytes=encode(JSON.stringify(graph)).length;
+ if(!validComposed(graph)||graphBytes>1024)return {supported:false,code:'PLAN_TOO_LARGE'};
+ return {supported:true,planner:'bounded-english-v1',intents,graph,limits:{taskCount:tasks.length,graphBytes,externalActions:false,modelCalls:0},requiresApproval:true};
+}
 const jobKind=row=>row.composed_input!=null?'composed':row.combined_input!=null?'combined':row.text_input!=null?'text':row.totals_input!=null?'totals':'sample';
 function jobGraph(row){
  if(row.composed_input!=null){
@@ -162,17 +220,18 @@ async function readBody(request){
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buf.subarray(0,size)));
  }finally{reader.releaseLock();}
 }
-const browserHtml=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Eternyx Agent · Private Staging</title><link rel="stylesheet" href="/stage.css"><script type="module" src="/stage.js"></script></head><body><main><header><p>ETERNYX AGENT · PRIVATE STAGING</p><h1>Mission Control</h1><p>Review and approve a bounded mission. The hosted worker can finish it after you close this tab.</p></header><section aria-label="Sample jobs"><p id="status" role="status">Checking staging.</p><div><button id="prepare" disabled>Prepare sample</button><button id="refresh">Refresh</button></div><details id="totals-form" hidden><summary>Reconcile your own numbers</summary><label for="input-values">Comma-separated whole numbers (up to 24)</label><input id="input-values" placeholder="120, -35, 40" maxlength="240" autocomplete="off"><label for="input-expected">Expected total</label><input id="input-expected" placeholder="125" maxlength="9" autocomplete="off"><button id="prepare-totals" disabled>Review totals mission</button><p>Private staging: use test numbers, not financial or personal data.</p></details><details id="text-form" hidden><summary>Analyze synthetic text</summary><label for="input-text">Test text (up to 240 ASCII characters)</label><textarea id="input-text" maxlength="240" rows="4" autocomplete="off"></textarea><label for="input-words">Expected word count</label><input id="input-words" maxlength="3" inputmode="numeric" autocomplete="off"><button id="prepare-text" disabled>Review text mission</button><p>Use synthetic text only. Do not enter confidential or personal information.</p></details><div id="combined-form" hidden><p>Fill in both the totals and text forms above to run a single combined mission.</p><button id="prepare-combined" disabled>Review combined mission</button></div><details id="composer-form" hidden><summary>Compose a custom mission</summary><label for="composer-json">Synthetic mission JSON (maximum 1024 bytes per request)</label><textarea id="composer-json" rows="9" maxlength="1024" spellcheck="false"></textarea><button id="load-composer" disabled>Load editable example</button><button id="prepare-composed" disabled>Review custom mission</button><p>Up to six ordered tasks. Use only built-in sum, text statistics, comparisons and summary tools. No personal data or executable code.</p></details><label for="jobs">Your saved jobs</label><select id="jobs"></select><div id="receipt-summary" aria-label="Verified results"></div><details open><summary>Exact review and verified receipts</summary><pre id="record"></pre></details><button id="download-receipt" hidden>Download mission receipt</button><label for="command">Type the exact approval command</label><code id="approval-command"></code><input id="command" maxlength="72" autocomplete="off" spellcheck="false" disabled><button id="approve" disabled>Approve for background</button><button id="cancel" disabled>Cancel pending job</button></section><footer>Built-in calculations and text analysis only. No model, external tools, or production data.</footer></main></body></html>`;
+const browserHtml=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Eternyx Agent · Private Staging</title><link rel="stylesheet" href="/stage.css"><script type="module" src="/stage.js"></script></head><body><main><header><p>ETERNYX AGENT · PRIVATE STAGING</p><h1>Mission Control</h1><p>Review and approve a bounded mission. The hosted worker can finish it after you close this tab.</p></header><section aria-label="Sample jobs"><p id="status" role="status">Checking staging.</p><div><button id="prepare" disabled>Prepare sample</button><button id="refresh">Refresh</button></div><details id="totals-form" hidden><summary>Reconcile your own numbers</summary><label for="input-values">Comma-separated whole numbers (up to 24)</label><input id="input-values" placeholder="120, -35, 40" maxlength="240" autocomplete="off"><label for="input-expected">Expected total</label><input id="input-expected" placeholder="125" maxlength="9" autocomplete="off"><button id="prepare-totals" disabled>Review totals mission</button><p>Private staging: use test numbers, not financial or personal data.</p></details><details id="text-form" hidden><summary>Analyze synthetic text</summary><label for="input-text">Test text (up to 240 ASCII characters)</label><textarea id="input-text" maxlength="240" rows="4" autocomplete="off"></textarea><label for="input-words">Expected word count</label><input id="input-words" maxlength="3" inputmode="numeric" autocomplete="off"><button id="prepare-text" disabled>Review text mission</button><p>Use synthetic text only. Do not enter confidential or personal information.</p></details><div id="combined-form" hidden><p>Fill in both the totals and text forms above to run a single combined mission.</p><button id="prepare-combined" disabled>Review combined mission</button></div><details id="composer-form" hidden><summary>Compose a custom mission</summary><label for="composer-json">Synthetic mission JSON (maximum 1024 bytes per request)</label><textarea id="composer-json" rows="9" maxlength="1024" spellcheck="false"></textarea><button id="load-composer" disabled>Load editable example</button><button id="prepare-composed" disabled>Review custom mission</button><p>Up to six ordered tasks. Use only built-in sum, text statistics, comparisons and summary tools. No personal data or executable code.</p></details><details id="objective-form" hidden><summary>Plan from an objective</summary><label for="objective-input">Synthetic English objective (supported commands only)</label><textarea id="objective-input" maxlength="600" rows="3" placeholder="Verify total 12, -5, 8 equals 15"></textarea><button id="objective-example" disabled>Load combined example</button><button id="plan-objective" disabled>Preview plan</button><button id="use-objective-plan" disabled>Send plan to composer</button><pre id="objective-preview" aria-live="polite"></pre><p>Preview does not create a job or run tools. Review the generated JSON in the composer, prepare it, and type its exact approval. No model or external service is called.</p></details><label for="jobs">Your saved jobs</label><select id="jobs"></select><div id="receipt-summary" aria-label="Verified results"></div><details open><summary>Exact review and verified receipts</summary><pre id="record"></pre></details><button id="download-receipt" hidden>Download mission receipt</button><label for="command">Type the exact approval command</label><code id="approval-command"></code><input id="command" maxlength="72" autocomplete="off" spellcheck="false" disabled><button id="approve" disabled>Approve for background</button><button id="cancel" disabled>Cancel pending job</button></section><footer>Built-in calculations and text analysis only. No model, external tools, or production data.</footer></main></body></html>`;
 const browserCss=`:root{color-scheme:dark;background:#111521;color:#f0f1ff;font:1rem system-ui}main{max-width:54rem;padding:1.5rem;margin:auto}header,section,footer{margin-bottom:1rem}section{padding:1rem;border:1px solid #444969;border-radius:1rem;background:#1a2031}h1{margin:.25em 0}label{display:block;margin-top:.8rem}button,input,select,textarea{font:inherit;padding:.55rem;margin:.25rem .25rem .25rem 0;max-width:100%;border-radius:.4rem}input,textarea{box-sizing:border-box;width:100%}button:not(:disabled){background:#cbc3ff;color:#16132c}code{overflow-wrap:anywhere}pre{padding:.75rem;overflow:auto;max-height:23rem;background:#111521}details{margin:1rem 0}footer{font-size:.9rem}`;
 const browserJs=`
 const $=id=>document.getElementById(id), s=$('status'), list=$('jobs'), input=$('command');
-let active=null, busy=false, enabled=false, evidence=false, timer;
+let active=null, busy=false, enabled=false, evidence=false, timer, objectivePlan=null;
 async function api(action,data){
  const r=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Eternyx-Staging':'1'},body:JSON.stringify(data)});
  const body=await r.json();if(!r.ok)throw Error(body.error);return body;
 }
 function controls(){
  const review=active?.state==='awaiting_review';
+ $('objective-form').hidden=!enabled;$('objective-input').disabled=!enabled||busy;$('objective-example').disabled=!enabled||busy;$('plan-objective').disabled=!enabled||busy;$('use-objective-plan').disabled=!enabled||busy||!objectivePlan;
  $('composer-form').hidden=!enabled;$('load-composer').disabled=!enabled||busy;$('prepare-composed').disabled=!enabled||busy;$('combined-form').hidden=!enabled;$('prepare-combined').disabled=!enabled||busy;$('text-form').hidden=!enabled;$('prepare-text').disabled=!enabled||busy;$('totals-form').hidden=!enabled;$('prepare-totals').disabled=!enabled||busy;$('prepare').disabled=!enabled||busy;$('refresh').disabled=busy;list.disabled=busy||!list.options.length;
  input.disabled=busy||!review||!enabled;$('approve').disabled=input.disabled||input.value!==active?.approvalCommand;
  $('cancel').disabled=busy||!enabled||!['awaiting_review','approved'].includes(active?.state);
@@ -246,6 +305,20 @@ $('download-receipt').onclick=()=>{
  const link=document.createElement('a');link.href=url;link.download='eternyx-receipt-'+active.id+'.json';
  document.body.append(link);try{link.click();}finally{link.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 };
+function clearObjectivePlan(){objectivePlan=null;$('objective-preview').textContent='';controls();}
+$('objective-input').oninput=clearObjectivePlan;
+$('objective-example').onclick=()=>{$('objective-input').value='Verify total 1, 2 equals 3; verify word count of "alpha beta" equals 2';clearObjectivePlan();};
+$('plan-objective').onclick=()=>act(async()=>{
+ clearObjectivePlan();
+ const result=await api('plan',{objective:$('objective-input').value});
+ $('objective-preview').textContent=JSON.stringify(result,null,2);
+ if(result.supported)objectivePlan=result.graph;
+});
+$('use-objective-plan').onclick=()=>{
+ if(!enabled||busy||!objectivePlan)return;
+ $('composer-json').value=JSON.stringify(objectivePlan);
+ $('composer-form').open=true;$('composer-json').focus();
+};
 $('refresh').onclick=()=>act(()=>refresh());list.onchange=()=>act(()=>refresh(list.value));input.oninput=controls;
 $('approve').onclick=()=>{if(!$('approve').disabled){const {id,reviewHash}=active,confirmation=input.value;input.value='';act(async()=>draw(await api('approve',{id,reviewHash,confirmation})));}};
 $('cancel').onclick=()=>act(async()=>draw(await api('cancel',{id:active.id})));
@@ -253,7 +326,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden)act(()=>re
 act(()=>refresh());
 `;
 const assets=new Map([['/',[browserHtml,'text/html']],['/stage.css',[browserCss,'text/css']],['/stage.js',[browserJs,'text/javascript']]]);
-const routes={prepare:[],list:[],inspect:['id'],approve:['id','reviewHash','confirmation'],cancel:['id']};
+const routes={plan:['objective'],prepare:[],list:[],inspect:['id'],approve:['id','reviewHash','confirmation'],cancel:['id']};
 export function createStagingWorker({clock=Date.now}={}){
  return {
   async fetch(request,env,ctx){
@@ -282,6 +355,7 @@ export function createStagingWorker({clock=Date.now}={}){
      if(JSON.stringify(await results(completed))!==completed.result)throw Error('RESULT_INTEGRITY');
      return reply(200,responseJob(completed,now));
     }
+    if(action==='plan')return reply(200,planObjective(body));
     if(action==='list')return reply(200,{executionEnabled:true,jobs:await all(db,'SELECT id FROM agent_stage_jobs WHERE owner=? ORDER BY created_at DESC,id LIMIT 8',owner)});
     if(action==='prepare'){
      const row={id:crypto.randomUUID(),owner,created_at:now,expires_at:now+windowMs,state:'awaiting_review',result:null};
