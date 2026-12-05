@@ -73,7 +73,12 @@ test('relational designer shares the exact local approval boundary and returns v
  assert.equal(result.state,'completed',result.error);assert.equal(result.result.foreignKeyViolations,0);
  assert.ok(result.result.checks.some(x=>x.name==='reopened-tasks'));
  assert.equal((await(await post('status',{})).json()).record.result.resultHash,result.result.resultHash);
- assert.equal((await post('export',{id:review.id,reviewHash:review.reviewHash,confirmation:'EXPORT '+review.reviewHash})).status,400);
+ const exportReq={id:review.id,reviewHash:review.reviewHash,confirmation:'EXPORT '+review.reviewHash};
+ assert.equal((await post('export',{...exportReq,confirmation:'wrong'})).status,400);
+ const packageResponse=await post('export',exportReq);assert.equal(packageResponse.status,200);
+ const pkg=await packageResponse.json();assert.equal(pkg.schema,'eternyx-relational-application-package-v1');
+ assert.equal(pkg.receipt.resultHash,result.result.resultHash);
+ assert.deepEqual(pkg.files.map(f=>f.name),['application.json','schema.sql','preview.html']);
  const next=await(await post('prepare',sample('template'))).json();
  assert.equal(next.manifest.schema,'eternyx-crud-app-review-v1');
  assert.equal((await post('inspect',{id:review.id})).status,400);

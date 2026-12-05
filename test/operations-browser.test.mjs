@@ -190,7 +190,7 @@ test('Chrome operator reviews, authorizes and cancels at desktop and phone width
     await activate('#confirm-app');await activate('#execute-app',true);
     await wait("return document.querySelector('#app-status').textContent === 'Application acceptance: completed.'");
     assert.equal(await script("return JSON.parse(document.querySelector('#app-receipt').textContent).foreignKeyViolations"),0);
-    assert.equal(await script("return document.querySelector('#export-app').disabled"),true);
+    assert.equal(await script("return document.querySelector('#export-app').disabled"),false);
     // Mobile-only shell: real pins, searchable groups and existing controls.
     await command(session+'/window/rect','POST',{width:390,height:850});
     await command(session+'/url','POST',{url:web.origin});

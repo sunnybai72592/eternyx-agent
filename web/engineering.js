@@ -102,7 +102,7 @@ function controls(){
  $('execute-app').disabled=!ready||!$('confirm-app').checked;
  $('cancel-app').disabled=!enabled||busy||uncertain||!['awaiting_review','running','cancelling'].includes(record?.state);
  $('refresh-app').disabled=!token||busy;
- $('export-app').disabled=!enabled||busy||uncertain||record?.state!=='completed'||record?.manifest?.schema!=='eternyx-crud-app-review-v1';
+ $('export-app').disabled=!enabled||busy||uncertain||record?.state!=='completed';
 }
 function select(r){
  record=r;$('confirm-app').checked=false;show('app-review',r??'No review.');
@@ -159,10 +159,10 @@ $('export-app').addEventListener('click',()=>action(async()=>{
  const r=record;if(r?.state!=='completed')return;
  const pkg=await post('export',{id:r.id,reviewHash:r.reviewHash,confirmation:'EXPORT '+r.reviewHash});
  if(pkg.reviewHash!==r.reviewHash||pkg.receipt?.resultHash!==r.result.resultHash||!/^[a-f0-9]{64}$/.test(pkg.packageHash))throw Error('Package review mismatch');
- const url=URL.createObjectURL(new Blob([JSON.stringify(pkg,null,2)+'\n'],{type:'application/json'}));
+ const url=URL.createObjectURL(new Blob([JSON.stringify(pkg)+'\n'],{type:'application/json'}));
  try{const a=document.createElement('a');a.href=url;a.download='eternyx-app-'+pkg.packageHash.slice(0,12)+'.json';document.body.append(a);a.click();a.remove();}
  finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
- show('app-status','Verified source package prepared: '+pkg.packageHash.slice(0,12)+'.');
+ show('app-status','Verified application package prepared: '+pkg.packageHash.slice(0,12)+'.');
 }));
 try{const response=await fetch('/api/session');if(!response.ok)throw Error();const s=await response.json();if(s.accountPreview||typeof s.token!=='string')throw Error();token=s.token;await refresh();}
 catch{token=null;show('availability','Workspace unavailable.');show('app-status','Local runtime unavailable.');}
