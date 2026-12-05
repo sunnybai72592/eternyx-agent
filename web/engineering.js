@@ -272,7 +272,7 @@ function renderPipeline(r){
 async function refreshPipeline(){
  const s=await post('pipeline-status',{});pipelineEnabled=s.enabled;pipelinePending=s.pending;pipelineDurable=s.durable;
  const h=$('pipeline-history'),previous=h.value;h.replaceChildren(element('option',{value:''},'Select mission'));
- for(const row of s.history.filter(x=>pipelineTerminal.has(x.state)))h.append(element('option',{value:row.id},row.projectId+' · '+row.state));
+ for(const row of s.history.filter(x=>pipelineTerminal.has(x.state)||x.state==='awaiting_recovery'))h.append(element('option',{value:row.id},row.projectId+' · '+row.state));
  if([...h.options].some(o=>o.value===previous))h.value=previous;
  renderPipeline(s.record);
  show('pipeline-journal-view',pipelineDurable&&s.record? (await post('pipeline-journal',{id:s.record.id})).entries:'No durable journal selected.');

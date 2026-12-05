@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {startLocalWeb} from '../src/local-web.mjs';
 import {openEngineeringRegistry} from '../src/engineering-registry.mjs';
+import {openEngineeringJournal} from '../src/engineering-journal.mjs';
 import {mkdtempSync,rmSync,realpathSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
@@ -237,4 +238,32 @@ test('cancelled inference drains before another shared engineering review is adm
  }finally{resolve(goodProposal);}
  assert.equal((await(await work).json()).state,'cancelled');
  assert.equal((await post('prepare',sample('drained'))).status,200);
+});
+
+test('durable Engineering HTTP mission survives server restart and requires new approval',async t=>{
+ const directory=realpathSync(mkdtempSync(join(tmpdir(),'engineering-http-journal-'))),scope={actor:'local-operator',tenant:'local'};
+ let web=null,journal=null,calls=0;
+ t.after(async()=>{try{await web?.close();}finally{journal?.close();rmSync(directory,{recursive:true,force:true});}});
+ async function launch(){
+  journal=openEngineeringJournal({mode:'local-rehearsal',directory,scope});
+  web=await startLocalWeb({port:0,engineeringEnabled:true,engineeringPipelineJournal:journal,engineeringPipelineAdapter:{generate:async()=>{calls++;return goodProposal;}}});
+  const session=await(await fetch(web.origin+'/api/session')).json();
+  return (path,body,headers={})=>fetch(web.origin+'/api/engineering/'+path,{method:'POST',headers:{Origin:web.origin,'X-Eternyx-Token':session.token,'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
+ }
+ let post=await launch();
+ let r=await(await post('pipeline-prepare',missionSample('durable-http'))).json();
+ r=await(await post('pipeline-start',stepApproval(r,'START'))).json();
+ r=await(await post('pipeline-infer',stepApproval(r,'INFER'))).json();
+ assert.equal(r.state,'awaiting_validation');assert.equal(calls,1);
+ const old=stepApproval(r,'VALIDATE');
+ await web.close();web=null;journal.close();journal=null;
+ post=await launch();const status=await(await post('pipeline-status',{})).json();
+ assert.equal(status.durable,true);r=status.record;assert.equal(r.state,'awaiting_recovery');assert.equal(calls,1);
+ assert.equal((await post('pipeline-validate',old)).status,400);
+ assert.equal((await post('pipeline-recover',stepApproval(r,'RECOVER'),{Origin:'https://invalid.test'})).status,403);
+ r=await(await post('pipeline-recover',stepApproval(r,'RECOVER'))).json();assert.equal(r.state,'awaiting_validation');assert.notEqual(r.review.reviewHash,old.reviewHash);
+ r=await(await post('pipeline-validate',stepApproval(r,'VALIDATE'))).json();assert.equal(r.state,'awaiting_final');
+ r=await(await post('pipeline-finalize',stepApproval(r,'FINALIZE'))).json();assert.equal(r.state,'completed',r.error);assert.equal(calls,1);
+ const audit=await(await post('pipeline-journal',{id:r.id})).json();assert.ok(audit.entries.some(x=>x.action==='begin:recover'&&x.approvalHash));
+ const pkg=await(await post('pipeline-export',{id:r.id,resultHash:r.result.resultHash,confirmation:'EXPORT '+r.result.resultHash})).json();assert.equal(pkg.package.packageHash,r.result.packageHash);
 });

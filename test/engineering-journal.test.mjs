@@ -4,6 +4,7 @@ import {mkdtempSync,rmSync,realpathSync} from 'node:fs';
 import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
+import {spawnSync} from 'node:child_process';
 import {openEngineeringJournal} from '../src/engineering-journal.mjs';
 import {createEngineeringPipeline} from '../src/engineering-pipeline.mjs';
 const scope={actor:'operator',tenant:'local'};
@@ -70,4 +71,27 @@ test('consumed approval intent is durable and cancellation remains terminal',t=>
  const {open}=setup(t);let j=open(),p=engine(j);let r=p.prepare(scope,request());
  r=p.start(scope,approve(r,'START'));r=p.cancel(scope,r.id);j.close();j=open();p=engine(j);
  assert.equal(p.inspect(scope,r.id).state,'cancelled');assert.deepEqual(p.journal(scope,r.id).map(e=>e.action),['prepare','begin:start','end:start','begin:cancel','end:cancel']);
+});
+
+test('separate process exits after inference admission; reopen requires recovery without model calls',t=>{
+ const {directory,open}=setup(t);
+ const storeUrl=new URL('../src/engineering-journal.mjs',import.meta.url).href;
+ const engineUrl=new URL('../src/engineering-pipeline.mjs',import.meta.url).href;
+ const script=[
+  'import {openEngineeringJournal} from '+JSON.stringify(storeUrl)+';',
+  'import {createEngineeringPipeline} from '+JSON.stringify(engineUrl)+';',
+  'const scope='+JSON.stringify(scope)+';',
+  'const j=openEngineeringJournal({mode:"local-rehearsal",directory:process.argv[1],scope});',
+  'const p=createEngineeringPipeline({mode:"local-rehearsal",scope,journal:j,adapter:{generate(){process.exit(23);}}});',
+  'let r=p.prepare(scope,'+JSON.stringify(request('process-exit'))+');',
+  'const a=(r,verb)=>({id:r.id,reviewHash:r.review.reviewHash,confirmation:verb+" "+r.review.reviewHash});',
+  'r=p.start(scope,a(r,"START"));await p.propose(scope,a(r,"INFER"));'
+ ].join('\n');
+ const child=spawnSync(process.execPath,['--input-type=module','-e',script,directory],{encoding:'utf8',timeout:10000,maxBuffer:65536,env:{}});
+ assert.equal(child.status,23,child.stderr);
+ let calls=0;const j=open(),p=engine(j,{generate:async()=>{calls++;return good;}});
+ const h=p.history(scope);assert.equal(h.length,1);
+ let r=p.inspect(scope,h[0].id);assert.equal(r.state,'awaiting_recovery');assert.equal(calls,0);
+ r=p.recover(scope,approve(r,'RECOVER'));assert.equal(r.state,'awaiting_inference');assert.equal(r.attempt,2);assert.equal(calls,0);
+ assert.equal(r.history[0].diagnosis.kind,'interrupted_inference');
 });
