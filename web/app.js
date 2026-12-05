@@ -1,4 +1,16 @@
 const $=id=>document.getElementById(id);
+function updateMobileNavigation(){
+ const current=['#chat','#quick-launch'].includes(location.hash)?location.hash:'#home';
+ for(const link of $('mobile-nav').querySelectorAll('a')){
+  if(link.hash===current)link.setAttribute('aria-current','location');else link.removeAttribute('aria-current');
+ }
+}
+window.addEventListener('hashchange',updateMobileNavigation);
+updateMobileNavigation();
+$('launcher-customize').addEventListener('click',()=>{
+ $('personalization').parentElement.open=true;
+ $('theme').focus();
+});
 let token=null,pending=null,busy=false,planningEnabled=false,memoryEnabled=false,memoryBusy=false,retaining=false,history=[],selectedMemory=new Map(),chatEnabled=false,chatTurns=[];
 import {normalizeHistory,appendHistory} from './history.js';
 function persistHistory(){

@@ -84,6 +84,30 @@ test('Chrome operator reviews, authorizes and cancels at desktop and phone width
       await wait("return document.querySelector('#review').textContent.includes('\"cancelled\"')");
       assert.equal(await script("return document.querySelector('#approve').disabled"),true);
     }
+    // Check the launcher after the existing desktop/phone operations run.
+    for(const [width,columns] of [[1280,4],[390,2]]){
+      await command(session+'/window/rect','POST',{width,height:850});
+      await command(session+'/url','POST',{url:web.origin});
+      await wait("return document.querySelector('#connection')?.textContent === 'Online'");
+      assert.equal(await script("return getComputedStyle(document.querySelector('.launcher-grid')).gridTemplateColumns.split(' ').length"),columns);
+      assert.equal(await script("const nav=document.querySelector('.launcher-grid');return nav.scrollWidth<=nav.clientWidth"),true);
+      await activate('#launcher-customize',true);
+      assert.equal(await script("return document.querySelector('#personalization').parentElement.open && document.activeElement.id==='theme'"),true);
+      assert.equal(await script("return getComputedStyle(document.querySelector('.mobile-nav')).display"),width===390?'grid':'none');
+      if(width===390){
+        assert.equal(await script("const shell=document.querySelector('.shell'),nav=document.querySelector('.mobile-nav'); return shell.getBoundingClientRect().bottom <= nav.getBoundingClientRect().top && [...nav.querySelectorAll('a span')].every(el=>getComputedStyle(el).display!=='none')"),true);
+        await activate('.mobile-nav a[href="#chat"]');
+        await wait("return document.querySelector('.mobile-nav [aria-current]')?.hash==='#chat'");
+        await activate('.mobile-nav a[href="#home"]');
+        await wait("return document.querySelector('.mobile-nav [aria-current]')?.hash==='#home'");
+        await activate('.mobile-nav a[href="#quick-launch"]');
+        await wait("return document.querySelector('.mobile-nav [aria-current]')?.hash==='#quick-launch'");
+      }
+      await activate('.launcher a[href="#chat"]',true);
+      assert.equal(await script("return location.hash"),'#chat');
+      await activate('.launcher a[href="/operations"]',true);
+      await wait("return document.querySelector('#status')?.textContent === 'Local runtime ready.'");
+    }
     // Exercise actual cycle controls in the same browser session. Never retry
     // assertions. A new server issues a new local session token after reopening.
     await command(session+'/window/rect','POST',{width:1280,height:850});
