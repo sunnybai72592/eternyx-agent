@@ -10,6 +10,9 @@ import {compareRecordings} from './reasoning-benchmark.mjs';
 import {runComparisonConsole} from './comparison-console.mjs';
 import {acceptCognitiveLifecycle} from './cognitive-acceptance.mjs';
 import {acceptSpecialistLifecycle} from './specialist-acceptance.mjs';
+import {createGovernedRuntime} from './governed-runtime.mjs';
+import {createAutonomyRuntime} from './autonomy-runtime.mjs';
+import {randomBytes} from 'node:crypto';
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
  let queue=null,server=null,checks=[];
@@ -70,7 +73,41 @@ export async function acceptLocalRelease(){
    const history=[];await runComparisonConsole(['inspect',ledger,src,out,'report.json',result.id,'a.txt','b.txt'],{write:line=>history.push(JSON.parse(line))});
    assert.equal(history[0].receiptVerified,true);pass('durable-comparison-deliverable',t);
   }else checks.push({id:'durable-comparison-deliverable',state:'skipped',reason:'Linux local acceptance required'});
-  t=start();assert.equal((await acceptCognitiveLifecycle(dir)).state,'passed');pass('persistent-cognitive-decision-lifecycle',t);
+   t=start();assert.equal((await acceptCognitiveLifecycle(dir)).state,'passed');pass('persistent-cognitive-decision-lifecycle',t);
+   t=start();{
+    // The governance plane is exercised with an ephemeral key and disposable
+    // stores. A denial is part of the acceptance: an unauthorized caller must
+    // not be able to execute, and the audit chain must verify afterwards.
+    const key=randomBytes(32),governed=createGovernedRuntime({key,ledgerPath:join(dir,'governance.sqlite'),auditPath:join(dir,'governance-audit.sqlite')});
+    try{
+     const contract={mission_id:'11111111-2222-4333-8444-555555555555',objective:'Reconcile totals',owner_id:'release-operator',autonomy_level:2,execution_mode:'bounded',authorized_tools:['math.sum'],authorized_resources:['local-compute'],constraints:{maximum_cost_usd:1,maximum_parallel_workers:1,production_access:false,external_transactions:false},approval_required:true,verification_required:true,checkpointing_enabled:false,status:'planned'};
+     const mission={objective:'Reconcile totals',tasks:[{id:'a',tool:'math.sum',input:{values:[1,2]}}]};
+     const issued=governed.issue({sub:'release-operator',tenant:'local',role:'operator',ttlMs:60000});
+     const result=governed.execute(issued.token,contract,mission);
+     assert.equal(result.status,'completed');assert.equal(result.costUsd,0);
+     assert.throws(()=>governed.execute(issued.token.replace(/^v1\./,'v1x.'),contract,mission),/INVALID_PRINCIPAL_TOKEN/);
+     const audit=governed.auditState();assert.equal(audit.valid,true);assert.ok(audit.entries>=1);
+    }finally{governed.close();}
+   }pass('governance-plane-identity-cost-and-audit',t);
+   t=start();{
+    // L3 delegation: a reviewed plan, real worker threads, parent-side receipt
+    // verification and an explicit denial when the role cannot delegate.
+    const key=randomBytes(32),autonomy=createAutonomyRuntime({key});
+    try{
+     const token=autonomy.issue({sub:'release-operator',tenant:'local',role:'manager',ttlMs:60000}).token;
+     const contract={mission_id:'22222222-3333-4444-8555-666666666666',objective:'Delegate reconciliation',owner_id:'release-operator',autonomy_level:3,execution_mode:'preauthorized',authorized_tools:['math.sum'],authorized_resources:['local-compute'],constraints:{maximum_cost_usd:1,maximum_parallel_workers:2,production_access:false,external_transactions:false},approval_required:false,verification_required:true,checkpointing_enabled:false,status:'approved'};
+     const plan=[{id:'a',objective:'Sum a',tasks:[{id:'a1',tool:'math.sum',input:{values:[1,2]}}]},{id:'b',objective:'Sum b',tasks:[{id:'b1',tool:'math.sum',input:{values:[3,4]}}]}];
+     const submitted=autonomy.submit(token,contract,plan);
+     await assert.rejects(()=>autonomy.execute(token,submitted.id,submitted.reviewHash),/DELEGATION_INACTIVE/);
+     autonomy.approve(token,submitted.id,submitted.reviewHash);
+     const run=await autonomy.execute(token,submitted.id,submitted.reviewHash);
+     assert.equal(run.state,'completed');assert.equal(run.parts.length,2);assert.equal(run.parallel,2);
+     assert.ok(run.parts.every(p=>p.state==='verified'));
+     const specialist=autonomy.issue({sub:'release-operator',tenant:'local',role:'specialist',ttlMs:60000}).token;
+     assert.throws(()=>autonomy.submit(specialist,contract,plan),/DELEGATION_DENIED/);
+     assert.throws(()=>autonomy.submit(token,{...contract,autonomy_level:2,execution_mode:'bounded'},plan),/AUTONOMY_DENIED/);
+    }finally{autonomy.close();}
+   }pass('delegated-l3-workforce',t);
   t=start();if(process.platform==='linux'){const specialist=await acceptSpecialistLifecycle(dir);assert.equal(specialist.state,'passed');assert.equal(specialist.checks.length,10);pass('persistent-specialist-operator-lifecycle',t);}else checks.push({id:'persistent-specialist-operator-lifecycle',state:'skipped',reason:'Linux local acceptance required'});
   return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:false,hostedExecutionVerified:false,productionReady:false,externalActions:false};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}

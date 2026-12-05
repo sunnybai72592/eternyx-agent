@@ -7,3 +7,32 @@
 - Cybersecurity actions require verified authorization, target scope and isolated execution. Financial actions require independent transactional limits and approval policy.
 - No external or privileged feature may be enabled simply because a user prompt requests it.
 - Do not deploy this local prototype as a public service. Report suspected vulnerabilities privately to the repository owner, not with public secrets or exploit data.
+
+## Agentic constitution mapping
+
+The rules below are enforced in code outside model control. Each names the module that implements it.
+
+| Article | Rule | Enforcement |
+| --- | --- | --- |
+| I | Identity is authenticated, never self-asserted. | `src/principal.mjs` — HMAC-SHA256 signed principals, constant-time verification, expiry. |
+| II | Authority comes from a role, never from a request. | `src/principal.mjs` — role capability sets; a contract cannot widen them. |
+| III | Autonomy is not privilege. | `src/principal.mjs` — L0–L5 limits and approval floors are separate from capabilities. |
+| IV | Every mission has a validated contract. | `src/mission-protocol.mjs` — exact twelve-field contract, denied on any extra or missing field. |
+| V | Scope is derived, not supplied. | `src/governed-runtime.mjs` — actor and tenant come from the verified principal. |
+| VI | Money is limited by an independent ledger. | `src/cost-ledger.mjs` — integer micro-USD, ceiling set once, never raisable. |
+| VII | Approvals are explicit where the effect is external. | `src/principal.mjs` — side-effecting capabilities always require approval except a preauthorizable set. |
+| VIII | Grants are single use, scoped and expiring. | `src/sentinel.mjs` — one-use grants, scope match, expiry, revocation. |
+| IX | History is tamper evident. | `src/audit-chain.mjs` — hash-chained, signed, append-only storage. |
+| X | Every privileged action is recorded. | `src/audit-chain.mjs` — authorization, settlement, completion and failure entries. |
+| XI | The model cannot widen its own mandate. | No module reads limits from model output; the contract is the only stated authority. |
+| XII | Denial is the default. | `deny()` helpers and explicit checks in every module; the tool registry is a private allowlist. |
+| XIII | Untrusted input is bounded before use. | Exact-key validation, length and format limits on every external field. |
+| XIV | Higher autonomy never means higher security privilege. | Level limits bound delegation only; capability remains role-bound at every level. |
+| XV | Failures are not retried into success. | Claim-before-publish and claim-before-settle ordering in the ledgers; uncertain states stay uncertain. |
+| XVI | Local-only means local-only. | `src/local-web.mjs` denies foreign origins, proxy headers and framing; the loopback bind is unchanged. |
+| XVII | Egress is denied unless it was registered. | `src/connector-transport.mjs` — locked by default, loopback origins only, path allowlist, bounded response, no redirect. |
+| XVIII | A delegated worker holds no authority of its own. | `src/autonomy-worker.mjs` receives a task list only; the parent re-verifies every receipt and re-reserves the budget. |
+
+## Current limits of these guarantees
+
+The identity, cost and audit controls are real but local and single-process. The signing key is supplied by an operator and distributed by hand; there is no key rotation, no revocation list beyond expiry and no remote identity provider. The SQLite databases are plaintext and have no independent trust anchor, so an attacker with write access to the file can rewrite the money trail, and the audit chain detects but cannot prevent that. Tenant isolation is keying inside one database file, not separate databases per tenant. L3 delegation is implemented; L4 and L5 remain limits rather than behaviour, and no unattended scheduling exists. The connector transport can reach only loopback origins, so no public integration is established. These gaps are recorded in `docs/blueprint-status.md` and are not to be described as closed.

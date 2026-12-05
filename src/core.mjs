@@ -25,6 +25,31 @@ const registry = new Map([
   ...advancedTools()
 ]);
 const localPolicy = Object.freeze({ allowed: Object.freeze(['text.stats','math.sum','math.summary','text.find','data.columnTotals']), maxTasks: 8, maxCostUsd: 0 });
+// Deterministic local tools consume no billable resource, so their true cost is
+// zero. The cost model is still explicit: every tool declares a cost in
+// integer micro-USD and the mission total is checked against the policy
+// ceiling, so the ceiling is enforced rather than merely declared.
+const TOOL_COST_MICRO = Object.freeze({'text.stats':0,'math.sum':0,'math.summary':0,'text.find':0,'data.columnTotals':0});
+const MICRO = 1000000;
+// Trusted cost model for metered work. It is supplied by operator code, never
+// by a mission manifest, and it can only lower the cost of a mission.
+export function estimateMissionCost(mission, estimator) {
+  if (!mission || !Array.isArray(mission.tasks)) deny('INVALID_MISSION');
+  let micro = 0;
+  for (const task of mission.tasks) {
+    const base = TOOL_COST_MICRO[task?.tool];
+    if (base === undefined) deny('TOOL_DENIED');
+    micro += base;
+  }
+  if (estimator !== undefined) {
+    if (typeof estimator !== 'function') deny('INVALID_COST_ESTIMATOR');
+    const extra = estimator(mission);
+    if (typeof extra !== 'number' || !Number.isFinite(extra) || extra < 0) deny('INVALID_COST_ESTIMATE');
+    micro += Math.round(extra * MICRO);
+  }
+  if (!Number.isSafeInteger(micro)) deny('INVALID_COST_ESTIMATE');
+  return Object.freeze({micro, usd: micro / MICRO});
+}
 export function validateMission(m) {
   if (!exact(m,['objective','tasks']) || !bounded(m.objective,2000) || !Array.isArray(m.tasks) || m.tasks.length < 1 || m.tasks.length > localPolicy.maxTasks) deny('INVALID_MISSION');
   const seen = new Set();
@@ -34,18 +59,21 @@ export function validateMission(m) {
     if (!localPolicy.allowed.includes(task.tool) || !registry.has(task.tool)) deny('TOOL_DENIED');
     if (!registry.get(task.tool).validate(task.input)) deny('INVALID_INPUT');
   }
+  // The declared ceiling is a limit that is read, not a field that is ignored.
+  if (estimateMissionCost(m).usd > localPolicy.maxCostUsd) deny('COST_LIMIT_EXCEEDED');
   return true;
 }
 function executeAuthorized(mission, authorization) {
   const missionId = randomUUID();
   const receipts = [];
+  const cost = estimateMissionCost(mission);
   for (const task of mission.tasks) {
     const tool = registry.get(task.tool);
     const output = tool.run(task.input);
     if (!tool.verify(task.input, output)) deny('VERIFICATION_FAILED');
     receipts.push({taskId:task.id, tool:task.tool, inputHash:digest(task.input), outputHash:digest(output), output, status:'verified'});
   }
-  return {missionId, objective:mission.objective, status:'completed', mode:'local-deterministic', costUsd:0, authorization, receipts};
+  return {missionId, objective:mission.objective, status:'completed', mode:'local-deterministic', costUsd:cost.usd, authorization, receipts};
 }
 
  

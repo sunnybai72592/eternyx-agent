@@ -108,3 +108,21 @@ Purpose-bound model routing, reviewed objective planning and signed offline Univ
 
 ## Persistent objectives and workforce
 Dedicated default-locked SQLite objective queue with durable exact approvals, priority claims, real fixed workers and interruption recovery. See [objective queue](docs/objective-queue.md). No automatic retry or hosted execution.
+
+## Authenticated principal authority
+Signed, expiring principals with role-bound capability sets and L0–L5 limits, replacing self-asserted actor and tenant labels. See [principal authority](docs/principal-authority.md). No remote identity provider, key rotation or revocation list.
+
+## Mission contract and cost enforcement
+Validated blueprint mission contracts with an independent integer micro-USD ledger whose ceiling is set once and never raised. See [mission protocol](docs/mission-protocol.md). No hosted spend and no external transactions.
+
+## Tamper-evident audit chain
+Append-only, hash-chained and signed record of authorization, settlement, completion and failure. See [audit chain](docs/audit-chain.md). No external anchoring and plaintext storage.
+
+## Governed runtime
+One execution path combining a verified principal, a validated contract, a reserved budget, a single-use grant and the audit trail. See [governed runtime](docs/governed-runtime.md). Local only; L3–L5 remain limits rather than unattended scheduling.
+
+## Connector transport
+Real outbound calls to operator-registered loopback origins, under a verified principal, with reviewed writes, derived idempotency keys, bounded responses and recorded receipts. See [connector transport](docs/connector-transport.md). No public egress, credentials or remote integration.
+
+## Delegation runtime (L3)
+Real multi-worker delegation under a reviewed plan, with a verified principal, a reserved budget and parent-side re-verification of every worker receipt. See [autonomy runtime](docs/autonomy-runtime.md). L4 and L5 remain limits rather than behaviour.

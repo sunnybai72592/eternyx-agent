@@ -9,6 +9,11 @@ Core (reasoning/planning), Executive (objectives), Workforce (delegation), Execu
 ## Initial vertical slice
 CLI -> strict manifest validation -> private allowlisted tool registry -> deterministic sequential execution -> output-specific verification -> in-memory result receipts. No identity claims, persistence, or external tools. The example objective is not interpreted by an AI. Future model output must be parsed as untrusted data. Hashes aid comparison but are not tamper-proof logs.
 
+## Governance spine
+A separate control plane sits between a caller and the tool registry. `src/principal.mjs` establishes who the caller is (signed, expiring, role-bound). `src/mission-protocol.mjs` establishes what the caller may attempt (a validated contract bounded by the principal's autonomy level). `src/cost-ledger.mjs` establishes what the attempt may spend (integer micro-USD against a ceiling set once). `src/audit-chain.mjs` establishes what actually happened (append-only, hash-chained, signed). `src/sentinel.mjs` establishes which single attempt may run now (one-use, scoped, expiring). `src/governed-runtime.mjs` composes them in a fixed order so that no step can widen the next.
+
+The control plane is deliberately outside model control. No module reads a limit, a capability or an identity from model output; the mission contract is the only artifact that states an intent to be authorized.
+
 ## Future work and gates
 - Model gateway: explicit providers, validated outputs, limits and actual inference tests.
 - Persistent runtime: durable state, ownership, authorization, restart recovery and concurrency tests.
