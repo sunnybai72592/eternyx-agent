@@ -7,8 +7,8 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 const sample=eventId=>({eventId,spec:{title:'Synthetic stock',items:[{id:'old',label:'Pipe',quantity:3}]},operations:[{operation:'create',id:'new',label:'Valve',quantity:5},{operation:'update',id:'new',label:'Valve',quantity:8,expectedRevision:1},{operation:'delete',id:'old',expectedRevision:1}]});
 const approve=r=>({id:r.id,reviewHash:r.reviewHash,confirmation:'APPROVE '+r.reviewHash});
-async function fixture(t,engineeringEnabled=false,engineeringRegistry=null){
- const web=await startLocalWeb({port:0,engineeringEnabled,engineeringRegistry});t.after(()=>web.close());
+async function fixture(t,engineeringEnabled=false,engineeringRegistry=null,engineeringPipelineAdapter=null){
+ const web=await startLocalWeb({port:0,engineeringEnabled,engineeringRegistry,engineeringPipelineAdapter});t.after(()=>web.close());
  const session=await(await fetch(web.origin+'/api/session')).json();
  const post=(path,body,headers={})=>fetch(web.origin+'/api/engineering/'+path,{method:'POST',headers:{Origin:web.origin,'X-Eternyx-Token':session.token,'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
  return {web,post,session};
@@ -190,4 +190,51 @@ test('registry is separately opt-in and blocked projects cannot prepare publicat
  const {post}=await fixture(t,true,registryFixture(t)),q=projectSample('blocked-registry');q.changes[0].content='export const count = ;';
  const r=await(await post('prepare-project',q)).json();await post('execute',approve(r));
  assert.equal((await post('registry-publish-preview',{id:r.id,reviewHash:r.reviewHash})).status,400);
+});
+
+const missionSample=eventId=>({eventId,projectId:'pipeline-sample',revision:1,objective:'Update count',files:[{path:'src/count.mjs',content:'export const count = 1;\n'},{path:'docs/notes.md',content:'Unselected fixture'}],stages:[{id:'count',objective:'Update count to 2',paths:['src/count.mjs'],dependsOn:[],assertions:[{id:'new-count',path:'src/count.mjs',kind:'contains',value:'count = 2'}]}]});
+const stepApproval=(r,verb)=>({id:r.id,reviewHash:r.review.reviewHash,confirmation:verb+' '+r.review.reviewHash});
+const goodProposal=JSON.stringify({changes:[{path:'src/count.mjs',content:'export const count = 2;\n'}]});
+test('engineering pipeline HTTP review, selected-source inference, final validation and verified export',async t=>{
+ const calls=[],{post}=await fixture(t,true,null,{generate:async request=>{calls.push(request);return goodProposal;}});
+ let r=await(await post('pipeline-prepare',missionSample('one'))).json();assert.equal(r.state,'awaiting_plan');assert.equal(calls.length,0);
+ assert.equal((await post('prepare',sample('blocked-by-pipeline'))).status,400);
+ assert.equal((await post('pipeline-start',{...stepApproval(r,'START'),confirmation:'wrong'})).status,400);
+ r=await(await post('pipeline-start',stepApproval(r,'START'))).json();assert.equal(r.state,'awaiting_inference');assert.equal(calls.length,0);
+ assert.equal((await post('pipeline-infer',stepApproval(r,'INFER'),{Origin:'https://invalid.test'})).status,403);
+ r=await(await post('pipeline-infer',stepApproval(r,'INFER'))).json();assert.equal(r.state,'awaiting_validation');assert.equal(calls.length,1);
+ assert.deepEqual(JSON.parse(calls[0].projectContext).map(f=>f.path),['src/count.mjs']);
+ assert.equal((await(await post('pipeline-status',{})).json()).record.review.reviewHash,r.review.reviewHash);
+ r=await(await post('pipeline-validate',stepApproval(r,'VALIDATE'))).json();assert.equal(r.state,'awaiting_final');
+ r=await(await post('pipeline-finalize',stepApproval(r,'FINALIZE'))).json();assert.equal(r.state,'completed',r.error);
+ const e={id:r.id,resultHash:r.result.resultHash,confirmation:'EXPORT '+r.result.resultHash};
+ assert.equal((await post('pipeline-export',{...e,confirmation:'wrong'})).status,400);
+ const output=await(await post('pipeline-export',e)).json();assert.equal(output.package.packageHash,r.result.packageHash);assert.equal(output.receipt.published,false);
+ const h=await(await post('pipeline-status',{})).json();assert.equal(h.history[0].state,'completed');
+ assert.equal((await(await post('pipeline-select',{id:r.id})).json()).result.resultHash,r.result.resultHash);
+ assert.equal((await post('prepare',sample('after-pipeline'))).status,200);
+});
+test('pipeline is independently locked, cannot replace ordinary pending review',async t=>{
+ const locked=await fixture(t,true);
+ assert.equal((await(await locked.post('pipeline-status',{})).json()).enabled,false);
+ assert.equal((await locked.post('pipeline-prepare',missionSample('locked'))).status,400);
+ const {post}=await fixture(t,true,null,{generate:async()=>goodProposal});
+ const ordinary=await(await post('prepare',sample('pending'))).json();
+ assert.equal((await post('pipeline-prepare',missionSample('blocked'))).status,400);
+ await post('cancel',{id:ordinary.id});
+ assert.equal((await post('pipeline-prepare',missionSample('ready'))).status,200);
+});
+test('cancelled inference drains before another shared engineering review is admitted',async t=>{
+ let resolve,entered;const started=new Promise(r=>{entered=r;});
+ const {post}=await fixture(t,true,null,{generate:()=>{entered();return new Promise(r=>{resolve=r;});}});
+ let r=await(await post('pipeline-prepare',missionSample('cancel'))).json();
+ r=await(await post('pipeline-start',stepApproval(r,'START'))).json();
+ const work=post('pipeline-infer',stepApproval(r,'INFER'));await started;
+ try{
+  assert.equal((await(await post('pipeline-cancel',{id:r.id})).json()).state,'cancelled');
+  assert.equal((await(await post('pipeline-status',{})).json()).pending,true);
+  assert.equal((await post('prepare',sample('still-draining'))).status,400);
+ }finally{resolve(goodProposal);}
+ assert.equal((await(await work).json()).state,'cancelled');
+ assert.equal((await post('prepare',sample('drained'))).status,200);
 });
