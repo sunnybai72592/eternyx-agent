@@ -57,7 +57,22 @@ export async function acceptLocalRelease(){
   const done=(await post('queue/dispatch',{confirmation:'DISPATCH_NEXT_APPROVED'})).record;
   assert.equal(done.state,'completed');assert.equal(done.result.tasks[0].receipt.output.sum,45);assert.equal(done.result.externalActions,false);
   assert.equal((await post('queue/dispatch',{confirmation:'DISPATCH_NEXT_APPROVED'})).record,null);
-  assert.deepEqual((await post('queue/list',{})).records[0],done);pass('persistent-review-restart-and-worker',t);
+   assert.deepEqual((await post('queue/list',{})).records[0],done);pass('persistent-review-restart-and-worker',t);
+   t=start();
+   {
+    // The cancellation ledger must distinguish a request from its
+    // acknowledgement, so an operator can never read an interrupted run as a
+    // confirmed cancellation.
+    const pending=await post('queue/submit',{eventId:'ledger',priority:1,mission:catalog.examples['compute.mission']});
+    assert.deepEqual((await post('queue/cancellations',{})).records.filter(r=>r.id===pending.id),[]);
+    await post('queue/approve',{id:pending.id,reviewHash:pending.reviewHash,confirmation:'APPROVE '+pending.reviewHash});
+    await post('queue/cancel',{id:pending.id});
+    const ledger=(await post('queue/cancellations',{})).records.filter(r=>r.id===pending.id);
+    assert.equal(ledger.length,1);assert.equal(ledger[0].state,'acknowledged');
+    assert.equal(typeof ledger[0].acknowledgedAt,'number');
+    assert.equal((await post('queue/list',{})).records.find(r=>r.id===pending.id).state,'cancelled');
+   }
+   pass('durable-cancellation-ledger',t);
   t=start();const benchmark=await compareRecordings(readFileSync(new URL('../examples/planning-replay.json',import.meta.url),'utf8'));assert.equal(benchmark.candidatePasses,8);assert.equal(benchmark.baselinePasses,7);assert.equal(benchmark.decision,'eligible-for-review');pass('synthetic-reasoning-regression',t);
   t=start();
   if(process.platform==='linux'){

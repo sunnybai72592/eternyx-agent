@@ -65,6 +65,10 @@ test('expired approvals and clock rollback across process reopen fail closed',as
 test('cancelled reviews remain terminal and cannot be requeued',async t=>{
  const {q,reopen}=fixture(t);const r=q.submit(req());q.approve(approval(r));q.cancel(r.id);
  const second=reopen().scope(owner);assert.equal(second.submit(req()).state,'cancelled');assert.equal(await second.dispatchNext(),null);assert.throws(()=>second.approve(approval(r)),/INACTIVE/);
+ // A pre-claim cancellation never started a worker, so it is confirmed at once.
+ const ledger=second.cancellation(r.id);
+ assert.equal(ledger.state,'acknowledged');
+ assert.equal(typeof ledger.acknowledgedAt,'number');
 });
 test('actual abrupt process exit after claim leaves durable interruption, never automatic retry',async t=>{
  let time=1000;const {q,path}=fixture(t,{clock:()=>time});const r=q.submit(req());q.approve(approval(r));

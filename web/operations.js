@@ -47,7 +47,30 @@ function select(type,record){selected={type,record};$('confirm').checked=false;q
 async function post(path,body){const encoded=JSON.stringify(body);if(new TextEncoder().encode(encoded).length>65536)throw Error('Request exceeds 64 KiB');const r=await fetch('/api/operations/'+path,{method:'POST',headers:{'Content-Type':'application/json','X-Eternyx-Token':token},body:encoded});const v=await r.json();if(!r.ok)throw Error(v.error||'REQUEST_FAILED');return v;}
 async function action(fn){if(busy||!token)return;busy=true;controls();try{await fn();show('status','Operation returned. Inspect its state and receipt.');}catch(e){$('confirm').checked=false;queueApprovalInput.value='';if(selected?.type==='cycle'){selected=null;show('review','Cycle state uncertain. Refresh history and inspect the exact record before authorizing again.');show('result','No selected cycle receipt.');}show('status',e.message); }finally{busy=false;controls();}}
 const eventId=()=>crypto.randomUUID();
-async function refreshQueue(){const {records}=await post('queue/list',{});const list=$('queue-list');list.replaceChildren();for(const r of records){const box=document.createElement('div');box.className='summary-item';const t=document.createElement('strong');t.textContent=r.manifest.graph.objective;const p=document.createElement('p');p.textContent=r.state+' · priority '+r.manifest.priority;const b=document.createElement('button');b.textContent='Inspect';b.type='button';b.className='secondary';b.addEventListener('click',()=>select('queue',r));box.append(t,p,b);list.append(box);}if(selected?.type==='queue'){const current=records.find(r=>r.id===selected.record.id);if(current)select('queue',current);}controls();}
+async function refreshQueue(){
+ const [{records},{records:cancellations}]=await Promise.all([post('queue/list',{}),post('queue/cancellations',{})]);
+ const ledger=new Map(cancellations.map(c=>[c.id,c]));
+ const list=$('queue-list');list.replaceChildren();
+ for(const r of records){
+  const box=document.createElement('div');box.className='summary-item';
+  const t=document.createElement('strong');t.textContent=r.manifest.graph.objective;
+  const p=document.createElement('p');p.textContent=r.state+' · priority '+r.manifest.priority;
+  const cancellation=ledger.get(r.id);
+  if(cancellation){
+   const c=document.createElement('p');c.className='queue-cancellation';
+   c.dataset.state=cancellation.state;
+   c.textContent='Cancellation '+cancellation.state+(cancellation.acknowledgedAt?' · acknowledged':' · not acknowledged');
+   box.append(t,p,c);
+  }else box.append(t,p);
+  const b=document.createElement('button');b.textContent='Inspect';b.type='button';b.className='secondary';
+  b.addEventListener('click',()=>select('queue',withCancellation(r,cancellation)));
+  box.append(b);list.append(box);
+ }
+ if(selected?.type==='queue'){const current=records.find(r=>r.id===selected.record.id);if(current)select('queue',withCancellation(current,ledger.get(current.id)));}
+ controls();
+}
+// The durable cancellation ledger is separate state from the objective record.
+function withCancellation(record,cancellation){return cancellation?{...record,cancellation}:record;}
 async function refreshCycles(){
  const {records}=await post('cycles/list',{}),list=$('cycle-list');list.replaceChildren();
  for(const r of records){

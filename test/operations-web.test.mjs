@@ -9,6 +9,26 @@ test('actual durable queue approval and worker execution via HTTP',async t=>{con
 
 test('local workspace shutdown is idempotent',async t=>{const {w}=await setup(t);const first=w.close(),second=w.close();assert.equal(first,second);await first;});
 
+test('durable cancellation ledger is readable through the operations API',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'ops-cancel-'));const store=openObjectiveQueue(join(dir,'q.sqlite'),{mode:'local-rehearsal'});
+ const {w,post}=await setup(t,{queueStore:store});t.after(async()=>{await w.close();store.close();rmSync(dir,{recursive:true,force:true});});
+ const scope=store.scope({actor:'local-operator',tenant:'local'});
+ assert.deepEqual((await(await post('queue/cancellations',{})).json()).records,[]);
+ const review=await(await post('queue/submit',{eventId:'cancel-me',priority:1,mission})).json();
+ assert.equal(review.state,'awaiting_review');
+ const approved=await(await post('queue/approve',approve(review))).json();
+ assert.equal(approved.state,'approved');
+ const pending=scope.dispatchNext();
+ try{
+  assert.equal((await post('queue/cancellations',{unexpected:true})).status,400);
+  const requested=await(await post('queue/cancel',{id:review.id})).json();
+  assert.equal(requested.state,'cancelled');
+  const ledger=(await(await post('queue/cancellations',{})).json()).records;
+  assert.equal(ledger.length,1);assert.equal(ledger[0].id,review.id);assert.equal(ledger[0].state,'acknowledged');
+  assert.equal(typeof ledger[0].acknowledgedAt,'number');
+ }finally{await pending;}
+});
+
 test('every example offered by the operations catalog completes after exact review', async t => {
   const { post } = await setup(t);
   const { capabilities, examples } = await (await post('catalog', {})).json();

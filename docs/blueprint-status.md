@@ -55,6 +55,16 @@ The durable queue verified receipts at dispatch. Its read path checked stored ha
 
 This check establishes deterministic output consistency within the trusted local database. Authenticating worker identity and protecting against replacement of the entire database require an independent trust anchor. SQLite remains plaintext.
 
+## Second gap addressed after this review
+
+A cancellation was a marker on the objective row and nothing else. A request made by one store against a claim owned by another left the same durable trace as one the owning worker had already honoured, so a reader could not tell a stopped worker from a request that was never observed. The claim was still `running`, the slot was still occupied, and only the objective's error field distinguished the two cases.
+
+The queue now keeps a separate owner-scoped cancellation ledger, written in the same transaction as the request marker and before any worker can observe it. A request moves to `acknowledged` only after the owning dispatcher stopped the worker, finished cleanup and committed the terminal `cancelled` state. A request against a process that was lost is recovered as `abandoned`, never `acknowledged`, because recovery interrupts the objective rather than confirming the cancellation. A pre-claim cancellation, where no worker ever started, is acknowledged in the transaction that cancels the objective. The ledger is a foreign-key child of the objective, so a request cannot outlive its subject, and the queue schema moves to version 2 with an in-place migration from version 1.
+
+The operator view follows the storage. `/api/operations/queue/cancellations` exposes the owner-scoped ledger and the Operations workspace shows the state beside each objective, so an unacknowledged request reads differently from a confirmed one. Cancelling a claim owned by another process records a durable request instead of failing, because the browser cannot stop a worker it does not own. A real Chrome journey in `test/queue-browser.test.mjs` drives submission, exact-command approval, a cancellation request against a claim held by a second process and the later acknowledgement; the local release gate records a `durable-cancellation-ledger` check.
+
+This does not close: the ledger records that a request was made and whether a process confirmed it, not who made it or why. There is still no authenticated actor, no remote termination and no independent trust anchor, so a writer with filesystem access can still forge a request or its acknowledgement. SQLite remains plaintext and single-file.
+
 ## Order of the next acceptance work
 
 1. Run a real browser from Mission Control through review, cancellation and receipt inspection. Include keyboard navigation, mobile width and stale receipt selection.

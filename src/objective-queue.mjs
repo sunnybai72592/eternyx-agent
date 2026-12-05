@@ -116,6 +116,8 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
   }
   function cancel(id){
    return tx(()=>{const t=now();expire(owner,t);const r=requireRow(id);if(!['awaiting_review','approved'].includes(r.state))deny('OBJECTIVE_INACTIVE');
+    // No worker was ever started, so this cancellation is confirmed now.
+    db.prepare("INSERT OR IGNORE INTO cancellations(objective_id,actor,tenant,state,requested_at,acknowledged_at) VALUES(?,?,?,'acknowledged',?,?)").run(id,owner.actor,owner.tenant,t,t);
     db.prepare("UPDATE objectives SET state='cancelled',updated_at=? WHERE id=?").run(t,id);return view(row(id));});
   }
   // Request cancellation without claiming that the owning process has stopped.

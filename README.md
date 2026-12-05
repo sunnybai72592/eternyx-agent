@@ -107,7 +107,7 @@ Unified reviewed local dispatch across six analytical capabilities, including bo
 Purpose-bound model routing, reviewed objective planning and signed offline Universe status integration. See [Intelligence OS](docs/intelligence-os.md). No external provider or hosted activation.
 
 ## Persistent objectives and workforce
-Dedicated default-locked SQLite objective queue with durable exact approvals, priority claims, real fixed workers, interruption recovery and a durable cancellation ledger that distinguishes requested, acknowledged and abandoned cancellations. See [objective queue](docs/objective-queue.md). No automatic retry or hosted execution.
+Dedicated default-locked SQLite objective queue with durable exact approvals, priority claims, real fixed workers, interruption recovery and a durable cancellation ledger that distinguishes requested, acknowledged and abandoned cancellations. The ledger is readable through the operations API and shown in the local workspace. See [objective queue](docs/objective-queue.md). No automatic retry or hosted execution.
 
 ## Authenticated principal authority
 Signed, expiring principals with role-bound capability sets and L0–L5 limits, replacing self-asserted actor and tenant labels. See [principal authority](docs/principal-authority.md). No remote identity provider, key rotation or revocation list.

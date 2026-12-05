@@ -58,9 +58,20 @@ export function createOperations({clock=Date.now,queueStore=null,cycleStore=null
   if(!q)throw Error('OBJECTIVE_QUEUE_DISABLED');
   switch(path){
    case '/api/operations/queue/list':if(!exact(body,[]))deny();return {records:q.list()};
+   case '/api/operations/queue/cancellations':
+    if(!exact(body,[]))deny();
+    return {records:q.listCancellations().map(({id,state,requestedAt,acknowledgedAt})=>({id,state,requestedAt,acknowledgedAt}))};
    case '/api/operations/queue/submit':return q.submitMission(body);
    case '/api/operations/queue/approve':return q.approve(body);
-   case '/api/operations/queue/cancel':if(!exact(body,['id']))deny();return q.inspect(body.id).state==='running' ? q.cancelRunning(body.id) : q.cancel(body.id);
+   case '/api/operations/queue/cancel':{
+    if(!exact(body,['id']))deny();
+    const record=q.inspect(body.id);
+    if(record.state!=='running')return q.cancel(body.id);
+    // A running claim owned by another process cannot be stopped here. Record
+    // a durable request instead; the owning process observes it and stops.
+    try{return await q.cancelRunning(body.id);}
+    catch(e){if(e.message!=='OBJECTIVE_NOT_RUNNING_HERE')throw e;return q.requestCancellation(body.id);}
+   }
    case '/api/operations/queue/dispatch':
     if(!exact(body,['confirmation'])||body.confirmation!=='DISPATCH_NEXT_APPROVED')deny();
     if(dispatch)throw Error('OBJECTIVE_QUEUE_BUSY');
