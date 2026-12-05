@@ -51,9 +51,8 @@ export async function acceptSpecialistLifecycle(root,{invoke=localInvoke}={}){
  const matching=await run('observe-report',obs);assert.equal(matching.observation.observation,'matching-bytes');assert.equal(matching.observation.retried,false);
  writeFileSync(target,'changed externally');const changed=await run('observe-report',obs);assert.equal(changed.observation.observation,'different-bytes');
  assert.equal((await run('inspect-report',obs)).receiptConsistent,true);pass('current-byte-observation');
- const denied=await run('publish',['second',ledger,out,'second-mission-report'],false);
- assert.equal(denied.state,'declined');assert.equal(readFileSync(target,'utf8'),'changed externally');
- assert.equal((await run('cancel-report',[denied.publicationId,ledger,out])).state,'cancelled');
+ await assert.rejects(async()=>run('publish',['second',ledger,out,'second-mission-report'],false),/ARTIFACT_EXISTS/);
+ assert.equal(readFileSync(target,'utf8'),'changed externally');
  assert.equal((await run('status')).counts.completed,2);pass('no-implicit-retry-or-overwrite');
  return {state:'passed',checks,externalActions:false,productionReady:false};
 }
