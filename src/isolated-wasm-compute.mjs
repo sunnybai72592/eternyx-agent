@@ -95,6 +95,12 @@ export function inspectWasmProgram(program){
  if(!WebAssembly.validate(bytes))fail('INVALID_GENERATED_MODULE');
  return {schema:'eternyx-wasm-program-v1',...metrics,moduleHash:moduleHash(bytes),limits:limits(),requiresApproval:true};
 }
+// Trusted build tooling can export only compiler-generated modules, never supplied bytecode.
+export function buildIsolatedWasmArtifact(program){
+ const normalized=normalize(program),metadata=inspectWasmProgram(normalized);
+ return {metadata,bytes:compile(normalized)};
+}
+export function evaluateIsolatedWasmReference(program){return reference(normalize(program));}
 function runProgram(program,expectedHash){
  const bytes=compile(program);
  if(moduleHash(bytes)!==expectedHash)fail('MODULE_INTEGRITY');
