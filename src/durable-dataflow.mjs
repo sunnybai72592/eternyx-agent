@@ -1,4 +1,6 @@
 import {DatabaseSync} from 'node:sqlite';
+import {performance} from 'node:perf_hooks';
+import {createMissionTelemetry, summarizeMissionTelemetry} from './unified-mission-telemetry.mjs';
 import {createHash,randomUUID} from 'node:crypto';
 import {constants,openSync,closeSync,lstatSync,realpathSync} from 'node:fs';
 import {dirname,isAbsolute,resolve} from 'node:path';
@@ -59,11 +61,15 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
     if(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get().n!==0)deny('DURABLE_DATAFLOW_FOREIGN_DB');
     db.exec("CREATE TABLE dataflow_meta(id INTEGER PRIMARY KEY CHECK(id=1),config TEXT NOT NULL,last_ms INTEGER NOT NULL) STRICT; CREATE TABLE dataflow_runs(event_id TEXT PRIMARY KEY,manifest TEXT NOT NULL,review_hash TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('awaiting_review','running','completed','failed','cancelled','expired','interrupted')),claim_id TEXT,owner_pid INTEGER,result TEXT) STRICT; PRAGMA user_version=1; PRAGMA application_id="+APP+";");
     db.prepare('INSERT INTO dataflow_meta VALUES(1,?,0)').run(config);
-   }else if(app!==APP||![1,2,3].includes(v))deny('DURABLE_DATAFLOW_FOREIGN_DB');
+   }else if(app!==APP||!(unified?[1,2,3,4]:[1,2,3]).includes(v))deny('DURABLE_DATAFLOW_FOREIGN_DB');
    if(db.prepare('SELECT config FROM dataflow_meta WHERE id=1').get()?.config!==config)deny('DURABLE_DATAFLOW_SCOPE_OR_CONFIG');
    if(db.prepare('PRAGMA quick_check').get().quick_check!=='ok')deny('DURABLE_DATAFLOW_INTEGRITY');
    if(v<2){db.exec("CREATE TABLE dataflow_approvals(event_id TEXT PRIMARY KEY REFERENCES dataflow_runs(event_id),review_hash TEXT NOT NULL,approved_at INTEGER NOT NULL) STRICT; PRAGMA user_version=2;");}
    if(v<3){db.exec("CREATE TABLE dataflow_stop_requests(event_id TEXT PRIMARY KEY REFERENCES dataflow_runs(event_id),claim_id TEXT NOT NULL,review_hash TEXT NOT NULL,requested_at INTEGER NOT NULL) STRICT; PRAGMA user_version=3;");}
+   if(unified&&v<4){
+    if(db.prepare("SELECT count(*) AS n FROM dataflow_runs WHERE state='running'").get().n)deny('UNIFIED_TELEMETRY_UPGRADE_BUSY');
+    db.exec("CREATE TABLE mission_telemetry(event_id TEXT PRIMARY KEY REFERENCES dataflow_runs(event_id),review_hash TEXT NOT NULL,claim_id TEXT NOT NULL,dispatch_mode TEXT NOT NULL,schedule_hash TEXT,approved_at INTEGER,started_at INTEGER NOT NULL,finished_at INTEGER,elapsed_ms INTEGER,outcome TEXT NOT NULL,result_hash TEXT) STRICT; PRAGMA user_version=4;");
+   }
    if(db.prepare('PRAGMA foreign_key_check').all().length)deny('DURABLE_DATAFLOW_INTEGRITY');
   });
  }catch(e){db.close();throw e;}
@@ -85,7 +91,7 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
   const rows=db.prepare('SELECT r.*,a.review_hash AS approved_hash,a.approved_at,c.claim_id AS stop_claim,c.review_hash AS stop_hash,c.requested_at AS stop_at FROM dataflow_runs r LEFT JOIN dataflow_approvals a ON a.event_id=r.event_id LEFT JOIN dataflow_stop_requests c ON c.event_id=r.event_id ORDER BY r.rowid LIMIT 17').all();if(rows.length>MAX)deny('DURABLE_DATAFLOW_INTEGRITY');
   if(db.prepare('PRAGMA foreign_key_check').all().length)deny('DURABLE_DATAFLOW_INTEGRITY');
   let running=0;
-  return rows.map(r=>{
+  const records=rows.map(r=>{
    const m=parse(r.manifest,131072),result=r.result===null?null:parse(r.result,262144);
    if(!exact(m,['schema','scope','eventId','createdAt','expiresAt','dataflow'])||m.schema!==reviewSchema||!equal(m.scope,owner)||m.eventId!==r.event_id||!label(m.eventId)||!int(m.createdAt,0,t)||m.expiresAt!==m.createdAt+TTL||hash(m)!==r.review_hash||!states.includes(r.state)||(r.state==='completed')!==(result!==null))deny('DURABLE_DATAFLOW_INTEGRITY');
    if(!equal(m.dataflow,compile({eventId:m.eventId,plan:m.dataflow?.plan,...(unified?{kind:kindOf(m.dataflow)}:{})})))deny('DURABLE_DATAFLOW_INTEGRITY');
@@ -99,6 +105,8 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
    if(r.stop_claim===null&&(r.stop_hash!==null||r.stop_at!==null))deny('DURABLE_DATAFLOW_STOP_INTEGRITY');
    return {eventId:r.event_id,manifest:m,reviewHash:r.review_hash,state:queued?'approved':r.state,approvedAt:r.approved_at,claimId:r.claim_id,ownerPid:r.owner_pid,stopRequestedAt:r.stop_at,result};
   });
+  if(unified)createMissionTelemetry(db,records,t);
+  return records;
  }
  function refresh(t){
   const rows=checked(t);
@@ -156,6 +164,7 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
    const id=randomUUID();
    if(queued)db.prepare('DELETE FROM dataflow_approvals WHERE event_id=?').run(r.eventId);
    db.prepare("UPDATE dataflow_runs SET state='running',claim_id=?,owner_pid=? WHERE event_id=?").run(id,process.pid,r.eventId);
+   if(unified)db.prepare("INSERT INTO mission_telemetry VALUES(?,?,?,?,?,?,?,NULL,NULL,'running',NULL)").run(r.eventId,r.reviewHash,id,schedule?'reviewed-schedule':queued?'fifo':'direct',schedule?.scheduleHash??null,queued?r.approvedAt:null,t);
    return {record:{id,manifest:r.manifest,started:t}};
   });
  }
@@ -179,7 +188,7 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
  }
  async function runClaim(claim){
   const eventId=claim.manifest.eventId;
-  active=true;let child,done,timer,supervisionFailed=false;
+  active=true;const monotonicStart=performance.now();let child,done,timer,supervisionFailed=false;
   try{
    let observed=claim.started;
    const deadlineClock=()=>{const t=clock();if(!int(t,observed,claim.manifest.expiresAt-1))deny('DURABLE_DATAFLOW_DEADLINE');observed=t;return t;};
@@ -205,6 +214,10 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
     if(r.stopRequestedAt!==null)state='cancelled';
     else if(t>=r.manifest.expiresAt)state='expired';
     else if(!supervisionFailed&&done.state==='completed'&&verify(r.manifest.dataflow,done.result,owner)){state='completed';result=receipt(r.manifest,done.result);}
+    if(unified){
+     const elapsed=Math.max(0,Math.ceil(performance.now()-monotonicStart));
+     if(db.prepare('UPDATE mission_telemetry SET finished_at=?,elapsed_ms=?,outcome=?,result_hash=? WHERE event_id=? AND claim_id=? AND outcome=\'running\'').run(t,elapsed,state,result?.resultHash??null,r.eventId,claim.id).changes!==1)deny('UNIFIED_TELEMETRY_CLAIM_LOST');
+    }
     db.prepare('DELETE FROM dataflow_stop_requests WHERE event_id=?').run(r.eventId);
     db.prepare('UPDATE dataflow_runs SET state=?,claim_id=NULL,owner_pid=NULL,result=? WHERE event_id=?').run(state,result===null?null:encode(result,262144),r.eventId);
     return view(checked(t).find(x=>x.eventId===r.eventId));
@@ -235,6 +248,7 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
    const t=now(),r=refresh(t).find(x=>x.eventId===q.eventId);
    if(!r||r.state!=='running')return {error:'DURABLE_DATAFLOW_INACTIVE'};
    if(active||!absent(r.ownerPid))return {error:'DURABLE_DATAFLOW_OWNER_LIVE'};
+   if(unified&&db.prepare("UPDATE mission_telemetry SET finished_at=?,outcome='interrupted' WHERE event_id=? AND claim_id=? AND outcome='running'").run(t,r.eventId,r.claimId).changes!==1)deny('UNIFIED_TELEMETRY_CLAIM_LOST');
    db.prepare('DELETE FROM dataflow_stop_requests WHERE event_id=?').run(r.eventId);
    db.prepare("UPDATE dataflow_runs SET state='interrupted',claim_id=NULL,owner_pid=NULL WHERE event_id=?").run(r.eventId);
    return {record:view(checked(t).find(x=>x.eventId===q.eventId))};
@@ -247,5 +261,6 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
   for(const state of ['awaiting_review','approved','running','completed','failed','cancelled','expired','interrupted'])counts[state]=rows.filter(r=>r.state===state).length;
   return {retained:rows.length,capacity:MAX,remaining:MAX-rows.length,counts,byKind:{native:rows.filter(r=>r.kind==='native').length,conditional:rows.filter(r=>r.kind==='conditional').length},stopRequested:rows.filter(r=>r.stopRequestedAt!==undefined).length,maxConcurrentMissions:1,automaticRetry:false};
  }
- return Object.freeze({prepare,approve,execute,dispatchNext,inspect,list:()=>tx(()=>refresh(now()).map(view)),summaries,cancel,requestStop,recover,close,...(unified?{status,previewSchedule,dispatchScheduled}:{})});
+ function telemetry(){return tx(()=>{const t=now(),rows=refresh(t);return summarizeMissionTelemetry(createMissionTelemetry(db,rows,t),rows,owner);});}
+ return Object.freeze({prepare,approve,execute,dispatchNext,inspect,list:()=>tx(()=>refresh(now()).map(view)),summaries,cancel,requestStop,recover,close,...(unified?{status,previewSchedule,dispatchScheduled,telemetry}:{})});
 }
