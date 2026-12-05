@@ -317,3 +317,76 @@ test('offline verifier checks exported sample and totals against independent app
   assert.equal(cli.status,0,cli.stderr);assert.deepEqual(JSON.parse(cli.stdout),report);
  }
 });
+
+test('custom graph admits only typed backward dependencies and binds arbitrary task IDs to actual upstream receipts',async t=>{
+ const f=fixture(t);
+ for(const name of ['002-reconcile-totals.sql','003-text-analysis.sql','004-combined-mission.sql'])f.db().exec(readFileSync(new URL('../staging/'+name,import.meta.url),'utf8'));
+ const input={objective:'Check two independent totals',tasks:[
+  {id:'alpha',tool:'math.sum',input:{values:[2,3]},dependsOn:[]},
+  {id:'beta',tool:'math.sum',input:{values:[4,5]},dependsOn:[]},
+  {id:'verify-beta',tool:'math.compare-total',input:{expected:9},dependsOn:['beta']},
+  {id:'verify-alpha',tool:'math.compare-total',input:{expected:6},dependsOn:['alpha']},
+  {id:'report',tool:'mission.summarize-checks',input:{},dependsOn:['verify-beta','verify-alpha']}
+ ]};
+ assert.equal((await f.request('prepare',input)).status,503);
+ f.db().exec(readFileSync(new URL('../staging/005-composed-mission.sql',import.meta.url),'utf8'));
+ for(const change of [
+  x=>x.tasks[0].dependsOn=['beta'],x=>x.tasks[1].id='alpha',
+  x=>x.tasks[2].dependsOn=['missing'],x=>x.tasks[2].dependsOn=['beta','beta'],
+  x=>x.tasks[2].tool='shell',x=>x.tasks[2].tool='text.compare-words',
+  x=>x.tasks[4].dependsOn=['alpha'],x=>x.tasks[0].input.extra=true,
+  x=>x.tasks.push(...x.tasks.slice(0,2)),x=>x.objective=''
+ ]){
+  const bad=structuredClone(input);change(bad);
+  assert.equal((await f.request('prepare',bad)).status,400);
+ }
+ const prepared=await f.request('prepare',input);assert.equal(prepared.status,201);
+ const job=await prepared.json();assert.deepEqual(job.manifest.graph,input);
+ assert.equal((await f.request('approve',review(job),actor(neighbor))).status,404);
+ const update=f.db().prepare('UPDATE agent_stage_jobs SET composed_input=? WHERE id=?');
+ const changed=structuredClone(input);changed.tasks[2].input.expected=8;
+ update.run(JSON.stringify(changed),job.id);assert.equal((await f.request('approve',review(job))).status,503);
+ update.run(JSON.stringify(input),job.id);
+ assert.equal((await f.request('approve',review(job))).status,200);
+ assert.equal((await f.request('approve',review(job))).status,409);
+ await f.worker().scheduled(cron,f.env);f.reopen();
+ const done=await (await f.request('inspect',{id:job.id})).json();
+ assert.equal(done.state,'completed');
+ assert.deepEqual(done.result.tasks.map(x=>x.receipt.output),[
+  {sum:5},{sum:9},{actual:9,expected:9,difference:0,matches:true},
+  {actual:5,expected:6,difference:-1,matches:false},{checks:[{id:'verify-beta',matches:true},{id:'verify-alpha',matches:false}],allMatch:false}
+ ]);
+ const expectedHash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify({expected:9,dependency:done.result.tasks[1].receipt.outputHash})))),b=>b.toString(16).padStart(2,'0')).join('');
+ assert.equal(done.result.tasks[2].receipt.inputHash,expectedHash);
+ f.env.STAGING_PHASE='evidence';delete f.env.STAGING_EXPIRES_AT;
+ assert.deepEqual(await (await f.request('inspect',{id:job.id})).json(),done);
+ assert.equal((await f.request('inspect',{id:job.id},actor(neighbor))).status,404);
+ assert.equal((await f.request('prepare',input)).status,503);
+});
+
+test('offline verification covers text, combined and composed receipts with independent approval evidence',async t=>{
+ const f=fixture(t);
+ for(const name of ['002-reconcile-totals.sql','003-text-analysis.sql','004-combined-mission.sql','005-composed-mission.sql'])f.db().exec(readFileSync(new URL('../staging/'+name,import.meta.url),'utf8'));
+ const sha=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+ const inputs=[{text:'a b\r\nc\td',expectedWords:4},{values:[1,2],expected:4,text:'a b',expectedWords:2},
+ {objective:'Two sums and comparison',tasks:[
+ {id:'one',tool:'math.sum',input:{values:[3]},dependsOn:[]},{id:'two',tool:'math.sum',input:{values:[4]},dependsOn:[]},
+ {id:'check-two',tool:'math.compare-total',input:{expected:4},dependsOn:['two']},
+ {id:'report',tool:'mission.summarize-checks',input:{},dependsOn:['check-two']}]}
+ ];
+ for(const input of inputs){
+  const prep=await f.request('prepare',input);assert.equal(prep.status,201);
+  const job=await prep.json();assert.equal((await f.request('approve',review(job))).status,200);
+  await f.worker().scheduled(cron,f.env);
+  const done=await (await f.request('inspect',{id:job.id})).json();
+  const verify=x=>verifyStagingReceipt(JSON.stringify(x),job.id,job.reviewHash);
+  assert.equal(verify(done).verifiedTasks,done.result.tasks.length);
+  assert.deepEqual(verify(done).output,done.result.tasks.at(-1).receipt.output);
+  const forged=structuredClone(done);forged.result.tasks.at(-1).receipt.output={matches:true};
+  forged.result.tasks.at(-1).receipt.outputHash=sha(forged.result.tasks.at(-1).receipt.output);
+  delete forged.result.resultHash;forged.result.resultHash=sha(forged.result);
+  assert.throws(()=>verify(forged));
+  const cli=spawnSync(process.execPath,['src/staging-receipt-cli.mjs',job.id,job.reviewHash],{input:JSON.stringify(done),encoding:'utf8'});
+  assert.equal(cli.status,0,cli.stderr);
+ }
+});
