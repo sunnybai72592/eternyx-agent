@@ -9,6 +9,7 @@ import {buildPreview} from '../scripts/build-edge-preview.mjs';
 import {compareRecordings} from './reasoning-benchmark.mjs';
 import {runComparisonConsole} from './comparison-console.mjs';
 import {acceptCognitiveLifecycle} from './cognitive-acceptance.mjs';
+import {acceptSpecialistLifecycle} from './specialist-acceptance.mjs';
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
  let queue=null,server=null,checks=[];
@@ -70,6 +71,7 @@ export async function acceptLocalRelease(){
    assert.equal(history[0].receiptVerified,true);pass('durable-comparison-deliverable',t);
   }else checks.push({id:'durable-comparison-deliverable',state:'skipped',reason:'Linux local acceptance required'});
   t=start();assert.equal((await acceptCognitiveLifecycle(dir)).state,'passed');pass('persistent-cognitive-decision-lifecycle',t);
+  t=start();if(process.platform==='linux'){const specialist=await acceptSpecialistLifecycle(dir);assert.equal(specialist.state,'passed');assert.equal(specialist.checks.length,10);pass('persistent-specialist-operator-lifecycle',t);}else checks.push({id:'persistent-specialist-operator-lifecycle',state:'skipped',reason:'Linux local acceptance required'});
   return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:false,hostedExecutionVerified:false,productionReady:false,externalActions:false};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}
 }
