@@ -1,0 +1,98 @@
+{
+  "schema": "eternyx-compute-template-v1",
+  "name": "reconcile",
+  "objective": "Compute total and compare",
+  "parameters": [
+    {
+      "name": "quantity",
+      "min": 0,
+      "max": 1000
+    },
+    {
+      "name": "price",
+      "min": 0,
+      "max": 1000
+    },
+    {
+      "name": "expected",
+      "min": 0,
+      "max": 1000000
+    }
+  ],
+  "tasks": [
+    {
+      "id": "total",
+      "inputs": [
+        {
+          "param": "quantity"
+        },
+        {
+          "param": "price"
+        }
+      ],
+      "instructions": [
+        {
+          "op": "input",
+          "index": 0
+        },
+        {
+          "op": "input",
+          "index": 1
+        },
+        {
+          "op": "mul"
+        }
+      ]
+    },
+    {
+      "id": "match",
+      "inputs": [
+        {
+          "from": "total"
+        },
+        {
+          "param": "expected"
+        }
+      ],
+      "instructions": [
+        {
+          "op": "input",
+          "index": 0
+        },
+        {
+          "op": "input",
+          "index": 1
+        },
+        {
+          "op": "eq"
+        }
+      ]
+    }
+  ],
+  "outputs": [
+    {
+      "name": "total",
+      "from": "total"
+    },
+    {
+      "name": "matches",
+      "from": "match"
+    }
+  ],
+  "assertions": [
+    {
+      "name": "correct-total",
+      "output": "total",
+      "equals": {
+        "param": "expected"
+      }
+    },
+    {
+      "name": "correct-flag",
+      "output": "matches",
+      "equals": {
+        "literal": 1
+      }
+    }
+  ]
+}
