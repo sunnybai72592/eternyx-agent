@@ -2,11 +2,13 @@ import {createCrudApplicationAcceptance} from './persistent-application-acceptan
 import {createRelationalApplicationRuntime} from './relational-application-runtime.mjs';
 import {createApplicationUpgradeEngine} from './schema-migration-engine.mjs';
 import {createProjectReleaseEngine} from './project-release-engine.mjs';
+import {verifyEngineeringCheckpoint} from './engineering-registry.mjs';
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const deny=code=>{throw Error(code);};
 // Inherit the loopback server's Host, Origin, token and account-preview boundary.
 // Scope labels are fixed, not caller-provided authentication.
-export function createEngineeringAPI({enabled=false,clock=Date.now}={}){
+export function createEngineeringAPI({enabled=false,clock=Date.now,registry=null}={}){
+ if(registry!==null&&!enabled)deny('REGISTRY_LOCKED');
  if(typeof enabled!=='boolean')deny('INVALID_ENGINEERING_CONFIG');
  const scope={actor:'local-operator',tenant:'local'};
  const app=enabled?createCrudApplicationAcceptance({mode:'local-rehearsal',scope,clock}):null;
@@ -26,6 +28,49 @@ export function createEngineeringAPI({enabled=false,clock=Date.now}={}){
    return {enabled,record:app?verified(view()):null,capacity:engine?engine.status(scope):null};
   }
   if(!app)deny('ENGINEERING_DISABLED');
+  if(path==='/api/engineering/registry-list'){
+   if(!exact(body,[]))deny('ENGINEERING_REQUEST_INVALID');
+   return {enabled:!!registry,projects:registry?registry.list(scope):[]};
+  }
+  if(path.startsWith('/api/engineering/registry-')){
+   if(!registry)deny('REGISTRY_LOCKED');
+   const terminal=()=>{if(pending||['awaiting_review','running','cancelling'].includes(view()?.state))deny('ENGINEERING_REVIEW_PENDING');};
+   const need=keys=>{if(!exact(body,keys))deny('ENGINEERING_REQUEST_INVALID');};
+   const selectedPackage=()=>{
+    const r=view();
+    if(engine!==projects||r?.state!=='completed'||r.result?.release.releaseGate!=='passed'||body.id!==selected||body.reviewHash!==r.reviewHash)deny('PROJECT_RELEASE_BLOCKED');
+    return projects.exportRelease(scope,{id:r.id,reviewHash:r.reviewHash,confirmation:'EXPORT '+r.reviewHash});
+   };
+   switch(path){
+    case '/api/engineering/registry-history':
+     need(['projectId']);return {records:registry.history(scope,body.projectId)};
+    case '/api/engineering/registry-inspect':
+     need(['projectId','revision']);return registry.inspect(scope,body.projectId,body.revision);
+    case '/api/engineering/registry-compare':
+     need(['projectId','from','to']);return registry.compare(scope,body.projectId,body.from,body.to);
+    case '/api/engineering/registry-publish-preview':{
+     terminal();need(['id','reviewHash']);const pkg=selectedPackage(),p=pkg.manifest.plan;
+     const head=registry.list(scope).find(x=>x.projectId===p.projectId)??null;
+     return {projectId:p.projectId,revision:p.targetRevision,packageHash:pkg.packageHash,expectedHead:head?.packageHash??null,headRevision:head?.revision??null,reviewHash:pkg.reviewHash};
+    }
+    case '/api/engineering/registry-publish':{
+     terminal();need(['id','reviewHash','packageHash','expectedHead','confirmation']);
+     const pkg=selectedPackage();
+     if(body.packageHash!==pkg.packageHash)deny('REGISTRY_APPROVAL_REQUIRED');
+     return registry.publish(scope,{package:pkg,expectedHead:body.expectedHead,confirmation:body.confirmation});
+    }
+    case '/api/engineering/registry-checkpoint':
+     terminal();need(['projectId','expectedHead','confirmation']);return registry.checkpoint(scope,body);
+    case '/api/engineering/registry-restore-preview':{
+     terminal();need(['checkpoint']);const verified=verifyEngineeringCheckpoint(body.checkpoint,scope);
+     if(registry.list(scope).some(x=>x.projectId===verified.projectId))deny('REGISTRY_RESTORE_TARGET_EXISTS');
+     return {...verified,checkpointHash:body.checkpoint.checkpointHash};
+    }
+    case '/api/engineering/registry-restore':
+     terminal();need(['checkpoint','confirmation']);return registry.restore(scope,body);
+    default:deny('ENGINEERING_REQUEST_INVALID');
+   }
+  }
   if(path==='/api/engineering/project-history'){
    if(!exact(body,[]))deny('ENGINEERING_REQUEST_INVALID');
    return {records:projects.history(scope)};

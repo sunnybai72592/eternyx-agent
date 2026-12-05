@@ -153,6 +153,101 @@ $('project-form').addEventListener('submit',e=>{
  });
 });
 
+
+let registryEnabled=false,registryHeads=[],registryPublication=null,registryRestore=null,registryInspected=null;
+function clearRegistryPublication(){registryPublication=null;show('registry-publication','No publication prepared.');$('registry-publish-confirm').value='';}
+function clearRegistryRestore(){registryRestore=null;show('registry-restore-view','No restoration candidate verified.');$('registry-restore-confirm').value='';}
+function clearRegistryHistory(){
+ for(const id of ['registry-from','registry-to'])$(id).replaceChildren();
+ show('registry-history-view','Select a project and inspect history.');show('registry-detail','No release inspected.');
+ registryInspected=null;$('registry-checkpoint-confirm').value='';
+}
+function registryControlState(canEdit){
+ $('registry-controls').disabled=!registryEnabled||!canEdit;
+ const head=registryHeads.find(h=>h.projectId===$('registry-project').value);
+ const passing=projectRecord()?.state==='completed'&&projectRecord()?.result?.release.releaseGate==='passed';
+ $('registry-preview').disabled=!passing;
+ $('registry-publish').disabled=!registryPublication||!passing||registryPublication.reviewHash!==record?.reviewHash||$('registry-publish-confirm').value!=='PUBLISH '+registryPublication.packageHash;
+ $('registry-history-button').disabled=!head;
+ $('registry-inspect').disabled=!head||!$('registry-to').value;
+ $('registry-compare').disabled=!head||!$('registry-from').value||!$('registry-to').value;
+ $('registry-draft').disabled=!registryInspected;
+ $('registry-checkpoint').disabled=!head||$('registry-checkpoint-confirm').value!=='CHECKPOINT '+head.packageHash;
+ $('registry-restore-preview').disabled=!$('registry-restore-file').files.length;
+ $('registry-restore').disabled=!registryRestore||$('registry-restore-confirm').value!=='RESTORE '+registryRestore.report.checkpointHash;
+}
+async function refreshRegistry(){
+ clearRegistryPublication();clearRegistryRestore();clearRegistryHistory();
+ const choice=$('registry-project'),previous=choice.value;choice.replaceChildren(element('option',{value:''},'Select a project'));
+ registryEnabled=false;registryHeads=[];
+ if(!enabled){show('registry-status','Registry locked.');return;}
+ const result=await post('registry-list',{});registryEnabled=result.enabled;registryHeads=result.projects;
+ for(const h of registryHeads)choice.append(element('option',{value:h.projectId},h.projectId+' · r'+h.revision));
+ if(registryHeads.some(h=>h.projectId===previous))choice.value=previous;
+ show('registry-status',registryEnabled?'Registry ready · '+registryHeads.length+' persistent projects.':'Registry locked. Enable private registry storage in the local CLI configuration.');
+}
+function downloadRegistry(value,name){
+ const url=URL.createObjectURL(new Blob([JSON.stringify(value)+'\n'],{type:'application/json'}));
+ try{const a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();}
+ finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
+}
+$('registry-project').addEventListener('change',()=>{clearRegistryHistory();controls();});
+for(const id of ['registry-from','registry-to','registry-publish-confirm','registry-checkpoint-confirm','registry-restore-confirm'])$(id).addEventListener('input',controls);
+$('registry-history-button').addEventListener('click',()=>action(async()=>{
+ const projectId=$('registry-project').value,h=await post('registry-history',{projectId});
+ clearRegistryHistory();show('registry-history-view',h.records);
+ for(const id of ['registry-from','registry-to'])for(const row of h.records)$(id).append(element('option',{value:row.revision},'Revision '+row.revision));
+ $('registry-to').value=String(h.records.at(-1).revision);
+}));
+$('registry-inspect').addEventListener('click',()=>action(async()=>{
+ const projectId=$('registry-project').value,revision=Number($('registry-to').value);
+ const pkg=await post('registry-inspect',{projectId,revision});
+ registryInspected=pkg;show('registry-detail',pkg);
+}));
+$('registry-compare').addEventListener('click',()=>action(async()=>{
+ registryInspected=null;show('registry-detail',await post('registry-compare',{projectId:$('registry-project').value,from:Number($('registry-from').value),to:Number($('registry-to').value)}));
+}));
+$('registry-draft').addEventListener('click',()=>{
+ if(!registryInspected||$('registry-draft').disabled||$('registry-controls').disabled)return;
+ projectDraft(registryInspected.manifest.plan,true);show('registry-status','Inspected candidate loaded as draft; a new review is required.');
+});
+$('registry-preview').addEventListener('click',()=>action(async()=>{
+ const r=projectRecord();clearRegistryPublication();
+ registryPublication=await post('registry-publish-preview',{id:r.id,reviewHash:r.reviewHash});
+ show('registry-publication',registryPublication);
+}));
+$('registry-publish').addEventListener('click',()=>{
+ if($('registry-publish').disabled||$('registry-controls').disabled)return;
+ const p=registryPublication,r=projectRecord(),confirmation=$('registry-publish-confirm').value;
+ action(async()=>{
+  const result=await post('registry-publish',{id:r.id,reviewHash:r.reviewHash,packageHash:p.packageHash,expectedHead:p.expectedHead,confirmation});
+  await refreshRegistry();$('registry-project').value=result.projectId;
+  show('registry-status','Published locally · revision '+result.revision+' · '+result.packageHash);
+ });
+});
+$('registry-checkpoint').addEventListener('click',()=>action(async()=>{
+ const head=registryHeads.find(h=>h.projectId===$('registry-project').value);
+ const checkpoint=await post('registry-checkpoint',{projectId:head.projectId,expectedHead:head.packageHash,confirmation:$('registry-checkpoint-confirm').value});
+ downloadRegistry(checkpoint,'eternyx-checkpoint-'+checkpoint.checkpointHash.slice(0,12)+'.json');
+ $('registry-checkpoint-confirm').value='';show('registry-status','Verified checkpoint prepared.');
+}));
+$('registry-restore-file').addEventListener('change',()=>{clearRegistryRestore();controls();});
+$('registry-restore-preview').addEventListener('click',()=>action(async()=>{
+ clearRegistryRestore();const file=$('registry-restore-file').files[0];
+ if(!file||file.size>65536)throw Error('Use CLI for larger checkpoints');
+ const checkpoint=JSON.parse(await file.text()),report=await post('registry-restore-preview',{checkpoint});
+ registryRestore={checkpoint,report};show('registry-restore-view',report);
+}));
+$('registry-restore').addEventListener('click',()=>{
+ if($('registry-restore').disabled||$('registry-controls').disabled)return;
+ const candidate=registryRestore,confirmation=$('registry-restore-confirm').value;
+ action(async()=>{
+  const result=await post('registry-restore',{checkpoint:candidate.checkpoint,confirmation});
+  $('registry-restore-file').value='';await refreshRegistry();
+  $('registry-project').value=result.projectId;show('registry-status','Restored absent project · '+result.releases+' releases.');
+ });
+});
+
 function controls(){
  const pending=['awaiting_review','running','cancelling'].includes(record?.state);
  const canEdit=enabled&&!busy&&!uncertain&&!pending;
@@ -160,6 +255,7 @@ function controls(){
  $('designer-controls').disabled=!canEdit;
  $('upgrade-controls').disabled=!canEdit;
  $('project-controls').disabled=!canEdit;
+ registryControlState(canEdit);
  $('project-history').disabled=!canEdit;
  $('select-project').disabled=!canEdit||!$('project-history').value;
  $('restore-project').disabled=!canEdit||!projectRecord();
@@ -172,6 +268,7 @@ function controls(){
  $('export-app').disabled=!enabled||busy||uncertain||record?.state!=='completed'||(!!projectRecord()&&record.result?.release.releaseGate!=='passed');
 }
 function select(r){
+ if(record?.id!==r?.id||record?.reviewHash!==r?.reviewHash)clearRegistryPublication();
  record=r;$('confirm-app').checked=false;show('app-review',r??'No review.');
  const result=r?.state==='completed'?r.result:null;
  show('app-receipt',result??'No receipt.');
@@ -191,14 +288,14 @@ async function post(path,body){
  const v=await response.json();if(!response.ok)throw Error(v.error||'REQUEST_FAILED');return v;
 }
 async function refresh(){
- const s=await post('status',{});enabled=s.enabled;capacity=s.capacity;uncertain=false;select(s.record);
+ const s=await post('status',{});enabled=s.enabled;capacity=s.capacity;uncertain=false;select(s.record);await refreshRegistry();
  show('availability',enabled?'Enabled · synthetic local fixtures only.':'Locked. Set ETERNYX_ENGINEERING_REHEARSAL=1 before launching the local runtime.');
  show('app-status',enabled?'Engineering workspace ready.':'Application engineering disabled.');
 }
 async function action(fn){
  if(busy||!token)return;busy=true;controls();
  try{await fn();if(enabled)await refreshProjectHistory();}
- catch(e){uncertain=true;$('confirm-app').checked=false;show('app-receipt','State uncertain. Refresh before taking any further action.');$('check-list').replaceChildren();show('evidence-summary','No verified result selected.');show('app-status',e.message+' — refresh state.');}
+ catch(e){uncertain=true;clearRegistryPublication();clearRegistryRestore();clearRegistryHistory();show('registry-status','Refresh state before further registry operations.');$('confirm-app').checked=false;show('app-receipt','State uncertain. Refresh before taking any further action.');$('check-list').replaceChildren();show('evidence-summary','No verified result selected.');show('app-status',e.message+' — refresh state.');}
  finally{busy=false;controls();}
 }
 $('confirm-app').addEventListener('change',controls);
