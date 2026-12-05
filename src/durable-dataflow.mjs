@@ -31,12 +31,19 @@ function absent(pid){try{process.kill(pid,0);return false;}catch(e){if(e.code===
 // retry: a committed running claim survives a crash until explicit recovery.
 export function openDurableDataflow(path,options){return openJournal(path,options,false);}
 export function openDurableConditionalMissions(path,options){return openJournal(path,options,true);}
-function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={},conditional){
- const APP=conditional?1163152381:1163152281;
- const engine=conditional?createConditionalMission:createNativeDataflow;
- const verify=conditional?verifyConditionalResult:verifyDataflowResult;
- const reviewSchema=conditional?'eternyx-durable-conditional-v1':'eternyx-durable-dataflow-v1';
- const resultSchema=conditional?'eternyx-durable-conditional-result-v1':'eternyx-durable-dataflow-result-v1';
+export function openUnifiedMissionQueue(path,options){return openJournal(path,options,'unified');}
+function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={},variant){
+ const unified=variant==='unified',conditional=variant===true;
+ const APP=unified?1163152481:conditional?1163152381:1163152281;
+ const reviewSchema=unified?'eternyx-unified-mission-v1':conditional?'eternyx-durable-conditional-v1':'eternyx-durable-dataflow-v1';
+ const resultSchema=unified?'eternyx-unified-mission-result-v1':conditional?'eternyx-durable-conditional-result-v1':'eternyx-durable-dataflow-result-v1';
+ function kindOf(m){
+  const kind=m?.schema==='eternyx-native-dataflow-v1'?'native':m?.schema==='eternyx-conditional-v1'?'conditional':null;
+  if(!kind||(!unified&&kind!==(conditional?'conditional':'native')))deny('DURABLE_DATAFLOW_ENGINE_DENIED');
+  return kind;
+ }
+ const engineFor=k=>k==='conditional'?createConditionalMission:createNativeDataflow;
+ const verify=(m,v,scope)=>(kindOf(m)==='conditional'?verifyConditionalResult:verifyDataflowResult)(m,v,scope);
  const receipt=(m,v)=>{const b={schema:resultSchema,reviewHash:hash(m),dataflowResult:v,externalActions:false};return {...b,resultHash:hash(b)};};
  if(mode!=='local-rehearsal')deny('DURABLE_DATAFLOW_LOCKED');
  if(!exact(scope,['actor','tenant'])||!label(scope.actor)||!label(scope.tenant)||typeof clock!=='function'||!int(timeoutMs,1,30000))deny('DURABLE_DATAFLOW_CONFIG');
@@ -65,8 +72,13 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
   db.prepare('UPDATE dataflow_meta SET last_ms=? WHERE id=1').run(t);return t;
  }
  function compile(input){
-  const h=engine({mode,scope:owner,timeoutMs,clock:()=>0});
-  try{return h.prepare(owner,input).manifest;}finally{h.close();}
+  let kind=conditional?'conditional':'native',request=input;
+  if(unified){
+   if(!exact(input,['eventId','kind','plan'])||!['native','conditional'].includes(input.kind))deny('UNIFIED_MISSION_KIND_DENIED');
+   kind=input.kind;request={eventId:input.eventId,plan:input.plan};
+  }
+  const h=engineFor(kind)({mode,scope:owner,timeoutMs,clock:()=>0});
+  try{return h.prepare(owner,request).manifest;}finally{h.close();}
  }
  function checked(t){
   const rows=db.prepare('SELECT r.*,a.review_hash AS approved_hash,a.approved_at,c.claim_id AS stop_claim,c.review_hash AS stop_hash,c.requested_at AS stop_at FROM dataflow_runs r LEFT JOIN dataflow_approvals a ON a.event_id=r.event_id LEFT JOIN dataflow_stop_requests c ON c.event_id=r.event_id ORDER BY r.rowid LIMIT 17').all();if(rows.length>MAX)deny('DURABLE_DATAFLOW_INTEGRITY');
@@ -75,7 +87,7 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
   return rows.map(r=>{
    const m=parse(r.manifest,131072),result=r.result===null?null:parse(r.result,262144);
    if(!exact(m,['schema','scope','eventId','createdAt','expiresAt','dataflow'])||m.schema!==reviewSchema||!equal(m.scope,owner)||m.eventId!==r.event_id||!label(m.eventId)||!int(m.createdAt,0,t)||m.expiresAt!==m.createdAt+TTL||hash(m)!==r.review_hash||!states.includes(r.state)||(r.state==='completed')!==(result!==null))deny('DURABLE_DATAFLOW_INTEGRITY');
-   if(!equal(m.dataflow,compile({eventId:m.eventId,plan:m.dataflow?.plan})))deny('DURABLE_DATAFLOW_INTEGRITY');
+   if(!equal(m.dataflow,compile({eventId:m.eventId,plan:m.dataflow?.plan,...(unified?{kind:kindOf(m.dataflow)}:{})})))deny('DURABLE_DATAFLOW_INTEGRITY');
    if(r.state==='running'){if(++running>1||!uuid(r.claim_id)||!int(r.owner_pid,1,2147483647))deny('DURABLE_DATAFLOW_INTEGRITY');}
    else if(r.claim_id!==null||r.owner_pid!==null)deny('DURABLE_DATAFLOW_INTEGRITY');
    if(result&&(!verify(m.dataflow,result.dataflowResult,owner)||!equal(result,receipt(m,result.dataflowResult))))deny('DURABLE_DATAFLOW_RESULT');
@@ -154,7 +166,7 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
    let observed=claim.started;
    const deadlineClock=()=>{const t=clock();if(!int(t,observed,claim.manifest.expiresAt-1))deny('DURABLE_DATAFLOW_DEADLINE');observed=t;return t;};
    try{
-    child=engine({mode,scope:owner,timeoutMs,clock:deadlineClock});
+    child=engineFor(kindOf(claim.manifest.dataflow))({mode,scope:owner,timeoutMs,clock:deadlineClock});
     const p=child.prepare(owner,{eventId,plan:claim.manifest.dataflow.plan});
     if(!equal(p.manifest,claim.manifest.dataflow))deny('DURABLE_DATAFLOW_REVIEW_MISMATCH');
     const pending=child.execute(owner,{id:p.id,reviewHash:p.reviewHash,confirmation:'APPROVE '+p.reviewHash});
@@ -211,6 +223,11 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
   });
  }
  function close(){if(active)deny('DURABLE_DATAFLOW_BUSY');if(!closed){db.close();closed=true;}}
- function summaries(){return tx(()=>refresh(now()).map(r=>({eventId:r.eventId,state:r.state,reviewHash:r.reviewHash,createdAt:r.manifest.createdAt,expiresAt:r.manifest.expiresAt,approvedAt:r.approvedAt,...(r.stopRequestedAt===null?{}:{stopRequestedAt:r.stopRequestedAt}),verifiedTasks:r.result?.dataflowResult.tasks.filter(t=>!conditional||t.state==='verified').length??0,...(conditional?{skippedTasks:r.result?.dataflowResult.skippedCount??0}:{}),resultHash:r.result?.resultHash??null})));}
- return Object.freeze({prepare,approve,execute,dispatchNext,inspect,list:()=>tx(()=>refresh(now()).map(view)),summaries,cancel,requestStop,recover,close});
+ function summaries(){return tx(()=>refresh(now()).map(r=>({eventId:r.eventId,state:r.state,reviewHash:r.reviewHash,createdAt:r.manifest.createdAt,expiresAt:r.manifest.expiresAt,approvedAt:r.approvedAt,...(r.stopRequestedAt===null?{}:{stopRequestedAt:r.stopRequestedAt}),...(unified?{kind:kindOf(r.manifest.dataflow)}:{}),verifiedTasks:r.result?.dataflowResult.tasks.filter(t=>kindOf(r.manifest.dataflow)==='native'||t.state==='verified').length??0,...(conditional||unified?{skippedTasks:r.result?.dataflowResult.skippedCount??0}:{}),resultHash:r.result?.resultHash??null})));}
+ function status(){
+  const rows=summaries(),counts={};
+  for(const state of ['awaiting_review','approved','running','completed','failed','cancelled','expired','interrupted'])counts[state]=rows.filter(r=>r.state===state).length;
+  return {retained:rows.length,capacity:MAX,remaining:MAX-rows.length,counts,byKind:{native:rows.filter(r=>r.kind==='native').length,conditional:rows.filter(r=>r.kind==='conditional').length},stopRequested:rows.filter(r=>r.stopRequestedAt!==undefined).length,maxConcurrentMissions:1,automaticRetry:false};
+ }
+ return Object.freeze({prepare,approve,execute,dispatchNext,inspect,list:()=>tx(()=>refresh(now()).map(view)),summaries,cancel,requestStop,recover,close,...(unified?{status}:{})});
 }

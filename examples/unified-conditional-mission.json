@@ -1,0 +1,72 @@
+{
+  "eventId": "unified-conditional",
+  "kind": "conditional",
+  "plan": {
+    "objective": "Select a reviewed numeric branch",
+    "tasks": [
+      {
+        "id": "a",
+        "kind": "literal",
+        "tool": "math.sum",
+        "input": {
+          "values": [
+            39
+          ]
+        },
+        "when": null
+      },
+      {
+        "id": "high",
+        "kind": "literal",
+        "tool": "math.sum",
+        "input": {
+          "values": [
+            10
+          ]
+        },
+        "when": {
+          "ref": {
+            "taskId": "a",
+            "field": "sum"
+          },
+          "op": "gte",
+          "value": 40
+        }
+      },
+      {
+        "id": "low",
+        "kind": "literal",
+        "tool": "math.sum",
+        "input": {
+          "values": [
+            7
+          ]
+        },
+        "when": {
+          "ref": {
+            "taskId": "a",
+            "field": "sum"
+          },
+          "op": "lt",
+          "value": 40
+        }
+      },
+      {
+        "id": "total",
+        "kind": "exclusive-join",
+        "tool": "math.sum",
+        "refs": [
+          {
+            "taskId": "high",
+            "field": "sum"
+          },
+          {
+            "taskId": "low",
+            "field": "sum"
+          }
+        ],
+        "when": null
+      }
+    ]
+  }
+}

@@ -1,0 +1,44 @@
+{
+  "eventId": "unified-native",
+  "kind": "native",
+  "plan": {
+    "objective": "Combine reviewed sums",
+    "tasks": [
+      {
+        "id": "a",
+        "kind": "literal",
+        "tool": "math.sum",
+        "input": {
+          "values": [
+            30
+          ]
+        }
+      },
+      {
+        "id": "b",
+        "kind": "literal",
+        "tool": "math.sum",
+        "input": {
+          "values": [
+            15
+          ]
+        }
+      },
+      {
+        "id": "total",
+        "kind": "derived",
+        "tool": "math.sum",
+        "refs": [
+          {
+            "taskId": "a",
+            "field": "sum"
+          },
+          {
+            "taskId": "b",
+            "field": "sum"
+          }
+        ]
+      }
+    ]
+  }
+}
