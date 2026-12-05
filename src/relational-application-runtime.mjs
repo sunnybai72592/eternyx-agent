@@ -1,7 +1,7 @@
 import {compileApplicationSchema} from './declarative-schema-engine.mjs';
 import {createHash,randomUUID,randomBytes,timingSafeEqual} from 'node:crypto';
 import {createServer} from 'node:http';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -160,6 +160,80 @@ async function rehearse(plan,signal){
   return {checks,recordsHash:hash(rows),ledgerHash:hash(events),records:rows.length,operations:events.length,foreignKeyViolations:0};
  }finally{try{db?.close();}finally{rmSync(dir,{recursive:true,force:true});}}
 }
+
+export const RELATIONAL_PACKAGE_MAX_BYTES=1048576;
+const hex=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
+const runtimeDigests=()=>[
+ {name:'relational-application-runtime.mjs',sha256:digest(readFileSync(new URL('./relational-application-runtime.mjs',import.meta.url)))},
+ {name:'declarative-schema-engine.mjs',sha256:digest(readFileSync(new URL('./declarative-schema-engine.mjs',import.meta.url)))}
+];
+function requestFrom(plan){
+ if(!exact(plan,['initial','operations','snapshots'])||!exact(plan.initial,['eventId','schema','records','ddl'])||!Array.isArray(plan.operations)||!int(plan.operations.length,1,4))deny('APP_PACKAGE_INVALID');
+ const request={eventId:plan.initial.eventId,schema:plan.initial.schema,records:plan.initial.records,operations:plan.operations.map(o=>{
+  if(!o||Object.getPrototypeOf(o)!==Object.prototype||!Object.hasOwn(o,'event'))deny('APP_PACKAGE_INVALID');
+  const {event,...operation}=o;return operation;
+ })};
+ if(!same(compileRelationalApplication(request),plan))deny('APP_PACKAGE_SOURCE_MISMATCH');
+ return request;
+}
+function filesForRelational(plan){
+ return [
+  {name:'application.json',content:JSON.stringify(requestFrom(plan))},
+  {name:'schema.sql',content:plan.initial.ddl.map(sql=>sql+';\n').join('')},
+  {name:'preview.html',content:html(plan,plan.snapshots.at(-1))}
+ ];
+}
+function predictedEvidence(plan,reviewHash){
+ const checks=[],entities=plan.initial.schema.entities;
+ const add=(name,status,body)=>checks.push({name,status,sha256:digest(typeof body==='string'?body:JSON.stringify(body))});
+ const observe=(prefix,rows)=>{for(const e of entities)add(prefix+'-'+e.name,200,{records:rows.filter(r=>r.entity===e.name)});};
+ add('unauthenticated-read',403,{error:'DENIED'});
+ observe('initial',plan.initial.records);
+ add('unauthenticated-write',403,{error:'DENIED'});
+ add('unreviewed-write',403,{error:'UNREVIEWED'});
+ if(plan.operations.length>1)add('out-of-order',409,{error:'OUT_OF_ORDER'});
+ add('apply-1',200,{applied:true});
+ observe('state-1',plan.snapshots[0]);
+ observe('reopened',plan.snapshots[0]);
+ add('restart-replay',409,{error:'ALREADY_APPLIED'});
+ for(let i=1;i<plan.operations.length;i++){add('apply-'+(i+1),200,{applied:true});observe('state-'+(i+1),plan.snapshots[i]);}
+ add('unknown-entity',404,{error:'NOT_FOUND'});
+ add('database-file-denied',404,{error:'NOT_FOUND'});
+ const rows=plan.snapshots.at(-1),events=expectedLedger(plan.operations);
+ add('generated-html',200,html(plan,rows));
+ const body={schema:'eternyx-relational-app-receipt-v1',reviewHash,checks,recordsHash:hash(rows),ledgerHash:hash(events),records:rows.length,operations:events.length,foreignKeyViolations:0,externalActions:false};
+ return {...body,resultHash:hash(body)};
+}
+function validateRelationalPackage(pkg){
+ if(!exact(pkg,['schema','manifest','reviewHash','receipt','files','runtime','packageHash'])||pkg.schema!=='eternyx-relational-application-package-v1'||!hex(pkg.reviewHash)||!hex(pkg.packageHash))deny('APP_PACKAGE_INVALID');
+ let encoded;try{encoded=JSON.stringify(pkg);}catch{deny('APP_PACKAGE_INVALID');}
+ if(Buffer.byteLength(encoded)>RELATIONAL_PACKAGE_MAX_BYTES)deny('APP_PACKAGE_LIMIT');
+ const m=pkg.manifest;
+ if(!exact(m,['schema','scope','plan'])||m.schema!=='eternyx-relational-app-review-v1'||!exact(m.scope,['actor','tenant'])||!id(m.scope.actor)||!id(m.scope.tenant))deny('APP_PACKAGE_INVALID');
+ const request=requestFrom(m.plan);
+ if(hash(m)!==pkg.reviewHash||!same(pkg.files,filesForRelational(m.plan))||!same(pkg.runtime,runtimeDigests()))deny('APP_PACKAGE_SOURCE_MISMATCH');
+ if(!same(pkg.receipt,predictedEvidence(m.plan,pkg.reviewHash)))deny('APP_PACKAGE_RECEIPT_INVALID');
+ const {packageHash,...body}=pkg;
+ if(hash(body)!==packageHash)deny('APP_PACKAGE_DIGEST_MISMATCH');
+ return request;
+}
+export function verifyRelationalApplicationPackage(pkg){
+ validateRelationalPackage(pkg);
+ return {state:'evidence_consistent',packageHash:pkg.packageHash,reviewHash:pkg.reviewHash,resultHash:pkg.receipt.resultHash,files:pkg.files.map(f=>({name:f.name,bytes:Buffer.byteLength(f.content),sha256:digest(f.content)})),historicalExecutionAuthenticated:false};
+}
+export async function replayRelationalApplicationPackage(pkg,confirmation){
+ validateRelationalPackage(pkg);
+ if(confirmation!=='REPLAY '+pkg.packageHash)deny('APP_PACKAGE_APPROVAL_REQUIRED');
+ const snapshot=structuredClone(pkg),request=validateRelationalPackage(snapshot),scope=snapshot.manifest.scope;
+ const app=createRelationalApplicationRuntime({mode:'local-rehearsal',scope});
+ const r=app.prepare(scope,request);
+ if(r.reviewHash!==snapshot.reviewHash)deny('APP_PACKAGE_SOURCE_MISMATCH');
+ const done=await app.execute(scope,{id:r.id,reviewHash:r.reviewHash,confirmation:'APPROVE '+r.reviewHash});
+ if(done.state!=='completed'||!app.verify(scope,done.id,done.result))deny('APP_PACKAGE_REPLAY_FAILED');
+ if(!same(done.result,snapshot.receipt))deny('APP_PACKAGE_REPLAY_MISMATCH');
+ return {state:'reproduced',packageHash:snapshot.packageHash,receipt:done.result,externalActions:false};
+}
+
 export function createRelationalApplicationRuntime({mode='locked',scope,clock=Date.now,maxRuns=8}={}){
  if(mode!=='local-rehearsal')deny('RELATIONAL_RUNTIME_LOCKED');
  if(!exact(scope,['actor','tenant'])||!id(scope.actor)||!id(scope.tenant)||typeof clock!=='function'||!int(maxRuns,1,16))deny('INVALID_RELATIONAL_CONFIG');
@@ -193,5 +267,14 @@ export function createRelationalApplicationRuntime({mode='locked',scope,clock=Da
  }
  function cancel(ctx,id){const r=get(ctx,id),v=r.record;if(v.state==='awaiting_review')v.state='cancelled';else if(v.state==='running'){v.state='cancelling';r.controller.abort();}else if(v.state!=='cancelling')deny('RELATIONAL_RUN_INACTIVE');return view(r);}
  function verify(ctx,id,receipt){const v=get(ctx,id).record;if(v.state!=='completed'||!same(receipt,v.result))return false;const {resultHash,...body}=receipt;return resultHash===hash(body)&&body.reviewHash===v.reviewHash;}
- return Object.freeze({prepare,execute,cancel,verify,inspect:(ctx,id)=>view(get(ctx,id)),status:ctx=>{guard(ctx);return {active,retained:runs.size};}});
+ function exportPackage(ctx,request){
+  if(!exact(request,['id','reviewHash','confirmation']))deny('APP_PACKAGE_INVALID');
+  const v=get(ctx,request.id).record;
+  if(v.state!=='completed'||!verify(ctx,v.id,v.result))deny('APP_PACKAGE_NOT_READY');
+  if(request.reviewHash!==v.reviewHash||request.confirmation!=='EXPORT '+v.reviewHash)deny('APP_PACKAGE_APPROVAL_REQUIRED');
+  const body={schema:'eternyx-relational-application-package-v1',manifest:v.manifest,reviewHash:v.reviewHash,receipt:v.result,files:filesForRelational(v.manifest.plan),runtime:runtimeDigests()};
+  const pkg=structuredClone({...body,packageHash:hash(body)});
+  validateRelationalPackage(pkg);return pkg;
+ }
+ return Object.freeze({prepare,execute,cancel,verify,exportPackage,inspect:(ctx,id)=>view(get(ctx,id)),status:ctx=>{guard(ctx);return {active,retained:runs.size};}});
 }

@@ -31,7 +31,7 @@ export function createEngineeringAPI({enabled=false,clock=Date.now}={}){
   if(!exact(body,keys)||typeof body.id!=='string'||body.id!==selected)deny('ENGINEERING_REQUEST_INVALID');
   switch(path){
    case '/api/engineering/inspect':return verified(view());
-   case '/api/engineering/export':if(engine!==app)deny('ENGINEERING_EXPORT_UNSUPPORTED');return app.exportPackage(scope,body);
+   case '/api/engineering/export':return engine.exportPackage(scope,body);
    case '/api/engineering/cancel':return engine.cancel(scope,body.id);
    case '/api/engineering/execute':{
     if(pending)deny('APP_BUSY');
