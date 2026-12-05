@@ -1,0 +1,30 @@
+name: Reviewed terminal acceptance
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reviewed-terminal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      PYTHONDONTWRITEBYTECODE: '1'
+      ETERNYX_LOCAL_MODEL: '0'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check isolated fixture port
+        run: |
+          python3 -c "import socket; s=socket.socket(); s.bind(('127.0.0.1',11434)); s.close()"
+      - name: Verify reviewed workflow modules
+        run: |
+          node --test --test-concurrency=1 test/reviewed-intake-verifier.test.mjs test/reviewed-evidence-operator.test.mjs test/reviewed-evidence-export.test.mjs test/reviewed-evidence-session.test.mjs test/reviewed-session-terminal.test.mjs test/reviewed-terminal-entry.test.mjs test/reviewed-loopback-acceptance.test.mjs
+      - name: Real POSIX terminal acceptance
+        run: timeout 180s python3 -B scripts/reviewed-terminal-pty-acceptance.py -v

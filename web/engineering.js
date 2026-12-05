@@ -248,9 +248,94 @@ $('registry-restore').addEventListener('click',()=>{
  });
 });
 
+
+let pipelineEnabled=false,pipelineRecord=null,pipelinePending=false,pipelineDurable=false;
+const pipelineTerminal=new Set(['completed','blocked','failed','cancelled','expired']);
+const pipelineActive=()=>pipelinePending||!!pipelineRecord&&!pipelineTerminal.has(pipelineRecord.state);
+const pipelineVerb={awaiting_recovery:'RECOVER',awaiting_plan:'START',awaiting_inference:'INFER',awaiting_validation:'VALIDATE',awaiting_final:'FINALIZE'};
+function pipelineExample(){
+ $('pipeline-request').value=JSON.stringify({projectId:'pipeline-sample',revision:1,objective:'Update count',files:[{path:'src/count.mjs',content:'export const count = 1;\n'}],stages:[{id:'count',objective:'Update count to 2',paths:['src/count.mjs'],dependsOn:[],assertions:[{id:'new-count',path:'src/count.mjs',kind:'contains',value:'count = 2'}]}]},null,2);
+}
+function renderPipeline(r){
+ const changed=pipelineRecord?.id!==r?.id||pipelineRecord?.review?.reviewHash!==r?.review?.reviewHash||pipelineRecord?.result?.resultHash!==r?.result?.resultHash;
+ pipelineRecord=r;
+ if(changed){$('pipeline-confirm').value='';$('pipeline-export-confirm').value='';}
+ const verb=pipelineVerb[r?.state];
+ show('pipeline-progress',r?'State: '+r.state+' · stages passed '+r.stageIndex+'/'+r.plan.stages.length+' · attempt '+r.attempt:'No mission selected.');
+ show('pipeline-plan',r?.plan??'No plan.');
+ show('pipeline-review',r?.review?{confirmation:verb+' '+r.review.reviewHash,review:r.review}: 'No pending review.');
+ show('pipeline-evidence',r?.history??[]);
+ show('pipeline-result',r?.result?{confirmation:'EXPORT '+r.result.resultHash,receipt:r.result}:r?.error??'No final receipt.');
+ $('pipeline-step').textContent=verb?'Authorize '+verb:'No pending step';
+ controls();
+}
+async function refreshPipeline(){
+ const s=await post('pipeline-status',{});pipelineEnabled=s.enabled;pipelinePending=s.pending;pipelineDurable=s.durable;
+ const h=$('pipeline-history'),previous=h.value;h.replaceChildren(element('option',{value:''},'Select mission'));
+ for(const row of s.history.filter(x=>pipelineTerminal.has(x.state)||x.state==='awaiting_recovery'))h.append(element('option',{value:row.id},row.projectId+' · '+row.state));
+ if([...h.options].some(o=>o.value===previous))h.value=previous;
+ renderPipeline(s.record);
+ show('pipeline-journal-view',pipelineDurable&&s.record? (await post('pipeline-journal',{id:s.record.id})).entries:'No durable journal selected.');
+ show('pipeline-status',pipelineEnabled?(pipelineDurable?'Durable local pipeline enabled. Restart requires fresh recovery approval.':'Local model pipeline enabled. No automatic inference.'):'Pipeline locked. Enable explicit local model and pipeline configuration.');
+}
+function pipelineControls(normalPending){
+ const editable=enabled&&pipelineEnabled&&!busy&&!uncertain&&!normalPending&&!pipelineActive();
+ $('pipeline-draft-controls').disabled=!editable;
+ $('pipeline-select').disabled=!$('pipeline-history').value;
+ $('pipeline-recover').disabled=!pipelineRecord||!pipelineTerminal.has(pipelineRecord.state);
+ const verb=pipelineVerb[pipelineRecord?.state],ready=enabled&&pipelineEnabled&&!busy&&!uncertain&&!normalPending&&!pipelinePending&&!!verb;
+ $('pipeline-confirm').disabled=!ready;
+ $('pipeline-step').disabled=!ready||$('pipeline-confirm').value!==verb+' '+pipelineRecord.review.reviewHash;
+ $('pipeline-cancel').disabled=!pipelineEnabled||busy||uncertain||!pipelineRecord||pipelineTerminal.has(pipelineRecord.state);
+ const done=enabled&&pipelineEnabled&&!busy&&!uncertain&&!normalPending&&!pipelinePending&&pipelineRecord?.state==='completed';
+ $('pipeline-export-confirm').disabled=!done;
+ for(const id of ['pipeline-export','pipeline-export-evidence'])$(id).disabled=!done||$('pipeline-export-confirm').value!=='EXPORT '+pipelineRecord.result.resultHash;
+}
+$('pipeline-example').addEventListener('click',pipelineExample);pipelineExample();
+for(const id of ['pipeline-history','pipeline-confirm','pipeline-export-confirm'])$(id).addEventListener('input',controls);
+$('pipeline-prepare').addEventListener('click',()=>action(async()=>{
+ const draft=JSON.parse($('pipeline-request').value);
+ renderPipeline(await post('pipeline-prepare',{...draft,eventId:crypto.randomUUID()}));
+ show('app-status','Engineering mission prepared. No model inference yet.');
+}));
+$('pipeline-select').addEventListener('click',()=>action(async()=>{
+ renderPipeline(await post('pipeline-select',{id:$('pipeline-history').value}));
+ show('app-status','Prior engineering mission inspected.');
+}));
+$('pipeline-recover').addEventListener('click',()=>{
+ if($('pipeline-draft-controls').disabled||!pipelineRecord)return;
+ const p=pipelineRecord.plan;
+ $('pipeline-request').value=JSON.stringify({projectId:p.projectId,revision:p.revision,objective:p.objective,files:p.baseline,stages:p.stages},null,2);
+ show('pipeline-status','Original draft restored. New mission and approvals required.');
+});
+$('pipeline-step').addEventListener('click',()=>{
+ if($('pipeline-step').disabled)return;
+ const r=pipelineRecord,verb=pipelineVerb[r.state],confirmation=$('pipeline-confirm').value;
+ const path={RECOVER:'recover',START:'start',INFER:'infer',VALIDATE:'validate',FINALIZE:'finalize'}[verb];
+ action(async()=>{
+  show('pipeline-status','Running approved '+verb+' step.');
+  renderPipeline(await post('pipeline-'+path,{id:r.id,reviewHash:r.review.reviewHash,confirmation}));
+  show('app-status','Engineering mission: '+pipelineRecord.state+'.');
+ });
+});
+$('pipeline-cancel').addEventListener('click',()=>action(async()=>{
+ renderPipeline(await post('pipeline-cancel',{id:pipelineRecord.id}));show('app-status','Engineering mission cancelled.');
+}));
+for(const id of ['pipeline-export','pipeline-export-evidence'])$(id).addEventListener('click',()=>{
+ if($(id).disabled)return;
+ const r=pipelineRecord,confirmation=$('pipeline-export-confirm').value;
+ action(async()=>{
+  const output=await post('pipeline-export',{id:r.id,resultHash:r.result.resultHash,confirmation});
+  if(output.receipt?.resultHash!==r.result.resultHash||output.package?.packageHash!==r.result.packageHash)throw Error('Pipeline export mismatch');
+  downloadRegistry(id==='pipeline-export'?output.package:output,'eternyx-pipeline-'+r.result.resultHash.slice(0,12)+(id==='pipeline-export'?'-release':'-evidence')+'.json');
+  $('pipeline-export-confirm').value='';show('app-status','Verified engineering mission export prepared.');
+ });
+});
+
 function controls(){
  const pending=['awaiting_review','running','cancelling'].includes(record?.state);
- const canEdit=enabled&&!busy&&!uncertain&&!pending;
+ const canEdit=enabled&&!busy&&!uncertain&&!pending&&!pipelineActive();
+ pipelineControls(pending);
  for(const id of ['app-template','app-title','app-spec','app-operations','prepare-app','load-sample'])$(id).disabled=!canEdit;
  $('designer-controls').disabled=!canEdit;
  $('upgrade-controls').disabled=!canEdit;
@@ -260,12 +345,12 @@ function controls(){
  $('select-project').disabled=!canEdit||!$('project-history').value;
  $('restore-project').disabled=!canEdit||!projectRecord();
  $('advance-project').disabled=!canEdit||projectRecord()?.result?.release.releaseGate!=='passed';
- const ready=enabled&&!busy&&!uncertain&&record?.state==='awaiting_review';
+ const ready=enabled&&!busy&&!uncertain&&!pipelineActive()&&record?.state==='awaiting_review';
  $('confirm-app').disabled=!ready;
  $('execute-app').disabled=!ready||!$('confirm-app').checked;
  $('cancel-app').disabled=!enabled||busy||uncertain||!['awaiting_review','running','cancelling'].includes(record?.state);
  $('refresh-app').disabled=!token||busy;
- $('export-app').disabled=!enabled||busy||uncertain||record?.state!=='completed'||(!!projectRecord()&&record.result?.release.releaseGate!=='passed');
+ $('export-app').disabled=!enabled||busy||uncertain||pipelineActive()||record?.state!=='completed'||(!!projectRecord()&&record.result?.release.releaseGate!=='passed');
 }
 function select(r){
  if(record?.id!==r?.id||record?.reviewHash!==r?.reviewHash)clearRegistryPublication();
@@ -288,14 +373,14 @@ async function post(path,body){
  const v=await response.json();if(!response.ok)throw Error(v.error||'REQUEST_FAILED');return v;
 }
 async function refresh(){
- const s=await post('status',{});enabled=s.enabled;capacity=s.capacity;uncertain=false;select(s.record);await refreshRegistry();
+ const s=await post('status',{});enabled=s.enabled;capacity=s.capacity;uncertain=false;select(s.record);await refreshRegistry();await refreshPipeline();
  show('availability',enabled?'Enabled · synthetic local fixtures only.':'Locked. Set ETERNYX_ENGINEERING_REHEARSAL=1 before launching the local runtime.');
  show('app-status',enabled?'Engineering workspace ready.':'Application engineering disabled.');
 }
 async function action(fn){
  if(busy||!token)return;busy=true;controls();
- try{await fn();if(enabled)await refreshProjectHistory();}
- catch(e){uncertain=true;clearRegistryPublication();clearRegistryRestore();clearRegistryHistory();show('registry-status','Refresh state before further registry operations.');$('confirm-app').checked=false;show('app-receipt','State uncertain. Refresh before taking any further action.');$('check-list').replaceChildren();show('evidence-summary','No verified result selected.');show('app-status',e.message+' — refresh state.');}
+ try{await fn();if(enabled)await refreshProjectHistory();await refreshPipeline();}
+ catch(e){uncertain=true;$('pipeline-confirm').value='';$('pipeline-export-confirm').value='';show('pipeline-status','State uncertain. Refresh before approving another step.');clearRegistryPublication();clearRegistryRestore();clearRegistryHistory();show('registry-status','Refresh state before further registry operations.');$('confirm-app').checked=false;show('app-receipt','State uncertain. Refresh before taking any further action.');$('check-list').replaceChildren();show('evidence-summary','No verified result selected.');show('app-status',e.message+' — refresh state.');}
  finally{busy=false;controls();}
 }
 $('confirm-app').addEventListener('change',controls);

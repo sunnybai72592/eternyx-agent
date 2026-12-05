@@ -9,7 +9,8 @@ import {isAbsolute,relative,dirname,join} from 'node:path';
 import {realpathSync,lstatSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {openEngineeringRegistry} from './engineering-registry.mjs';
-let memoryStore=null,router=null,queueStore=null,cycleStore=null,engineeringRegistry=null;
+import {openEngineeringJournal} from './engineering-journal.mjs';
+let memoryStore=null,router=null,queueStore=null,cycleStore=null,engineeringRegistry=null,engineeringPipelineJournal=null;
 function privatePath(value){
  if(!isAbsolute(value))throw Error('INVALID_PRIVATE_PATH');
  const root=realpathSync(fileURLToPath(new URL('..',import.meta.url))),path=join(realpathSync(dirname(value)),value.split(/[\\/]/).pop());
@@ -19,13 +20,23 @@ function privatePath(value){
  return path;
 }
 try {
+ const pipelineEnabled=process.env.ETERNYX_ENGINEERING_PIPELINE==='1';
  const local=process.env.ETERNYX_LOCAL_MODEL==='1'?createOllamaAdapter({enabled:true,model:process.env.ETERNYX_MODEL}):null;
- if(local)router=createModelRouter({mode:'local-rehearsal',providers:[{id:'local-model',adapter:local,maxActive:1}],routes:{chat:'local-model',planning:'local-model'},maxCalls:256,maxActive:1,maxInputBytes:2097152});
+ if(local)router=createModelRouter({mode:'local-rehearsal',providers:[{id:'local-model',adapter:local,maxActive:1}],routes:{chat:'local-model',planning:'local-model',...(pipelineEnabled?{engineering:'local-model'}:{})},maxCalls:256,maxActive:1,maxInputBytes:2097152});
  const memoryPath=process.env.ETERNYX_MEMORY_PATH;
  if(memoryPath)memoryStore=openMemoryStore(privatePath(memoryPath));
  if(process.env.ETERNYX_QUEUE_PATH)queueStore=openObjectiveQueue(privatePath(process.env.ETERNYX_QUEUE_PATH),{mode:'local-rehearsal'});
  if(process.env.ETERNYX_CYCLES_PATH)cycleStore=openOperatingCycles(privatePath(process.env.ETERNYX_CYCLES_PATH),{mode:'offline-review',scope:operatingCycleScope()});
  const engineeringEnabled=process.env.ETERNYX_ENGINEERING_REHEARSAL==='1';
+ if(pipelineEnabled&&(!engineeringEnabled||!router))throw Error('PIPELINE_LOCKED');
+ const engineeringPipelineAdapter=pipelineEnabled?router.adapter('engineering'):null;
+ const journalDir=process.env.ETERNYX_ENGINEERING_JOURNAL_DIR;
+ if(journalDir){
+  if(!pipelineEnabled||process.env.ETERNYX_ENGINEERING_JOURNAL!=='1')throw Error('PIPELINE_JOURNAL_LOCKED');
+  if(realpathSync(journalDir)!==journalDir)throw Error('PIPELINE_JOURNAL_PRIVATE');
+  privatePath(join(journalDir,'engineering-missions.sqlite'));
+  engineeringPipelineJournal=openEngineeringJournal({mode:'local-rehearsal',directory:journalDir,scope:{actor:'local-operator',tenant:'local'}});
+ }
  const registryDir=process.env.ETERNYX_ENGINEERING_REGISTRY_DIR;
  if(registryDir){
   if(!engineeringEnabled||process.env.ETERNYX_ENGINEERING_REGISTRY!=='1')throw Error('REGISTRY_LOCKED');
@@ -38,7 +49,7 @@ try {
  if(missionDemoEnabled&&!missionDemoPath)throw Error('MISSION_DEMO_PRIVATE_QUEUE_REQUIRED');
  const specialistPath=process.env.ETERNYX_SPECIALIST_PATH?privatePath(process.env.ETERNYX_SPECIALIST_PATH):null;
  if(specialistPath&&(!memoryStore||specialistPath===privatePath(memoryPath)))throw Error('SPECIALIST_PRIVATE_STORE_REQUIRED');
- const web=await startLocalWeb({specialistPath,modelRouter:router,memoryStore,queueStore,cycleStore,engineeringEnabled,engineeringRegistry,missionDemoPath});
+ const web=await startLocalWeb({specialistPath,modelRouter:router,memoryStore,queueStore,cycleStore,engineeringEnabled,engineeringRegistry,engineeringPipelineAdapter,engineeringPipelineJournal,missionDemoPath});
  if(missionDemoEnabled)console.log('Mission Control background demo enabled. Start a separate demo worker to run approved samples.');
  console.log(engineeringEnabled?'Explicit local application engineering enabled. Synthetic fixtures only.':'Local application engineering disabled.');
  console.log(cycleStore?'Explicit local operating cycles enabled. Keep the database private.':'Local operating cycles disabled.');
@@ -46,5 +57,5 @@ try {
  console.log(router?'Local model planning enabled. Ensure Ollama cloud features are disabled.':'Local model planning disabled. Manual tools available.');
  console.log('ETERNYX local workspace: '+web.origin);
  console.log('Local trusted operator only. Do not expose this port or use a tunnel.');
- for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{router?.close();await web.close();memoryStore?.close();queueStore?.close();cycleStore?.close();engineeringRegistry?.close();process.exitCode=0;});
-}catch{memoryStore?.close();queueStore?.close();cycleStore?.close();engineeringRegistry?.close();console.error('Unable to start local workspace. Check port 4173, model tag and optional private database paths.');process.exitCode=1;}
+ for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{router?.close();await web.close();memoryStore?.close();queueStore?.close();cycleStore?.close();engineeringRegistry?.close();engineeringPipelineJournal?.close();process.exitCode=0;});
+}catch{memoryStore?.close();queueStore?.close();cycleStore?.close();engineeringRegistry?.close();engineeringPipelineJournal?.close();console.error('Unable to start local workspace. Check port 4173, model tag and optional private database paths.');process.exitCode=1;}

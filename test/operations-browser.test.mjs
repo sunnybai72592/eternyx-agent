@@ -16,7 +16,7 @@ test('Chrome operator reviews, authorizes and cancels at desktop and phone width
   let time=1000,store=null,web=null;
   const registry=openEngineeringRegistry({mode:'local-rehearsal',directory:realpathSync(dir),scope:{actor:'local-operator',tenant:'local'}});
   t.after(async()=>{try{await web?.close();}finally{store?.close();registry.close();rmSync(dir,{recursive:true,force:true});}});
-  const reopen=async()=>{store=openOperatingCycles(path,{mode:'offline-review',scope:operatingCycleScope(),clock:()=>time});web=await startLocalWeb({port:0,cycleStore:store,engineeringEnabled:true,engineeringRegistry:registry});};
+  const reopen=async()=>{store=openOperatingCycles(path,{mode:'offline-review',scope:operatingCycleScope(),clock:()=>time});web=await startLocalWeb({port:0,cycleStore:store,engineeringEnabled:true,engineeringRegistry:registry,engineeringPipelineAdapter:{generate:async()=>JSON.stringify({changes:[{path:'src/count.mjs',content:'export const count = 2;\n'}]})}});};
   await reopen();
   async function request(endpoint,path,method,body,budget,signal){
     const response=await fetch(endpoint+path,{
@@ -214,6 +214,16 @@ test('Chrome operator reviews, authorizes and cancels at desktop and phone width
     await wait("return document.querySelector('#registry-history-view').textContent.includes('packageHash')");
     await activate('#registry-inspect',true);
     await wait("return document.querySelector('#registry-detail').textContent.includes('eternyx-project-release-package-v1')");
+    await activate('#pipeline-prepare',true);
+    await wait("return document.querySelector('#pipeline-progress').textContent.includes('awaiting_plan')");
+    for(const [verb,state] of [['START','awaiting_inference'],['INFER','awaiting_validation'],['VALIDATE','awaiting_final'],['FINALIZE','completed']]){
+     await script("const q=JSON.parse(document.querySelector('#pipeline-review').textContent),i=document.querySelector('#pipeline-confirm');i.value=q.confirmation;i.dispatchEvent(new Event('input',{bubbles:true}));");
+     await wait("return !document.querySelector('#pipeline-step').disabled");
+     await activate('#pipeline-step',true);
+     await wait("return document.querySelector('#pipeline-progress').textContent.includes('State: "+state+" ')");
+    }
+    assert.equal(await script("return JSON.parse(document.querySelector('#pipeline-result').textContent).receipt.published"),false);
+    assert.equal(await script("return document.querySelector('#pipeline-export').disabled"),true);
     // Mobile-only shell: real pins, searchable groups and existing controls.
     await command(session+'/window/rect','POST',{width:390,height:850});
     await command(session+'/url','POST',{url:web.origin});
