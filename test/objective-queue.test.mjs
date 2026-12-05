@@ -245,7 +245,8 @@ test('a cancellation request against a lost dispatcher is abandoned, never ackno
 });
 
 test('a cancellation requested from another process stops the remote worker and is acknowledged there',{skip: process.platform === 'win32',timeout:30000},async t=>{
- const {q,path,reopen}=fixture(t);
+ let time=1000;
+ const {q,path,reopen}=fixture(t,{clock:()=>time});
  const record=q.submit(req('remote',2));q.approve(approval(record));
  const moduleUrl=new URL('../src/objective-queue.mjs',import.meta.url).href;
  const script=`
@@ -266,7 +267,7 @@ test('a cancellation requested from another process stops the remote worker and 
  child.stdout.on('data',chunk=>{output+=chunk;});
  try{
   await Promise.race([once(child.stdout,'data').then(()=>true),exited.then(()=>{throw Error('child exited before claiming');})]);
-  // The remote process holds the claim; the request is durable but unacknowledged.
+  // The remote process holds the claim. The request is durable but unacknowledged.
   q.requestCancellation(record.id);
   assert.equal(q.cancellation(record.id).state,'requested');
   assert.equal(q.inspect(record.id).state,'running');
