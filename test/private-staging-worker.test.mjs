@@ -10,7 +10,7 @@ import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Script} from 'node:vm';
-import {createStagingWorker,selectReadyWave,adaptiveDecision} from '../staging/worker.mjs';
+import {createStagingWorker,selectReadyWave,adaptiveDecision,capabilityCatalog,preflightCapabilityGraph} from '../staging/worker.mjs';
 
 const schema=readFileSync(new URL('../staging/001-sample-jobs.sql',import.meta.url),'utf8');
 const host='eternyx-agent-private-staging.example.workers.dev',origin='https://'+host,aud='0'.repeat(64);
@@ -693,4 +693,66 @@ test('adaptive gates, deadline reserve, recovery and mode rollback preserve appr
  delete f.env.STAGING_ADAPTIVE;await f.worker().scheduled(cron,f.env);
  view=await inspect();assert.equal(view.state,'completed');
  assert.equal(verifyStagingReceipt(JSON.stringify(view),job.id,job.reviewHash).verifiedTasks,5);
+});
+
+test('registry exposes only versioned pure capabilities and returns detached descriptors',()=>{
+ const c=capabilityCatalog();
+ assert.equal(c.schema,'eternyx-stage-capabilities-v1');
+ assert.equal(c.registration,'source-review-only');
+ assert.equal(c.requiresApproval,true);
+ assert.deepEqual(c.capabilities.map(x=>x.id),['math.sum','text.stats','math.compare-total','text.compare-words','mission.summarize-checks']);
+ for(const tool of c.capabilities){
+  assert.equal(tool.version,1);assert.equal(tool.deterministic,true);
+  assert.ok(Object.values(tool.permissions).every(x=>x===false));
+ }
+ c.capabilities[0].input.values.maxItems=1000;c.capabilities[2].dependencies.allowed.push('shell');
+ assert.equal(capabilityCatalog().capabilities[0].input.values.maxItems,24);
+ assert.deepEqual(capabilityCatalog().capabilities[2].dependencies.allowed,['math.sum']);
+});
+test('registry preflight enforces strict input and dependency contracts without executing tools',()=>{
+ const graph={objective:'Check totals',tasks:[
+  {id:'sum',tool:'math.sum',input:{values:[1,2]},dependsOn:[]},
+  {id:'check',tool:'math.compare-total',input:{expected:3},dependsOn:['sum']}
+ ]};
+ const result=preflightCapabilityGraph(graph);
+ assert.equal(result.valid,true);assert.equal(result.totalWorkUnits,3);assert.equal(result.requiresApproval,true);
+ for(const modify of [
+  g=>g.tasks[0].tool='__proto__',g=>g.tasks[0].tool='constructor',
+  g=>g.tasks[0].input.values=Array(25).fill(1),g=>g.tasks[0].input.extra=true,
+  g=>g.tasks[1].dependsOn=[],g=>g.tasks[1].tool='text.compare-words',
+  g=>g.tasks[1].input.expected=24000001,g=>g.tasks[1].dependsOn=['check'],
+  g=>g.tasks[1]={id:'check',tool:'math.sum',input:{values:[1]},dependsOn:['sum']}
+ ]){
+  const invalid=structuredClone(graph);modify(invalid);
+  assert.equal(preflightCapabilityGraph(invalid).valid,false);
+ }
+ assert.equal(preflightCapabilityGraph(null).valid,false);
+});
+test('authenticated discovery and preflight are non-writing and do not replace approval or offline verification',async t=>{
+ const f=fixture(t);installCheckpoints(f);
+ const graph={objective:'Registry check',tasks:[
+  {id:'stats',tool:'text.stats',input:{text:'one two'},dependsOn:[]},
+  {id:'words',tool:'text.compare-words',input:{expectedWords:2},dependsOn:['stats']},
+  {id:'summary',tool:'mission.summarize-checks',input:{},dependsOn:['words']}
+ ]};
+ const before=f.db().prepare('SELECT count(*) AS n FROM agent_stage_jobs').get().n;
+ assert.equal((await f.request('capabilities',{},{})).status,403);
+ assert.equal((await f.request('capabilities',{extra:true})).status,400);
+ assert.equal((await f.request('preflight',{graph},actor(owner),{Origin:'https://example.net'})).status,403);
+ assert.deepEqual(await (await f.request('capabilities')).json(),capabilityCatalog());
+ const response=await f.request('preflight',{graph});assert.equal(response.status,200);
+ assert.deepEqual(await response.json(),preflightCapabilityGraph(graph));
+ assert.equal(f.db().prepare('SELECT count(*) AS n FROM agent_stage_jobs').get().n,before);
+ const p=await f.request('prepare',graph);assert.equal(p.status,201);
+ const job=await p.json();await f.worker().scheduled(cron,f.env);
+ assert.equal((await (await f.request('inspect',{id:job.id})).json()).state,'awaiting_review');
+ assert.equal((await f.request('approve',review(job))).status,200);
+ await f.worker().scheduled(cron,f.env);await f.worker().scheduled(cron,f.env);
+ const done=await (await f.request('inspect',{id:job.id})).json();
+ assert.equal(done.state,'completed');assert.equal(done.result.tasks.at(-1).receipt.output.allMatch,true);
+ assert.equal(verifyStagingReceipt(JSON.stringify(done),job.id,job.reviewHash).verifiedTasks,3);
+ f.env.STAGING_PHASE='admission';
+ assert.equal((await f.request('capabilities')).status,503);
+ f.env.STAGING_PHASE='evidence';delete f.env.STAGING_EXPIRES_AT;
+ assert.equal((await f.request('preflight',{graph})).status,503);
 });
