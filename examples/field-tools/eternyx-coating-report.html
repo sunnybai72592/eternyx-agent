@@ -13,6 +13,12 @@ main{max-width:78rem;margin:auto;padding:clamp(1rem,4vw,3rem)}
 header{max-width:50rem;margin-bottom:1.4rem}h1{font-size:clamp(2rem,6vw,3.8rem);line-height:1.06;margin:.2em 0;letter-spacing:-.04em}h2{line-height:1.2;margin:0 0 .4rem}p{margin:.4rem 0 1rem}.kicker{color:#d6c8ff;font-weight:750;font-size:.8rem;letter-spacing:.14em}header p:not(.kicker),.hint{color:var(--muted)}
 .grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:1rem;align-items:start}
 section{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:1rem;padding:clamp(1rem,3vw,1.5rem)}
+select{display:block;width:100%;min-height:44px;margin-top:.35rem;padding:.4rem .6rem;border:1px solid var(--line);border-radius:.5rem;color:inherit;background:#100f19;font:inherit}
+#sort-panel{margin-top:1rem;border-top:1px solid var(--line);padding-top:1rem}
+#sort-panel h3{margin:.1rem 0}
+#sort-rows{padding:0;margin:0;list-style:none}
+#sort-rows li{margin:.5rem 0;padding:.5rem .7rem;border:1px solid var(--line);border-radius:.55rem}
+#sort-rows label{margin:0;font-weight:500;white-space:pre-wrap;overflow-wrap:anywhere}
 textarea{width:100%;resize:vertical;min-height:19rem;padding:.8rem;border:1px solid var(--line);border-radius:.65rem;color:inherit;background:#100f19;font:1rem/1.5 ui-monospace,monospace}
 label{display:block;font-weight:700;margin-top:.8rem}
 .buttons{display:flex;gap:.5rem;flex-wrap:wrap;margin-top:.7rem}
@@ -27,13 +33,18 @@ footer{margin-top:1.2rem;color:var(--muted);font-size:.9rem}
 </style>
 </head>
 <body><main>
-<header><p class="kicker">ETERNYX · FIELD TOOLS</p><h1>Coating Shift Report</h1><p>Turn labeled shift notes into an editable daily report. Missing entries are flagged, never guessed.</p></header>
+<header><p class="kicker">ETERNYX · FIELD TOOLS</p><h1>Coating Shift Report</h1><p>Turn shift notes into an editable daily report. Missing entries are flagged, never guessed.</p></header>
 <div class="grid">
 <section aria-labelledby="notes-title">
 <h2 id="notes-title">1. Add shift notes</h2>
-<p class="hint">Use one field per line, such as <code>Work completed: Primed test spool S-04</code>. Load the example to see the format.</p>
+<p class="hint">Paste rough notes, one item per line. If a line already has a label like <code>Work completed:</code>, you can skip sorting it.</p>
 <label for="notes">Shift notes</label><textarea id="notes" maxlength="12000" spellcheck="false" autocomplete="off" placeholder="Project:&#10;Shift date:&#10;Work completed:"></textarea>
-<div class="buttons"><button type="button" id="generate" class="primary">Generate draft</button><button type="button" id="sample">Load synthetic example</button></div>
+<div class="buttons"><button type="button" id="generate" class="primary">Generate draft</button><button type="button" id="sort-open">Sort unlabeled lines</button><button type="button" id="sample">Load labeled example</button><button type="button" id="rough-sample">Load rough example</button></div>
+<div id="sort-panel" hidden aria-labelledby="sort-title"><h3 id="sort-title">Sort unlabeled lines</h3>
+<p class="hint">Choose a field for each line you want to assign. Anything you leave alone stays in the report’s unclassified section.</p>
+<p id="sort-count" role="status"></p><ul id="sort-rows"></ul>
+<button type="button" id="sort-reset" disabled>Clear assignments</button>
+</div><p id="sort-notice" class="hint" role="status"></p>
 <details><summary>Supported labels</summary><p>Project, Shift date, Area, Shift, Crew, Surface preparation, Coating applied, Work completed, Environmental readings, WFT, DFT, Holiday test, Holds and delays, Next shift.</p></details>
 </section>
 <section aria-labelledby="draft-title">
@@ -68,17 +79,37 @@ const demo=[
  'Handover note: Instrument ID was not included in the notes.'
 ].join('\n');
 
-function buildReport(value){
+const roughDemo=[
+ 'Project: FICTIONAL TRAINING YARD',
+ 'Shift date: 2026-12-04',
+ 'Bay B / demo spool S-04',
+ 'Day shift: 1 supervisor, 2 blasters, 3 painters.',
+ 'Abrasive blasting completed on demo spool S-04.',
+ 'At 09:20, air 25 °C; steel 28 °C; RH 56%.',
+ 'S-04 point A read 190 µm wet film.',
+ 'QA/QC witness request pending for the next check.'
+].join('\n');
+
+function parseLines(value){
  if(typeof value!=='string'||value.length>maxInput)throw new Error('Keep the shift notes within 12,000 characters.');
- const byField=new Map(),unclassified=[];
- for(const line of value.replace(/\r\n?/g,'\n').split('\n')){
-  if(!line.trim())continue;
-  const match=/^([^:]{1,80}):[ \t]*(.*)$/.exec(line.trim());
+ return value.replace(/\r\n?/g,'\n').split('\n').flatMap((line,index)=>{
+  const raw=line.trim();
+  if(!raw)return [];
+  const match=/^([^:]{1,80}):[ \t]*(.*)$/.exec(raw);
   const label=match&&names.get(key(match[1]));
-  if(!label){unclassified.push(line.trim());continue;}
-  if(!match[2].trim())continue;
+  return [{index,raw,label:label??null,value:label?match[2].trim():raw}];
+ });
+}
+function buildReport(value,assigned=new Map()){
+ const byField=new Map(),unclassified=[];
+ for(const line of parseLines(value)){
+  const assignment=assigned.get(line.index);
+  const explicit=assignment?.raw===line.raw&&fields.some(([name])=>name===assignment.label)?assignment.label:null;
+  const label=line.label??explicit;
+  if(!label){unclassified.push(line.raw);continue;}
+  if(!line.value)continue;
   if(!byField.has(label))byField.set(label,[]);
-  byField.get(label).push(match[2].trim());
+  byField.get(label).push(line.value);
  }
  if(!byField.size&&!unclassified.length)throw new Error('Enter shift notes or load the synthetic example first.');
  const missing=fields.map(([label])=>label).filter(label=>!byField.has(label));
@@ -94,7 +125,46 @@ function buildReport(value){
 
 const $=id=>document.getElementById(id);
 const notes=$('notes'),draft=$('draft'),notice=$('notice');
-let generated=false;
+let generated=false,snapshot=null;
+const assignments=new Map(),visibleCap=60;
+const panel=$('sort-panel'),rows=$('sort-rows'),sortCount=$('sort-count'),sortNotice=$('sort-notice');
+function sortSummary(total){
+ sortCount.textContent=assignments.size+' assigned · '+(total-assignments.size)+' still unclassified'+(total>visibleCap?' · First '+visibleCap+' lines shown. All remaining lines stay in the draft.':'.');
+ $('sort-reset').disabled=!assignments.size;
+}
+function resetAfterSourceChange(){
+ const count=assignments.size;
+ assignments.clear();snapshot=null;panel.hidden=true;rows.replaceChildren();
+ sortNotice.textContent=count?'Shift notes changed. Sort again before generating an updated draft. The existing draft is unchanged.':'';
+}
+function showSorter(focus=true){
+ try{
+  const unsorted=parseLines(notes.value).filter(line=>!line.label);
+  if(snapshot!==notes.value){assignments.clear();snapshot=notes.value;}
+  rows.replaceChildren();panel.hidden=false;sortNotice.textContent='';
+  for(const line of unsorted.slice(0,visibleCap)){
+   const row=document.createElement('li'),label=document.createElement('label'),select=document.createElement('select');
+   const key='sort-line-'+line.index;
+   label.htmlFor=key;label.textContent='Line '+(line.index+1)+': '+line.raw;select.id=key;
+   const option=document.createElement('option');option.value='';option.textContent='Keep unclassified';select.append(option);
+   for(const [field] of fields){
+    const item=document.createElement('option');item.value=field;item.textContent=field;select.append(item);
+   }
+   select.value=assignments.get(line.index)?.label??'';
+   select.addEventListener('change',()=>{
+    if(snapshot!==notes.value)return;
+    if(select.value&&fields.some(([field])=>field===select.value))assignments.set(line.index,{label:select.value,raw:line.raw});
+    else assignments.delete(line.index);
+    sortSummary(unsorted.length);
+    if(generated)notice.textContent='Assignments changed. Generate a new draft to apply them.';
+   });
+   row.append(label,select);rows.append(row);
+  }
+  sortSummary(unsorted.length);
+  if(!unsorted.length)sortNotice.textContent='No unlabeled lines to sort.';
+  if(focus)rows.querySelector('select')?.focus();
+ }catch(e){sortNotice.textContent=e.message;}
+}
 function sync(){
  const disabled=!draft.value.trim();
  $('copy').disabled=disabled;$('download').disabled=disabled;
@@ -102,15 +172,20 @@ function sync(){
 function markStale(){
  if(generated)notice.textContent='Shift notes changed. Generate a new draft or keep editing the current one.';
 }
-$('sample').addEventListener('click',()=>{
- if(notes.value.trim()&&notes.value!==demo&&!window.confirm('Replace the current shift notes with the synthetic example? Your draft will stay unchanged.'))return;
- notes.value=demo;markStale();notes.focus();
-});
-notes.addEventListener('input',markStale);
+function loadExample(value,openSorter=false){
+ if(notes.value.trim()&&notes.value!==value&&!window.confirm('Replace the current shift notes with the synthetic example? Your draft will stay unchanged.'))return;
+ if(notes.value!==value){notes.value=value;resetAfterSourceChange();markStale();}
+ if(openSorter)showSorter();else notes.focus();
+}
+$('sample').addEventListener('click',()=>loadExample(demo));
+$('rough-sample').addEventListener('click',()=>loadExample(roughDemo,true));
+$('sort-open').addEventListener('click',()=>showSorter());
+$('sort-reset').addEventListener('click',()=>{assignments.clear();showSorter(false);document.getElementById('sort-open').focus();if(generated)notice.textContent='Assignments cleared. Generate a new draft when ready.';});
+notes.addEventListener('input',()=>{resetAfterSourceChange();markStale();});
 draft.addEventListener('input',sync);
 $('generate').addEventListener('click',()=>{
  try{
-  const r=buildReport(notes.value);
+  const r=buildReport(notes.value,snapshot===notes.value?assignments:undefined);
   if(draft.value.trim()&&draft.value!==r.text&&!window.confirm('Replace the current editable draft with the new report?'))return;
   draft.value=r.text;generated=true;sync();
   notice.textContent='Draft ready. '+r.missing.length+' missing fields and '+r.unclassifiedCount+' unclassified notes to review.';
