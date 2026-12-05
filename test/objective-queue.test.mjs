@@ -210,3 +210,89 @@ test('cancellation request after abrupt dispatcher death recovers as interruptio
  assert.equal(q.recoverExpired().interrupted,1);assert.equal(q.inspect(r.id).state,'interrupted');
  assert.equal(q.inspect(r.id).result,null);assert.equal(await q.dispatchNext(),null);
 });
+
+test('durable cancellation ledger records the request before the worker settles and acknowledges it after',async t=>{
+ const {q,reopen}=fixture(t);
+ const reader=reopen().scope(owner);
+ const record=q.submit(req('ledger',2));q.approve(approval(record));
+ const pending=q.dispatchNext();
+ assert.equal(reader.cancellation(record.id),null);
+ reader.requestCancellation(record.id);
+ const requested=reader.cancellation(record.id);
+ assert.equal(requested.state,'requested');assert.equal(requested.acknowledgedAt,null);
+ assert.equal(requested.id,record.id);
+ assert.deepEqual(reader.listCancellations().map(c=>c.id),[record.id]);
+ const done=await pending;
+ assert.equal(done.state,'cancelled');assert.equal(done.error,'CANCELLED');
+ const acknowledged=reader.cancellation(record.id);
+ assert.equal(acknowledged.state,'acknowledged');
+ assert.equal(Number.isSafeInteger(acknowledged.acknowledgedAt),true);
+ assert.ok(acknowledged.acknowledgedAt>=requested.requestedAt);
+ assert.deepEqual(reader.listCancellations(),[acknowledged]);
+});
+
+test('a cancellation request against a lost dispatcher is abandoned, never acknowledged',async t=>{
+ let time=1000;const {q,path}=fixture(t,{clock:()=>time});const r=q.submit(req());q.approve(approval(r));
+ const script="import {openObjectiveQueue} from "+JSON.stringify(new URL('../src/objective-queue.mjs',import.meta.url).href)+";const s=openObjectiveQueue(process.argv[1],{mode:'local-rehearsal',clock:()=>1000});s.scope({actor:'owner',tenant:'local'}).dispatchNext();process.exit(0);";
+ const p=spawnSync(process.execPath,['--input-type=module','-e',script,path],{encoding:'utf8',timeout:10000});assert.equal(p.status,0,p.stderr);
+ q.requestCancellation(r.id);
+ assert.equal(q.cancellation(r.id).state,'requested');
+ time+=60000;
+ assert.equal(q.recoverExpired().interrupted,1);
+ const abandoned=q.cancellation(r.id);
+ assert.equal(abandoned.state,'abandoned');assert.equal(abandoned.acknowledgedAt,null);
+ assert.equal(q.inspect(r.id).state,'interrupted');
+});
+
+test('a cancellation requested from another process stops the remote worker and is acknowledged there',{skip: process.platform === 'win32',timeout:30000},async t=>{
+ const {q,path,reopen}=fixture(t);
+ const record=q.submit(req('remote',2));q.approve(approval(record));
+ const moduleUrl=new URL('../src/objective-queue.mjs',import.meta.url).href;
+ const script=`
+  import {writeSync} from 'node:fs';
+  import {openObjectiveQueue} from ${JSON.stringify(moduleUrl)};
+  const db=openObjectiveQueue(process.argv[1],{mode:'local-rehearsal',clock:()=>1000});
+  const queue=db.scope({actor:'owner',tenant:'local'});
+  const pending=queue.dispatchNext();
+  if(queue.inspect(process.argv[2]).state!=='running')process.exit(2);
+  writeSync(1,'claimed');
+  process.kill(process.pid,'SIGSTOP');
+  const done=await pending;
+  writeSync(1,'|state:'+done.state);
+ `;
+ const child=spawn(process.execPath,['--input-type=module','-e',script,path,record.id],{stdio:['ignore','pipe','inherit']});
+ const exited=once(child,'exit');
+ let output='';
+ child.stdout.on('data',chunk=>{output+=chunk;});
+ try{
+  await Promise.race([once(child.stdout,'data').then(()=>true),exited.then(()=>{throw Error('child exited before claiming');})]);
+  // The remote process holds the claim; the request is durable but unacknowledged.
+  q.requestCancellation(record.id);
+  assert.equal(q.cancellation(record.id).state,'requested');
+  assert.equal(q.inspect(record.id).state,'running');
+  assert.equal(q.cancellation(record.id).acknowledgedAt,null);
+  child.kill('SIGCONT');
+  await exited;
+  assert.match(output,/state:cancelled/);
+  const finished=reopen().scope(owner);
+  assert.equal(finished.inspect(record.id).state,'cancelled');
+  assert.equal(finished.inspect(record.id).result,null);
+  assert.equal(finished.cancellation(record.id).state,'acknowledged');
+ }finally{child.kill('SIGKILL');await exited;}
+});
+
+test('schema 1 queues migrate to the cancellation ledger without losing objectives',t=>{
+ const {q,store,path,reopen}=fixture(t);
+ const record=q.submit(req('migrate',1));
+ store.close();
+ const raw=new DatabaseSync(path);
+ try{
+  raw.exec('DROP TABLE cancellations; PRAGMA user_version=1;');
+ }finally{raw.close();}
+ const upgraded=reopen().scope(owner);
+ assert.equal(upgraded.inspect(record.id).id,record.id);
+ assert.equal(upgraded.cancellation(record.id),null);
+ assert.equal(upgraded.listCancellations().length,0);
+ const version=new DatabaseSync(path).prepare('PRAGMA user_version').get().user_version;
+ assert.equal(version,2);
+});
