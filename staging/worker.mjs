@@ -581,7 +581,7 @@ function draw(job){
  }
  s.textContent=evidence?(job?'Execution is disabled. Showing your verified receipt.':'Execution is disabled. No completed receipts for this account.'):
   !enabled?'Staging is in sign-in verification mode. Execution is disabled.':
-  !job?'Ready to prepare a mission.':job.state==='approved'?'Approved. Waiting for the scheduled worker.'+(job.forecast&&!job.forecast.fitsWindow?' Insufficient estimated time in the current window.':''):
+  !job?'Ready to prepare a mission.':job.state==='approved'?'Approved. Waiting for the hosted worker.'+(job.forecast&&!job.forecast.fitsWindow?' Insufficient estimated time in the current window.':''):
   job.state==='completed'?'Completed. Inspect the verified receipts below.':job.progress?'Running: '+job.progress.completed+' / '+job.progress.total+' tasks checkpointed.'+(job.progress.mode==='adaptive'?' Adaptive: '+job.progress.decision.reason+'; next: '+job.progress.nextWave.join(', ')+'. Estimated ticks left: '+job.progress.decision.estimatedTicks+'.':job.progress.mode==='concurrent'?' Concurrent width '+job.progress.concurrencyLimit+'; next: '+job.progress.nextWave.join(', ')+'.':''):job.state.replaceAll('_',' ');
 }
 async function refresh(id=active?.id){
@@ -693,6 +693,29 @@ act(()=>refresh());
 `;
 const assets=new Map([['/',[browserHtml,'text/html']],['/stage.css',[browserCss,'text/css']],['/stage.js',[browserJs,'text/javascript']]]);
 const routes={capabilities:[],preflight:['graph'],plan:['objective'],prepare:[],list:[],inspect:['id'],approve:['id','reviewHash','confirmation'],cancel:['id']};
+// The fixed sample can finish in the short platform waitUntil window. D1
+// claim fencing keeps this path mutually exclusive with the ordinary cron.
+function dispatchApprovedSample(ctx,env,db,approved,clock){
+ if(env.STAGING_SAMPLE_DISPATCH!=='1'||jobKind(approved)!=='sample'||workforceMode(env)!=='legacy'||typeof ctx?.waitUntil!=='function')return;
+ let registered=false;
+ const work=Promise.resolve().then(async()=>{
+  if(!registered)return;
+  const now=clock();
+  if(!settings(env,now)?.active||approved.expires_at<=now)return;
+  const claimed=await first(db,"UPDATE agent_stage_jobs SET state='running',claimed_at=? WHERE id=? AND owner=? AND review_hash=? AND state='approved' AND expires_at>? RETURNING *",now,approved.id,approved.owner,approved.review_hash,now);
+  if(!claimed)return;
+  if(jobKind(claimed)!=='sample'||await hash(manifest(claimed))!==approved.review_hash)throw Error('REVIEW_INTEGRITY');
+  const result=await results(claimed);
+  if(!settings(env,clock())?.active)return;
+  await run(db,"UPDATE agent_stage_jobs SET state='completed',result=? WHERE id=? AND owner=? AND review_hash=? AND state='running' AND claimed_at=?",JSON.stringify(result),claimed.id,claimed.owner,approved.review_hash,now);
+ }).catch(()=>{
+  // Do not expose inputs or identities. A failed claim never bypasses fencing;
+  // unclaimed rows remain queued, while the normal stale-claim policy applies
+  // to rows interrupted after a successful claim.
+  console.warn('ETERNYX_STAGING_SAMPLE_DISPATCH_FAILED');
+ });
+ try{ctx.waitUntil(work);registered=true;}catch{/* A rejected registration leaves the job for cron. */}
+}
 export function createStagingWorker({clock=Date.now}={}){
  return {
   async fetch(request,env,ctx){
@@ -748,7 +771,9 @@ export function createStagingWorker({clock=Date.now}={}){
     if(action==='approve'){
      if(body.reviewHash!==row.review_hash||body.confirmation!=='APPROVE '+row.review_hash)return deny(403,'EXACT_APPROVAL_REQUIRED');
      const updated=await first(db,"UPDATE agent_stage_jobs SET state='approved' WHERE id=? AND owner=? AND review_hash=? AND state='awaiting_review' AND expires_at>? RETURNING *",row.id,owner,row.review_hash,clock());
-     return updated?reply(200,responseJob(updated,now)):deny(409,'JOB_INACTIVE');
+     if(!updated)return deny(409,'JOB_INACTIVE');
+     dispatchApprovedSample(ctx,env,db,updated,clock);
+     return reply(200,responseJob(updated,now));
     }
     if(row.state==='running'&&row.checkpoint!=null&&checkpointModes.includes(workforceMode(env))){
      const stopped=await first(db,"UPDATE agent_stage_jobs SET state='cancelled',claimed_at=NULL,checkpoint=NULL WHERE id=? AND owner=? AND state='running' AND claimed_at=? AND review_hash=? AND checkpoint=? AND claimed_at>? RETURNING *",row.id,owner,row.claimed_at,row.review_hash,row.checkpoint,clock()-windowMs);
