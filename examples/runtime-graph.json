@@ -1,0 +1,11 @@
+{
+  "eventId": "demo-runtime-1",
+  "priority": 1,
+  "graph": {
+    "objective": "Verify two sample calculations in dependency order",
+    "tasks": [
+      {"id": "total", "tool": "math.sum", "input": {"values": [12, 25, 8]}, "dependsOn": []},
+      {"id": "check", "tool": "math.sum", "input": {"values": [40, 5]}, "dependsOn": ["total"]}
+    ]
+  }
+}
