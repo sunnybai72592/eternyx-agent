@@ -29,3 +29,13 @@ The next active staging rehearsal may expose **Reconcile your own numbers**: up 
 Before enabling an active rehearsal with the new Worker, apply `staging/002-reconcile-totals.sql` **once** to the existing dedicated staging D1 while it is locked. Confirm one nullable `totals_input` column and preserve preexisting rows. The migration leaves legacy fixed-sample inputs and digests unchanged. No migration or feature activation is implied by merging the code.
 
 For the hosted test, enter `120,-35,40` and expect `130`; the owner should see verified sum `125`, difference `-5`, and a mismatch after closing and reopening the tab. The second sign-in must not see the job. Given the correct expected total `125`, the comparison should report a verified match. Disable the scheduler after the test. Roll back to admission if needed; do not return to an older active or evidence version after accepting user-entered jobs, because it does not recognize their manifests. The new evidence mode supports both legacy and new receipts without allowing writes.
+
+### Verify an exported calculation offline
+
+Keep the job ID and review hash from the original approval. Select a completed sample or totals job in Mission Control and choose **Download calculation receipt**. The JSON includes the reviewed inputs and a pseudonymous owner binding. Keep it with the same audience as the original job.
+
+From the Agent repository, run the following with your previously retained job ID and hash:
+
+    node src/staging-receipt-cli.mjs JOB_ID REVIEW_HASH < receipt.json
+
+The CLI reads up to 32 KiB from stdin and independently recomputes the approved graph, both outputs, their dependency binding and the result digest. A valid totals discrepancy passes verification and reports `matches: false`. A missing or inconsistent receipt exits with an error. Verification establishes calculation consistency with the supplied review hash. It does not authenticate a server signature, prove who clicked Approve, or establish that the worker ran at a particular time.
