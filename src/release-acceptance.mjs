@@ -8,6 +8,7 @@ import {openObjectiveQueue} from './objective-queue.mjs';
 import {buildPreview} from '../scripts/build-edge-preview.mjs';
 import {compareRecordings} from './reasoning-benchmark.mjs';
 import {runComparisonConsole} from './comparison-console.mjs';
+import {acceptCognitiveLifecycle} from './cognitive-acceptance.mjs';
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
  let queue=null,server=null,checks=[];
@@ -68,6 +69,7 @@ export async function acceptLocalRelease(){
    const history=[];await runComparisonConsole(['inspect',ledger,src,out,'report.json',result.id,'a.txt','b.txt'],{write:line=>history.push(JSON.parse(line))});
    assert.equal(history[0].receiptVerified,true);pass('durable-comparison-deliverable',t);
   }else checks.push({id:'durable-comparison-deliverable',state:'skipped',reason:'Linux local acceptance required'});
+  t=start();assert.equal((await acceptCognitiveLifecycle(dir)).state,'passed');pass('persistent-cognitive-decision-lifecycle',t);
   return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:false,hostedExecutionVerified:false,productionReady:false,externalActions:false};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}
 }
