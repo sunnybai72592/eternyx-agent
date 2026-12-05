@@ -240,3 +240,51 @@ test('text mission is bounded, approval-bound, owner-isolated and independently 
  f.db().prepare("UPDATE agent_stage_jobs SET result='{}' WHERE id=?").run(job.id);
  assert.equal((await f.request('inspect',{id:job.id})).status,503);
 });
+
+test('unified mission joins two tool chains in one approval and verifies the dependent summary after reopening',async t=>{
+ const f=fixture(t);
+ for(const name of ['002-reconcile-totals.sql','003-text-analysis.sql'])f.db().exec(readFileSync(new URL('../staging/'+name,import.meta.url),'utf8'));
+ const input={values:[120,-35,40],expected:130,text:'alpha beta gamma',expectedWords:3};
+ assert.equal((await f.request('prepare',input)).status,503);
+ f.db().exec(readFileSync(new URL('../staging/004-combined-mission.sql',import.meta.url),'utf8'));
+ for(const bad of [{...input,tool:'shell'},{...input,values:[1.2]},{...input,text:''},{...input,expectedWords:241}])
+  assert.equal((await f.request('prepare',bad)).status,400);
+ const prepared=await f.request('prepare',input);assert.equal(prepared.status,201);
+ const job=await prepared.json();
+ assert.equal(job.manifest.schema,'eternyx-stage-combined-v1');
+ assert.deepEqual(job.manifest.graph.tasks.map(x=>[x.id,x.dependsOn]),[
+  ['total',[]],['stats',[]],['reconcile',['total']],['check-words',['stats']],['summary',['reconcile','check-words']]
+ ]);
+ assert.equal((await f.request('approve',review(job),actor(neighbor))).status,404);
+ const update=f.db().prepare('UPDATE agent_stage_jobs SET combined_input=? WHERE id=?');
+ update.run(JSON.stringify({...input,expected:125}),job.id);
+ assert.equal((await f.request('approve',review(job))).status,503);
+ update.run(JSON.stringify(input),job.id);
+ assert.equal((await f.request('approve',{...review(job),confirmation:'APPROVE'})).status,403);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal((await (await f.request('inspect',{id:job.id})).json()).state,'awaiting_review');
+ assert.equal((await f.request('approve',review(job))).status,200);
+ assert.equal((await f.request('approve',review(job))).status,409);
+ await Promise.all([f.worker().scheduled(cron,f.env),f.worker().scheduled(cron,f.env)]);
+ f.reopen();
+ const done=await (await f.request('inspect',{id:job.id})).json();
+ assert.equal(done.state,'completed');assert.equal(done.result.externalActions,false);
+ assert.deepEqual(done.result.tasks.map(x=>x.receipt.output),[
+  {sum:125},{characters:16,words:3,lines:1},{actual:125,expected:130,difference:-5,matches:false},
+  {actual:3,expected:3,difference:0,matches:true},{checks:[{id:'reconcile',matches:false},{id:'check-words',matches:true}],allMatch:false}
+ ]);
+ const dependencies=done.result.tasks.slice(2,4).map(t=>({id:t.id,outputHash:t.receipt.outputHash}));
+ const hash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify({dependencies})))),b=>b.toString(16).padStart(2,'0')).join('');
+ assert.equal(done.result.tasks[4].receipt.inputHash,hash);
+ const matching=await (await f.request('prepare',{...input,expected:125})).json();
+ assert.equal((await f.request('approve',review(matching))).status,200);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal((await (await f.request('inspect',{id:matching.id})).json()).result.tasks[4].receipt.output.allMatch,true);
+ f.env.STAGING_PHASE='evidence';delete f.env.STAGING_EXPIRES_AT;
+ assert.deepEqual(await (await f.request('inspect',{id:job.id})).json(),done);
+ assert.equal((await f.request('inspect',{id:job.id},actor(neighbor))).status,404);
+ assert.equal((await f.request('prepare',input)).status,503);
+ const tampered=structuredClone(done.result);tampered.tasks[4].receipt.output.allMatch=true;
+ f.db().prepare('UPDATE agent_stage_jobs SET result=? WHERE id=?').run(JSON.stringify(tampered),job.id);
+ assert.equal((await f.request('inspect',{id:job.id})).status,503);
+});
