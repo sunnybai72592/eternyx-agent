@@ -10,7 +10,7 @@ import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Script} from 'node:vm';
-import {createStagingWorker,selectReadyWave} from '../staging/worker.mjs';
+import {createStagingWorker,selectReadyWave,adaptiveDecision} from '../staging/worker.mjs';
 
 const schema=readFileSync(new URL('../staging/001-sample-jobs.sql',import.meta.url),'utf8');
 const host='eternyx-agent-private-staging.example.workers.dev',origin='https://'+host,aud='0'.repeat(64);
@@ -640,4 +640,57 @@ test('concurrent checkpoint cancellation and corruption retain fail-closed behav
  assert.equal((await f.request('cancel',{id:c.id})).status,409);
  await f.worker().scheduled(cron,f.env);
  assert.equal((await (await f.request('inspect',{id:c.id})).json()).state,'interrupted');
+});
+
+test('adaptive policy estimates remaining ticks and chooses low-weight concurrent or high-weight serial cohorts',()=>{
+ const graph={tasks:[
+  {id:'a',tool:'math.sum',input:{values:Array(24).fill(1)},dependsOn:[]},
+  {id:'b',tool:'text.stats',input:{text:'x'.repeat(240)},dependsOn:[]},
+  {id:'c',tool:'math.compare-total',input:{expected:24},dependsOn:['a']},
+  {id:'d',tool:'text.compare-words',input:{expectedWords:1},dependsOn:['b']}
+ ]};
+ const first=adaptiveDecision(graph,[],2,0,300000);
+ assert.deepEqual(first.taskIds,['a']);assert.equal(first.reason,'workload-cap');assert.equal(first.workUnits,4);
+ assert.equal(first.estimatedTicks,2);assert.equal(first.estimatedHorizonMs,65000);
+ const checks=adaptiveDecision(graph,graph.tasks.slice(0,2),2,0,300000);
+ assert.deepEqual(checks.taskIds,['c','d']);assert.equal(checks.workUnits,2);
+ assert.equal(adaptiveDecision(graph,[],2,0,5000).reason,'deadline-reserve');
+ assert.equal(adaptiveDecision(graph,[],2,0,65000).fitsWindow,false);
+});
+test('adaptive admission skips a too-long approved graph and keeps owner forecasts private',async t=>{
+ const f=fixture(t);installCheckpoints(f);f.env.STAGING_PARALLEL='1';f.env.STAGING_ADAPTIVE='1';
+ const longer=await approvedCheckpoint(f);
+ const r=await f.request('prepare',{});assert.equal(r.status,201);
+ const shorter=await r.json();assert.equal((await f.request('approve',review(shorter))).status,200);
+ f.env.STAGING_EXPIRES_AT=String(f.db().prepare('SELECT created_at FROM agent_stage_jobs WHERE id=?').get(longer.id).created_at+60000);
+ const before=await (await f.request('inspect',{id:longer.id})).json();
+ assert.equal(before.forecast.fitsWindow,false);
+ assert.equal((await f.request('inspect',{id:longer.id},actor(neighbor))).status,404);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal((await (await f.request('inspect',{id:longer.id})).json()).state,'approved');
+ const done=await (await f.request('inspect',{id:shorter.id})).json();
+ assert.equal(done.state,'completed');assert.equal(verifyStagingReceipt(JSON.stringify(done),shorter.id,shorter.reviewHash).verifiedTasks,2);
+});
+test('adaptive gates, deadline reserve, recovery and mode rollback preserve approved receipts',async t=>{
+ const f=fixture(t);installCheckpoints(f);f.env.STAGING_PARALLEL='1';f.env.STAGING_ADAPTIVE='1';
+ const job=await approvedCheckpoint(f);
+ const inspect=async()=>(await f.request('inspect',{id:job.id})).json();
+ delete f.env.STAGING_PARALLEL;
+ await f.worker().scheduled(cron,f.env);assert.equal((await inspect()).state,'approved');
+ f.env.STAGING_PARALLEL='1';f.env.STAGING_ADAPTIVE='bad';
+ await f.worker().scheduled(cron,f.env);assert.equal((await inspect()).state,'approved');
+ f.env.STAGING_ADAPTIVE='1';await f.worker().scheduled(cron,f.env);
+ let view=await inspect();assert.equal(view.progress.mode,'adaptive');assert.equal(view.progress.completed,2);
+ assert.deepEqual(view.progress.decision.taskIds,['reconcile','check-words']);
+ f.reopen();f.tick(60000);await f.worker().scheduled(cron,f.env);
+ view=await inspect();assert.equal(view.progress.completed,4);
+ const saved=f.db().prepare('SELECT checkpoint FROM agent_stage_jobs WHERE id=?').get(job.id).checkpoint;
+ f.env.STAGING_EXPIRES_AT=String(f.db().prepare('SELECT claimed_at FROM agent_stage_jobs WHERE id=?').get(job.id).claimed_at+65000);
+ view=await inspect();assert.equal(view.progress.decision.reason,'deadline-reserve');
+ await f.worker().scheduled(cron,f.env);
+ assert.equal(f.db().prepare('SELECT checkpoint FROM agent_stage_jobs WHERE id=?').get(job.id).checkpoint,saved);
+ f.env.STAGING_EXPIRES_AT=String(f.db().prepare('SELECT claimed_at FROM agent_stage_jobs WHERE id=?').get(job.id).claimed_at+3600000);
+ delete f.env.STAGING_ADAPTIVE;await f.worker().scheduled(cron,f.env);
+ view=await inspect();assert.equal(view.state,'completed');
+ assert.equal(verifyStagingReceipt(JSON.stringify(view),job.id,job.reviewHash).verifiedTasks,5);
 });

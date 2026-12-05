@@ -217,12 +217,45 @@ export function selectReadyWave(graph,verified,budget=2){
  return wave;
 }
 function workforceMode(env){
+ if(env.STAGING_ADAPTIVE!==undefined)return env.STAGING_ADAPTIVE==='1'&&env.STAGING_PARALLEL==='1'&&env.STAGING_CHECKPOINTS==='1'?'adaptive':'locked';
  if(env.STAGING_PARALLEL===undefined)return env.STAGING_CHECKPOINTS==='1'?'sequential':env.STAGING_CHECKPOINTS===undefined?'legacy':'locked';
  return env.STAGING_PARALLEL==='1'&&env.STAGING_CHECKPOINTS==='1'?'concurrent':'locked';
 }
-async function advanceWave(row,saved,budget,mode){
+const checkpointModes=['sequential','concurrent','adaptive'];
+const reserveMs=5000, tickIntervalMs=60000, invocationBudgetMs=5000;
+const concurrentMode=mode=>mode==='concurrent'||mode==='adaptive';
+// Relative work units are deterministic policy weights, not measured CPU cost.
+function taskWeight(task){
+ switch(task.tool){
+ case 'math.sum':return 1+Math.ceil(task.input.values.length/8);
+ case 'text.stats':return 1+Math.ceil(task.input.text.length/80);
+ case 'math.compare-total':case 'text.compare-words':return 1;
+ case 'mission.summarize-checks':return 1+Math.ceil(task.dependsOn.length/2);
+ default:throw Error('UNKNOWN_WORK');
+ }
+}
+export function adaptiveDecision(graph,verified,budget,now,deadline){
+ if(!Number.isSafeInteger(now)||!Number.isSafeInteger(deadline))throw Error('INVALID_CLOCK');
+ const remaining=graph.tasks.length-verified.length;
+ const estimatedTicks=Math.ceil(remaining/2);
+ const estimatedHorizonMs=estimatedTicks?((estimatedTicks-1)*tickIntervalMs+reserveMs):0;
+ const candidates=selectReadyWave(graph,verified,budget);
+ let wave=candidates,reason='ready';
+ if(remaining===0){wave=[];reason='complete';}
+ else if(deadline-now<=reserveMs){wave=[];reason='deadline-reserve';}
+ else if(candidates.length>1&&candidates.reduce((sum,t)=>sum+taskWeight(t),0)>5){wave=candidates.slice(0,1);reason='workload-cap';}
+ else if(candidates.length===1)reason='single-ready';
+ return {taskIds:wave.map(t=>t.id),workUnits:wave.reduce((sum,t)=>sum+taskWeight(t),0),
+  reason,remainingTasks:remaining,estimatedTicks,estimatedHorizonMs,
+  remainingMs:Math.max(0,deadline-now),fitsWindow:deadline-now>estimatedHorizonMs,
+  maxWaveWorkUnits:5,maxTasksPerTick:2};
+}
+function effectiveDeadline(row,env,now){
+ return Math.min(row.claimed_at==null?now+windowMs:row.claimed_at+windowMs,Number(env.STAGING_EXPIRES_AT));
+}
+async function advanceWave(row,saved,budget,mode,decision){
  const graph=manifest(row).graph;
- const wave=selectReadyWave(graph,saved,mode==='concurrent'?budget:1);
+ const wave=mode==='adaptive'?graph.tasks.slice(saved.length,saved.length+decision.taskIds.length):selectReadyWave(graph,saved,concurrentMode(mode)?budget:1);
  if(!wave.length)throw Error('WAVE_BLOCKED');
  // Pure JS arithmetic is synchronous; async digest operations can overlap.
  // allSettled waits for the entire cohort; no partial publication on failure.
@@ -239,11 +272,13 @@ async function checkedPrefix(row){
  if(JSON.stringify(verified)!==row.checkpoint)throw Error('CHECKPOINT_INTEGRITY');
  return saved;
 }
-async function checkpointProgress(row,env){
+async function checkpointProgress(row,env,now){
  const saved=await checkedPrefix(row),graph=manifest(row).graph,mode=workforceMode(env);
- return {completed:saved.length,total:graph.tasks.length,deadline:row.claimed_at+windowMs,
-  mode,concurrencyLimit:mode==='concurrent'?2:mode==='sequential'?1:0,
-  nextWave:mode==='locked'||mode==='legacy'?[]:selectReadyWave(graph,saved,mode==='concurrent'?2:1).map(t=>t.id)};
+ const decision=mode==='adaptive'?adaptiveDecision(graph,saved,2,now,effectiveDeadline(row,env,now)):null;
+ return {completed:saved.length,total:graph.tasks.length,deadline:decision?effectiveDeadline(row,env,now):row.claimed_at+windowMs,
+  mode,concurrencyLimit:concurrentMode(mode)?2:mode==='sequential'?1:0,
+  nextWave:decision?decision.taskIds:mode==='locked'||mode==='legacy'?[]:selectReadyWave(graph,saved,concurrentMode(mode)?2:1).map(t=>t.id),
+  ...(decision?{decision}:{})};
 }
 async function checkpointTick(db,env,clock,now,mode){
  // Verify migration before changing any row.
@@ -251,14 +286,34 @@ async function checkpointTick(db,env,clock,now,mode){
  await run(db,"UPDATE agent_stage_jobs SET state='expired' WHERE state IN ('awaiting_review','approved') AND expires_at<=?",now);
  await run(db,"UPDATE agent_stage_jobs SET state='interrupted' WHERE state='running' AND claimed_at<=?",now-windowMs);
  let row=await first(db,"SELECT * FROM agent_stage_jobs WHERE state='running' AND checkpoint IS NOT NULL AND claimed_at>? ORDER BY claimed_at,id LIMIT 1",now-windowMs);
- if(!row)row=await first(db,"UPDATE agent_stage_jobs SET state='running',claimed_at=?1,checkpoint='[]' WHERE id=(SELECT id FROM agent_stage_jobs WHERE state='approved' AND expires_at>?1 ORDER BY created_at,id LIMIT 1) AND state='approved' AND expires_at>?1 RETURNING *",now);
+ if(!row&&mode==='adaptive'){
+  // Bounded admission scan: skip jobs which cannot fit even the optimistic tick forecast.
+  const candidates=await all(db,"SELECT * FROM agent_stage_jobs WHERE state='approved' AND expires_at>? ORDER BY created_at,id LIMIT 40",now);
+  for(const candidate of candidates){
+   let decision;
+   try{
+    const m=manifest(candidate);
+    if(await hash(m)!==candidate.review_hash)continue;
+    decision=adaptiveDecision(m.graph,[],2,now,effectiveDeadline(candidate,env,now));
+   }catch{continue;}
+   if(!decision.fitsWindow||!decision.taskIds.length)continue;
+   const time=clock();
+   if(!settings(env,time)?.active||workforceMode(env)!==mode||time-now>=invocationBudgetMs)return;
+   if(!adaptiveDecision(manifest(candidate).graph,[],2,time,effectiveDeadline(candidate,env,time)).fitsWindow)continue;
+   row=await first(db,"UPDATE agent_stage_jobs SET state='running',claimed_at=?,checkpoint='[]' WHERE id=? AND owner=? AND review_hash=? AND state='approved' AND expires_at>? RETURNING *",time,candidate.id,candidate.owner,candidate.review_hash,time);
+   if(row)break;
+  }
+ }else if(!row)row=await first(db,"UPDATE agent_stage_jobs SET state='running',claimed_at=?1,checkpoint='[]' WHERE id=(SELECT id FROM agent_stage_jobs WHERE state='approved' AND expires_at>?1 ORDER BY created_at,id LIMIT 1) AND state='approved' AND expires_at>?1 RETURNING *",now);
  if(!row)return;
  for(let budget=2;budget>0;){
+  if(mode==='adaptive'&&(clock()-now>=invocationBudgetMs||!settings(env,clock())?.active||workforceMode(env)!==mode))return;
   let saved,next,result;
   try{
    saved=await checkedPrefix(row);
    const total=manifest(row).graph.tasks.length;
-   next=await advanceWave(row,saved,budget,mode);
+   const decision=mode==='adaptive'?adaptiveDecision(manifest(row).graph,saved,budget,clock(),effectiveDeadline(row,env,clock())):null;
+   if(decision&&!decision.taskIds.length)return;
+   next=await advanceWave(row,saved,budget,mode,decision);
    budget-=next.length-saved.length;
    if(next.length===total)result=await assembleResult(row,next);
   }catch{
@@ -267,7 +322,7 @@ async function checkpointTick(db,env,clock,now,mode){
    return;
   }
   const time=clock();
-  if(!settings(env,time)?.active||workforceMode(env)!==mode||time>=row.claimed_at+windowMs)return;
+  if(!settings(env,time)?.active||workforceMode(env)!==mode||time>=row.claimed_at+windowMs|| (mode==='adaptive'&&(time-now>=invocationBudgetMs||effectiveDeadline(row,env,time)-time<=reserveMs)))return;
   // One durable transition wins per prefix; concurrent invocations can recompute pure
   // arithmetic, but cannot append duplicate receipts or overwrite a cancelled job.
   const updated=result
@@ -381,8 +436,8 @@ function draw(job){
  }
  s.textContent=evidence?(job?'Execution is disabled. Showing your verified receipt.':'Execution is disabled. No completed receipts for this account.'):
   !enabled?'Staging is in sign-in verification mode. Execution is disabled.':
-  !job?'Ready to prepare a mission.':job.state==='approved'?'Approved. Waiting for the scheduled worker.':
-  job.state==='completed'?'Completed. Inspect the verified receipts below.':job.progress?'Running: '+job.progress.completed+' / '+job.progress.total+' tasks checkpointed.'+(job.progress.mode==='concurrent'?' Concurrent width '+job.progress.concurrencyLimit+'; next: '+job.progress.nextWave.join(', ')+'.':''):job.state.replaceAll('_',' ');
+  !job?'Ready to prepare a mission.':job.state==='approved'?'Approved. Waiting for the scheduled worker.'+(job.forecast&&!job.forecast.fitsWindow?' Insufficient estimated time in the current window.':''):
+  job.state==='completed'?'Completed. Inspect the verified receipts below.':job.progress?'Running: '+job.progress.completed+' / '+job.progress.total+' tasks checkpointed.'+(job.progress.mode==='adaptive'?' Adaptive: '+job.progress.decision.reason+'; next: '+job.progress.nextWave.join(', ')+'. Estimated ticks left: '+job.progress.decision.estimatedTicks+'.':job.progress.mode==='concurrent'?' Concurrent width '+job.progress.concurrencyLimit+'; next: '+job.progress.nextWave.join(', ')+'.':''):job.state.replaceAll('_',' ');
 }
 async function refresh(id=active?.id){
  const data=await api('list',{}),target=data.jobs.find(x=>x.id===id)??data.jobs[0];
@@ -528,7 +583,8 @@ export function createStagingWorker({clock=Date.now}={}){
     if(action==='inspect'){
      if(row.state==='completed'&&JSON.stringify(await results(row))!==row.result)throw Error('RESULT_INTEGRITY');
      const view=responseJob(row,now);
-     if(row.state==='running'&&row.checkpoint!=null){view.progress=await checkpointProgress(row,env);view.progress.cancellable=['sequential','concurrent'].includes(workforceMode(env));}
+     if(row.state==='running'&&row.checkpoint!=null){view.progress=await checkpointProgress(row,env,now);view.progress.cancellable=checkpointModes.includes(workforceMode(env));}
+     if(view.state==='approved'&&workforceMode(env)==='adaptive')view.forecast=adaptiveDecision(view.manifest.graph,[],2,now,effectiveDeadline(row,env,now));
      return reply(200,view);
     }
     if(action==='approve'){
@@ -536,7 +592,7 @@ export function createStagingWorker({clock=Date.now}={}){
      const updated=await first(db,"UPDATE agent_stage_jobs SET state='approved' WHERE id=? AND owner=? AND review_hash=? AND state='awaiting_review' AND expires_at>? RETURNING *",row.id,owner,row.review_hash,clock());
      return updated?reply(200,responseJob(updated,now)):deny(409,'JOB_INACTIVE');
     }
-    if(row.state==='running'&&row.checkpoint!=null&&['sequential','concurrent'].includes(workforceMode(env))){
+    if(row.state==='running'&&row.checkpoint!=null&&checkpointModes.includes(workforceMode(env))){
      const stopped=await first(db,"UPDATE agent_stage_jobs SET state='cancelled',claimed_at=NULL,checkpoint=NULL WHERE id=? AND owner=? AND state='running' AND claimed_at=? AND review_hash=? AND checkpoint=? AND claimed_at>? RETURNING *",row.id,owner,row.claimed_at,row.review_hash,row.checkpoint,clock()-windowMs);
      return stopped?reply(200,responseJob(stopped,now)):deny(409,'JOB_INACTIVE');
     }
@@ -549,7 +605,7 @@ export function createStagingWorker({clock=Date.now}={}){
    if(!conf?.active||controller?.cron!=='* * * * *')return;
    const db=env.STAGE_DB;
    const mode=workforceMode(env);
-   if(mode==='sequential'||mode==='concurrent')return checkpointTick(db,env,clock,now,mode);
+   if(checkpointModes.includes(mode))return checkpointTick(db,env,clock,now,mode);
    if(mode==='locked')return;
    await run(db,"UPDATE agent_stage_jobs SET state='expired' WHERE state IN ('awaiting_review','approved') AND expires_at<=?",now);
    await run(db,"UPDATE agent_stage_jobs SET state='interrupted' WHERE state='running' AND claimed_at<=?",now-windowMs);
