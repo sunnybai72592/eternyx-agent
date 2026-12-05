@@ -8,7 +8,7 @@ import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Script} from 'node:vm';
-import {createStagingWorker} from '../staging/worker.mjs';
+import {createStagingWorker,selectReadyWave} from '../staging/worker.mjs';
 
 const schema=readFileSync(new URL('../staging/001-sample-jobs.sql',import.meta.url),'utf8');
 const host='eternyx-agent-private-staging.example.workers.dev',origin='https://'+host,aud='0'.repeat(64);
@@ -498,4 +498,77 @@ test('checkpoint flag with absent migration fails before any job mutation',async
  f.env.STAGING_CHECKPOINTS='1';
  await assert.rejects(()=>f.worker().scheduled(cron,f.env));
  assert.equal((await (await f.request('inspect',{id:job.id})).json()).state,'approved');
+});
+
+test('ready waves are bounded, dependency gated, contiguous and deterministically ordered',()=>{
+ const graph={tasks:[
+  {id:'a',dependsOn:[]},{id:'b',dependsOn:[]},{id:'c',dependsOn:['a']},{id:'d',dependsOn:['b']},{id:'e',dependsOn:['c','d']}
+ ]};
+ const ids=x=>x.map(t=>t.id);
+ assert.deepEqual(ids(selectReadyWave(graph,[])),['a','b']);
+ assert.deepEqual(ids(selectReadyWave(graph,[],1)),['a']);
+ assert.deepEqual(ids(selectReadyWave(graph,graph.tasks.slice(0,2))),['c','d']);
+ assert.deepEqual(ids(selectReadyWave(graph,graph.tasks.slice(0,4))),['e']);
+ assert.deepEqual(ids(selectReadyWave(graph,graph.tasks)),[]);
+ const mixed={tasks:[{id:'a',dependsOn:[]},{id:'b',dependsOn:['a']},{id:'c',dependsOn:[]}]};
+ assert.deepEqual(ids(selectReadyWave(mixed,[])),['a']);
+ assert.deepEqual(ids(selectReadyWave(mixed,mixed.tasks.slice(0,1))),['b','c']);
+ assert.throws(()=>selectReadyWave(graph,[],3));
+});
+test('opt-in concurrent cohorts survive restart, preserve receipt order and offline verification',async t=>{
+ const f=fixture(t);installCheckpoints(f);f.env.STAGING_PARALLEL='1';
+ const job=await approvedCheckpoint(f),inspect=async()=>(await f.request('inspect',{id:job.id})).json();
+ await f.worker().scheduled(cron,f.env);
+ let view=await inspect();
+ assert.equal(view.progress.mode,'concurrent');assert.equal(view.progress.concurrencyLimit,2);
+ assert.equal(view.progress.completed,2);assert.deepEqual(view.progress.nextWave,['reconcile','check-words']);
+ assert.equal((await f.request('inspect',{id:job.id},actor(neighbor))).status,404);
+ f.reopen();await f.worker().scheduled(cron,f.env);
+ view=await inspect();assert.equal(view.progress.completed,4);assert.deepEqual(view.progress.nextWave,['summary']);
+ await Promise.all([f.worker().scheduled(cron,f.env),f.worker().scheduled(cron,f.env)]);
+ view=await inspect();assert.equal(view.state,'completed');
+ assert.deepEqual(view.result.tasks.map(x=>x.id),['total','stats','reconcile','check-words','summary']);
+ assert.equal(verifyStagingReceipt(JSON.stringify(view),job.id,job.reviewHash).verifiedTasks,5);
+ assert.equal(f.db().prepare('SELECT checkpoint FROM agent_stage_jobs WHERE id=?').get(job.id).checkpoint,null);
+});
+test('dependent chain falls back to serial and concurrent mode fails closed without both gates',async t=>{
+ const f=fixture(t);installCheckpoints(f);f.env.STAGING_PARALLEL='1';
+ const plan=(await (await f.request('plan',{objective:'Verify total 1, 2 equals 3; verify word count of "alpha beta" equals 2'})).json()).graph;
+ const prepared=await f.request('prepare',plan);assert.equal(prepared.status,201);
+ const job=await prepared.json();assert.equal((await f.request('approve',review(job))).status,200);
+ delete f.env.STAGING_CHECKPOINTS;
+ await f.worker().scheduled(cron,f.env);
+ assert.equal((await (await f.request('inspect',{id:job.id})).json()).state,'approved');
+ f.env.STAGING_CHECKPOINTS='1';f.env.STAGING_PARALLEL='invalid';
+ await f.worker().scheduled(cron,f.env);
+ assert.equal((await (await f.request('inspect',{id:job.id})).json()).state,'approved');
+ f.env.STAGING_PARALLEL='1';await f.worker().scheduled(cron,f.env);
+ let view=await (await f.request('inspect',{id:job.id})).json();
+ assert.equal(view.progress.completed,2);assert.deepEqual(view.progress.nextWave,['stats-2']);
+ f.env.STAGING_PARALLEL='invalid';await f.worker().scheduled(cron,f.env);
+ view=await (await f.request('inspect',{id:job.id})).json();
+ assert.equal(view.progress.mode,'locked');assert.equal(view.progress.completed,2);assert.equal(view.progress.cancellable,false);
+ delete f.env.STAGING_PARALLEL;
+ await f.worker().scheduled(cron,f.env);
+ view=await (await f.request('inspect',{id:job.id})).json();
+ assert.equal(view.progress.mode,'sequential');assert.equal(view.progress.completed,4);
+ await f.worker().scheduled(cron,f.env);
+ view=await (await f.request('inspect',{id:job.id})).json();
+ assert.equal(view.state,'completed');assert.equal(verifyStagingReceipt(JSON.stringify(view),job.id,job.reviewHash).verifiedTasks,5);
+});
+test('concurrent checkpoint cancellation and corruption retain fail-closed behavior',async t=>{
+ const f=fixture(t);installCheckpoints(f);f.env.STAGING_PARALLEL='1';
+ const a=await approvedCheckpoint(f);await f.worker().scheduled(cron,f.env);
+ assert.equal((await f.request('cancel',{id:a.id},actor(neighbor))).status,404);
+ assert.equal((await f.request('cancel',{id:a.id})).status,200);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal((await (await f.request('inspect',{id:a.id})).json()).state,'cancelled');
+ const b=await approvedCheckpoint(f);await f.worker().scheduled(cron,f.env);
+ f.db().prepare("UPDATE agent_stage_jobs SET checkpoint='[{}]' WHERE id=?").run(b.id);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal(f.db().prepare('SELECT state FROM agent_stage_jobs WHERE id=?').get(b.id).state,'interrupted');
+ const c=await approvedCheckpoint(f);await f.worker().scheduled(cron,f.env);f.tick(300000);
+ assert.equal((await f.request('cancel',{id:c.id})).status,409);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal((await (await f.request('inspect',{id:c.id})).json()).state,'interrupted');
 });
