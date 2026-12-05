@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,mkdirSync,rmSync,realpathSync,writeFileSync,existsSync,readFileSync,symlinkSync,chmodSync} from 'node:fs';
+import {mkdtempSync,mkdirSync,rmSync,realpathSync,writeFileSync,existsSync,readFileSync,symlinkSync,chmodSync,statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawnSync} from 'node:child_process';
@@ -15,7 +15,7 @@ function fixture(t){
  const request={eventId:'mission',objective:'Review inventory \u202e',candidates:[{id:'a',goal:'numeric_summary',refs:[{id:a.id,revision:a.revision}],query:null,cost:1,value:5,required:true,dependsOn:[]},{id:'b',goal:'text_profile',refs:[{id:b.id,revision:b.revision}],query:null,cost:1,value:3,required:false,dependsOn:['a']}],policy:{budget:2,taskLimit:2,specialistLimits:{quantitative:2,tabular:0,linguistic:2}},conflicts:[],consent:'USE_SELECTED_LOCAL_MEMORY_ONCE'};
  writeFileSync(input,JSON.stringify(request),{mode:0o600});
  const rows=[],run=(action,arg,...tail)=>runSpecialistConsole(['--local-rehearsal',action,memory,missions,...(arg===undefined?[]:[arg]),...tail],{write:s=>rows.push(s),ask:async command=>command});
- const prepare=async()=>{const r=await run('prepare',input);assert.equal(r.state,'awaiting_review');chmodSync(missions,0o600);return r;};
+ const prepare=async()=>{const r=await run('prepare',input);assert.equal(r.state,'awaiting_review');assert.equal(statSync(missions).mode&0o077,0);return r;};
  const execute=async()=>{await prepare();return run('execute','mission');};
  const call=(action,arg,ask)=>runSpecialistConsole(['--local-rehearsal',action,memory,missions,arg],{write:s=>rows.push(s),ask});
  t.after(()=>rmSync(dir,{recursive:true,force:true}));
@@ -36,7 +36,7 @@ test('retention rejects changed evidence between review and persistence',{skip:!
  const f=fixture(t);
  await assert.rejects(f.call('prepare',f.input,async command=>{const m=openMemoryStore(f.memory);try{m.scope(scope).update(f.b.id,f.b.revision,{kind:'note',title:f.b.title,body:'changed'});}finally{m.close();}return command;}));
  // A dedicated empty store may have been initialized, but no retained mission exists.
- if(existsSync(f.missions)){chmodSync(f.missions,0o600);assert.deepEqual((await f.run('list')).records,[]);}
+ if(existsSync(f.missions)){assert.equal(statSync(f.missions).mode&0o077,0);assert.deepEqual((await f.run('list')).records,[]);}
 });
 test('list filters, status, review and execution show persistent verified result',{skip:!supported},async t=>{
  const f=fixture(t);await f.prepare();assert.equal((await f.run('status')).remaining,15);assert.equal((await f.run('list','awaiting_review')).records.length,1);

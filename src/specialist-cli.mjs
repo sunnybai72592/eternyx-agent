@@ -4,7 +4,7 @@ import {terminalJson} from './native-dataflow-operator.mjs';
 let rl;
 try{
  const args=process.argv.slice(2),config=parseSpecialistArgs(args);
- if(config.interactive&&(!process.stdin.isTTY||!process.stderr.isTTY))throw Error('SPECIALIST_OPERATOR_INTERACTIVE_REQUIRED');
+ if(config.interactive&&(!process.stdin.isTTY||!process.stdout.isTTY||!process.stderr.isTTY))throw Error('SPECIALIST_OPERATOR_INTERACTIVE_REQUIRED');
  if(process.platform!=='win32')process.umask(0o077);
  let ask;
  if(config.interactive){

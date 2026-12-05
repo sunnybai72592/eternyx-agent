@@ -14,7 +14,6 @@ const deny=c=>{throw Error(c);};
 const exact=(v,k)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const label=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,24}$/.test(v);
-const uuid=v=>typeof v==='string'&&/^[0-9a-f-]{36}$/.test(v);
 const root=realpathSync(fileURLToPath(new URL('..',import.meta.url)));
 const states=['awaiting_review','running','completed','failed','invalidated','cancelled','expired','interrupted'];
 const summary=r=>({eventId:r.eventId,state:r.state,reviewHash:r.reviewHash,expiresAt:r.manifest.expiresAt,allocation:r.manifest.mission.decision.best,resultHash:r.result?.resultHash??null});
@@ -82,7 +81,11 @@ export async function runSpecialistConsole(args,{write,ask}={}){
    emit({stage:'retention-review',manifest:p.manifest,retentionHash,plaintext:true,retainsAfterSourceDeletion:true,executionAuthorized:false});
    if(await ask('RETAIN '+retentionHash)!=='RETAIN '+retentionHash)return emit({state:'declined',retained:false});
    // Durable compile and comparison occur within the admission transaction.
-   store=openDurableSpecialistMissions(missionFile.path,{mode:'offline-review',memoryStore:memory,scope});
+   const current=privatePath(missionFile.path,false);
+   distinct(memFile,current);
+   if(!current.stat){const fd=openSync(current.path,constants.O_CREAT|constants.O_EXCL|constants.O_WRONLY|(constants.O_NOFOLLOW??0),0o600);closeSync(fd);}
+   privatePath(current.path,true);
+   store=openDurableSpecialistMissions(current.path,{mode:'offline-review',memoryStore:memory,scope});
    const r=store.prepare({...request,retentionConsent:SPECIALIST_RETENTION_CONSENT},p.reviewHash);
    return emit(summary(r));
   }
