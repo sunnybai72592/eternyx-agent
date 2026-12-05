@@ -393,8 +393,113 @@ async function readBody(request){
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buf.subarray(0,size)));
  }finally{reader.releaseLock();}
 }
-const browserHtml=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Eternyx Agent · Private Staging</title><link rel="stylesheet" href="/stage.css"><script type="module" src="/stage.js"></script></head><body><main><header><p>ETERNYX AGENT · PRIVATE STAGING</p><h1>Mission Control</h1><p>Review and approve a bounded mission. The hosted worker can finish it after you close this tab.</p></header><section aria-label="Sample jobs"><p id="stage-mode">Checking access</p><p id="status" role="status">Checking staging.</p><p id="last-check"></p><p id="failure" role="alert" hidden></p><div><button id="prepare" disabled>Prepare sample</button><button id="refresh">Refresh</button></div><details id="totals-form" hidden><summary>Reconcile your own numbers</summary><label for="input-values">Comma-separated whole numbers (up to 24)</label><input id="input-values" placeholder="120, -35, 40" maxlength="240" autocomplete="off"><label for="input-expected">Expected total</label><input id="input-expected" placeholder="125" maxlength="9" autocomplete="off"><button id="prepare-totals" disabled>Review totals mission</button><p>Private staging: use test numbers, not financial or personal data.</p></details><details id="text-form" hidden><summary>Analyze synthetic text</summary><label for="input-text">Test text (up to 240 ASCII characters)</label><textarea id="input-text" maxlength="240" rows="4" autocomplete="off"></textarea><label for="input-words">Expected word count</label><input id="input-words" maxlength="3" inputmode="numeric" autocomplete="off"><button id="prepare-text" disabled>Review text mission</button><p>Use synthetic text only. Do not enter confidential or personal information.</p></details><div id="combined-form" hidden><p>Fill in both the totals and text forms above to run a single combined mission.</p><button id="prepare-combined" disabled>Review combined mission</button></div><details id="objective-form" hidden><summary>Plan from an objective</summary><label for="objective-input">Synthetic English objective (supported commands only)</label><textarea id="objective-input" maxlength="600" rows="3" placeholder="Verify total 12, -5, 8 equals 15"></textarea><button id="objective-example" disabled>Load combined example</button><button id="plan-objective" disabled>Preview plan</button><button id="use-objective-plan" disabled>Send plan to composer</button><pre id="objective-preview" aria-live="polite"></pre><p>Preview does not create a job or run tools. Review the generated JSON in the composer, prepare it, and type its exact approval. No model or external service is called.</p></details><details id="composer-form" hidden><summary>Compose a custom mission</summary><label for="composer-json">Synthetic mission JSON (maximum 1024 bytes per request)</label><textarea id="composer-json" rows="9" maxlength="1024" spellcheck="false"></textarea><button id="load-composer" disabled>Load editable example</button><button id="prepare-composed" disabled>Review custom mission</button><button id="preflight-composed" disabled>Validate graph</button><button id="load-capabilities" disabled>Discover capabilities</button><pre id="capability-preview" aria-live="polite"></pre><p>Up to six ordered tasks. Use only built-in sum, text statistics, comparisons and summary tools. No personal data or executable code.</p></details><label for="jobs">Your saved jobs</label><select id="jobs"></select><p id="milestone"></p><details id="review-summary" hidden><summary>Mission steps and inputs</summary><ol id="mission-steps"></ol></details><div id="receipt-summary" aria-label="Verified results"></div><details open><summary>Exact review and verified receipts</summary><pre id="record"></pre></details><button id="save-review" hidden>Save review reference</button><button id="download-receipt" hidden>Download mission receipt</button><label for="command">Type the exact approval command</label><code id="approval-command"></code><button type="button" id="copy-approval" hidden>Copy command</button><p id="approval-time" hidden></p><p id="approval-help" hidden></p><input id="command" aria-describedby="approval-time approval-help" maxlength="72" autocomplete="off" spellcheck="false" disabled><button id="approve" disabled>Approve for background</button><button id="cancel" disabled>Cancel pending or checkpointed job</button><fieldset id="confirm-cancel" hidden><legend>Cancel this job?</legend><button type="button" id="cancel-yes">Confirm cancellation</button><button type="button" id="cancel-no">Keep job</button></fieldset></section><footer>Built-in calculations and text analysis only. No model, external tools, or production data.</footer></main></body></html>`;
-const browserCss=`:root{color-scheme:dark;background:#111521;color:#f0f1ff;font:1rem system-ui}main{max-width:54rem;padding:1.5rem;margin:auto}header,section,footer{margin-bottom:1rem}section{padding:1rem;border:1px solid #444969;border-radius:1rem;background:#1a2031}h1{margin:.25em 0}label{display:block;margin-top:.8rem}button,input,select,textarea{font:inherit;padding:.55rem;margin:.25rem .25rem .25rem 0;max-width:100%;border-radius:.4rem}input,textarea{box-sizing:border-box;width:100%}button:not(:disabled){background:#cbc3ff;color:#16132c}code{overflow-wrap:anywhere}pre{padding:.75rem;overflow:auto;max-height:23rem;background:#111521}details{margin:1rem 0}footer{font-size:.9rem}`;
+const browserHtml=`<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Eternyx Agent · Private Staging</title><link rel="stylesheet" href="/stage.css"><script type="module" src="/stage.js"></script></head>
+<body>
+<a class="skip" href="#main">Skip to workspace</a>
+<header class="app-bar"><div class="bar-inner">
+<a class="brand" href="#main"><span aria-hidden="true">E</span> ETERNYX</a>
+<nav aria-label="Workspace"><a href="#console">Console</a><a href="#missions">Missions</a><a href="#receipts">Receipts</a></nav>
+<span class="environment">Private staging</span>
+</div></header>
+<main id="main" tabindex="-1">
+<header class="hero"><p class="eyebrow">MISSION CONTROL</p><h1>What should we <span>accomplish?</span></h1><p>Prepare a bounded mission, review its exact inputs, and approve it. The hosted worker can finish after you close this tab.</p></header>
+<div class="connection panel" aria-label="Staging status"><p id="stage-mode" class="badge">Checking access</p><p id="status" role="status">Checking staging.</p><p id="last-check"></p><p id="failure" role="alert" hidden></p><button id="refresh">Refresh</button></div>
+<div class="workspace">
+<section id="console" class="panel" tabindex="-1" aria-labelledby="console-title">
+<p class="eyebrow">CONSOLE</p><h2 id="console-title">Give it an objective</h2><p>Start with the fixed two-calculation sample, or build a mission from supported calculations and text checks.</p>
+<button class="primary" id="prepare" disabled>Prepare sample</button>
+<details id="objective-form" open hidden><summary>Objective planner</summary><label for="objective-input">Synthetic English objective (supported commands only)</label><textarea id="objective-input" maxlength="600" rows="3" placeholder="Verify total 12, -5, 8 equals 15"></textarea><button id="objective-example" disabled>Load combined example</button><button class="primary" id="plan-objective" disabled>Preview plan</button><button id="use-objective-plan" disabled>Send plan to composer</button><pre id="objective-preview" aria-live="polite"></pre><p>Preview does not create a job or run tools. Review the generated JSON in the composer, prepare it, and type its exact approval. No model or external service is called.</p></details>
+<details id="totals-form" hidden><summary>Reconcile your own numbers</summary><label for="input-values">Comma-separated whole numbers (up to 24)</label><input id="input-values" placeholder="120, -35, 40" maxlength="240" autocomplete="off"><label for="input-expected">Expected total</label><input id="input-expected" placeholder="125" maxlength="9" autocomplete="off"><button id="prepare-totals" disabled>Review totals mission</button><p>Private staging: use test numbers, not financial or personal data.</p></details><details id="text-form" hidden><summary>Analyze synthetic text</summary><label for="input-text">Test text (up to 240 ASCII characters)</label><textarea id="input-text" maxlength="240" rows="4" autocomplete="off"></textarea><label for="input-words">Expected word count</label><input id="input-words" maxlength="3" inputmode="numeric" autocomplete="off"><button id="prepare-text" disabled>Review text mission</button><p>Use synthetic text only. Do not enter confidential or personal information.</p></details><div id="combined-form" hidden><p>Fill in both the totals and text forms above to run a single combined mission.</p><button id="prepare-combined" disabled>Review combined mission</button></div>
+<details id="composer-form" hidden><summary>Compose a custom mission</summary><label for="composer-json">Synthetic mission JSON (maximum 1024 bytes per request)</label><textarea id="composer-json" rows="9" maxlength="1024" spellcheck="false"></textarea><button id="load-composer" disabled>Load editable example</button><button id="prepare-composed" disabled>Review custom mission</button><button id="preflight-composed" disabled>Validate graph</button><button id="load-capabilities" disabled>Discover capabilities</button><pre id="capability-preview" aria-live="polite"></pre><p>Up to six ordered tasks. Use only built-in sum, text statistics, comparisons and summary tools. No personal data or executable code.</p></details>
+<p><a class="section-link" href="#missions">Go to mission review</a></p>
+</section>
+<section id="missions" class="panel" tabindex="-1" aria-labelledby="missions-title">
+<p class="eyebrow">MISSIONS</p><h2 id="missions-title">Review and approve</h2>
+<label for="jobs">Your saved jobs</label><select id="jobs" disabled></select><p id="milestone"></p>
+<details id="review-summary" hidden><summary>Mission steps and inputs</summary><ol id="mission-steps"></ol></details>
+<details open><summary>Exact review and verified receipts</summary><pre id="record"></pre></details>
+<button id="save-review" hidden>Save review reference</button>
+<div class="approval">
+<label for="command">Type the exact approval command</label><code id="approval-command"></code><button type="button" id="copy-approval" hidden>Copy command</button>
+<p id="approval-time" hidden></p><p id="approval-help" hidden></p>
+<input id="command" aria-describedby="approval-time approval-help" maxlength="72" autocomplete="off" spellcheck="false" disabled>
+<button class="primary" id="approve" disabled>Approve for background</button><button id="cancel" disabled>Cancel pending or checkpointed job</button>
+<fieldset id="confirm-cancel" hidden><legend>Cancel this job?</legend><button type="button" id="cancel-yes">Confirm cancellation</button><button type="button" id="cancel-no">Keep job</button></fieldset>
+</div><p><a class="section-link" href="#receipts">Go to verified results</a></p></section>
+<section id="receipts" class="panel" tabindex="-1" aria-labelledby="receipts-title">
+<p class="eyebrow">RECEIPTS</p><h2 id="receipts-title">Verified results</h2>
+<p>Receipts appear here after the selected mission completes. To reopen a result, select its job under Missions.</p>
+<div id="receipt-summary" aria-label="Verified results"></div><button id="download-receipt" hidden>Download mission receipt</button>
+</section>
+</div>
+<footer>Built-in calculations and text analysis only. No model, external tools, or production data.</footer>
+</main></body></html>`;
+const browserCss=`:root{color-scheme:dark;--bg:#0b0b12;--surface:#15141f;--field:#101019;--ink:#f4f3fc;--muted:#b7b5cc;--line:#39364c;--focus:#9cebf3;--gradient:linear-gradient(105deg,#b69aff,#56ddeb);background:var(--bg);color:var(--ink);font:1rem/1.55 system-ui,sans-serif}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:radial-gradient(ellipse at top left,#211833 0,transparent 34rem),radial-gradient(ellipse at top right,#10232d 0,transparent 30rem)}
+a{color:inherit}
+.section-link{color:#d6c8ff;text-underline-offset:.18em;display:inline-flex;align-items:center;min-height:44px}
+:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+.skip{position:fixed;left:1rem;top:.5rem;z-index:5;background:var(--surface);padding:.5rem 1rem;transform:translateY(-150%)}
+.skip:focus{transform:none}
+.app-bar{position:sticky;top:0;z-index:2;background:#0c0c14;border-bottom:1px solid var(--line)}
+.bar-inner{display:flex;align-items:center;gap:1rem;min-height:4rem;max-width:73rem;margin:auto;padding:.2rem clamp(1rem,4vw,2rem)}
+.brand{display:inline-flex;align-items:center;gap:.6rem;font-weight:800;letter-spacing:.16em;text-decoration:none;min-height:44px}
+.brand span{display:grid;place-items:center;width:1.75rem;height:1.75rem;border-radius:.55rem;color:#141123;background:var(--gradient);letter-spacing:0}
+nav{display:flex;gap:.25rem;margin-left:auto}
+nav a{display:grid;place-items:center;padding:.5rem .85rem;min-height:44px;border-radius:.65rem;text-decoration:none;color:var(--muted)}
+nav a:hover,nav a:focus-visible{background:#262438;color:var(--ink)}
+.environment,.badge{border:1px solid var(--line);border-radius:2rem;padding:.2rem .65rem;color:var(--muted);width:fit-content;font-size:.8rem}
+main{max-width:73rem;padding:clamp(1rem,4vw,2rem);margin:auto}
+#main,#console,#missions,#receipts{scroll-margin-top:5rem}
+.workspace{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:1rem;align-items:start}
+#receipts{grid-column:1/-1}
+.workspace section:target{border-color:#8f7cc7}
+.hero{padding:clamp(1.5rem,5vw,3rem) 0 1.25rem}
+.hero h1{font-size:clamp(2rem,5vw,3.7rem);line-height:1.06;letter-spacing:-.04em;margin:.15em 0}
+.hero h1 span{color:#c9b7ff}
+@supports ((background-clip:text) or (-webkit-background-clip:text)){.hero h1 span{background:var(--gradient);background-clip:text;-webkit-background-clip:text;color:transparent}}
+.hero>p:not(.eyebrow){max-width:38rem}
+h2{line-height:1.15;font-size:clamp(1.35rem,3vw,1.8rem);margin:.25rem 0 .75rem}
+p{color:var(--muted);margin:.5rem 0 .8rem}
+.eyebrow{font-size:.75rem;letter-spacing:.19em;color:#d6c8ff;font-weight:750;margin:0}
+.panel{min-width:0;padding:clamp(1rem,2.75vw,1.65rem);border:1px solid var(--line);border-radius:1rem;background:var(--surface)}
+.connection{margin-bottom:1rem;display:flex;align-items:center;flex-wrap:wrap;gap:.45rem 1rem}
+.connection p{margin:0}
+#last-check{font-size:.8rem}
+#failure{flex-basis:100%;color:#ffd3d3}
+#refresh{margin-left:auto}
+label{display:block;font-weight:650;margin:.75rem 0 .3rem}
+button,input,select,textarea{font:inherit;color:var(--ink);background:var(--field);border:1px solid var(--line);border-radius:.65rem;max-width:100%;min-height:44px;padding:.55rem .7rem}
+button{margin:.25rem .3rem .25rem 0;font-weight:650;cursor:pointer}
+button:not(:disabled):hover{border-color:var(--focus)}
+button.primary:not(:disabled){background:var(--gradient);color:#141123;border-color:transparent}
+button:disabled,input:disabled,select:disabled{opacity:.52;cursor:not-allowed}
+input,textarea,select{width:100%}
+textarea{display:block;resize:vertical;margin-bottom:.4rem}
+code{overflow-wrap:anywhere}
+#approval-command:not(:empty){display:block;padding:.75rem;background:var(--field);border:1px solid var(--line);border-radius:.6rem;margin-bottom:.4rem}
+pre{padding:.75rem;overflow:auto;max-height:23rem;background:var(--field);border-radius:.6rem;white-space:pre-wrap;overflow-wrap:anywhere}
+pre:empty{display:none}
+details{margin:.85rem 0;border:1px solid var(--line);border-radius:.7rem;padding:.25rem .75rem}
+summary{padding:.6rem 0;cursor:pointer;font-weight:650}
+ol{padding-left:1.25rem}
+.approval{border-top:1px solid var(--line);margin-top:1rem;padding-top:.25rem}
+fieldset{min-width:0;border:1px solid var(--line);border-radius:.6rem}
+footer{font-size:.85rem;color:var(--muted);padding:1rem 0}
+@media(max-width:47rem){
+ .bar-inner{justify-content:space-between}
+ .workspace{grid-template-columns:minmax(0,1fr)}
+ nav{margin:0;position:fixed;inset:auto 0 0;z-index:3;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:#0c0c14;border-top:1px solid var(--line);padding:.4rem .6rem calc(.4rem + env(safe-area-inset-bottom))}
+ nav a{padding:.5rem .2rem}
+ main{padding-bottom:calc(5rem + env(safe-area-inset-bottom))}
+ button,input,select,textarea{font-size:1rem}
+}
+@media(forced-colors:active){.hero h1 span{background:none;color:CanvasText}.brand span{border:1px solid ButtonText}.panel{border-color:CanvasText}}
+`;
 const browserJs=`
 const $=id=>document.getElementById(id), s=$('status'), list=$('jobs'), input=$('command');
 let active=null, busy=false, enabled=false, evidence=false, timer, objectivePlan=null;
