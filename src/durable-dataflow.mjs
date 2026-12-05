@@ -1,0 +1,180 @@
+import {DatabaseSync} from 'node:sqlite';
+import {createHash,randomUUID} from 'node:crypto';
+import {constants,openSync,closeSync,lstatSync,realpathSync} from 'node:fs';
+import {dirname,isAbsolute,resolve} from 'node:path';
+import {isDeepStrictEqual as equal} from 'node:util';
+import {createNativeDataflow,verifyDataflowResult} from './native-dataflow.mjs';
+const APP=1163152281,TTL=300000,MAX=16;
+const deny=c=>{throw Error(c);};
+const exact=(v,k)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
+const label=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(v);
+const int=(v,a,b)=>Number.isSafeInteger(v)&&v>=a&&v<=b;
+const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);
+const states=['awaiting_review','running','completed','failed','cancelled','expired','interrupted'];
+function encode(v,max){const s=JSON.stringify(v);if(typeof s!=='string'||Buffer.byteLength(s)>max||!equal(v,JSON.parse(s)))deny('DURABLE_DATAFLOW_LIMIT');return s;}
+function parse(s,max){if(typeof s!=='string'||Buffer.byteLength(s)>max)deny('DURABLE_DATAFLOW_INTEGRITY');try{return JSON.parse(s);}catch{deny('DURABLE_DATAFLOW_INTEGRITY');}}
+function privateFile(path){
+ if(typeof process.getuid!=='function'||typeof constants.O_NOFOLLOW!=='number')deny('DURABLE_DATAFLOW_PLATFORM');
+ if(typeof path!=='string'||!isAbsolute(path)||path.includes('\0'))deny('DURABLE_DATAFLOW_PATH');
+ const p=resolve(path),dir=dirname(p),d=lstatSync(dir);
+ if(!d.isDirectory()||d.uid!==process.getuid()||(d.mode&0o077)!==0||realpathSync(dir)!==dir)deny('DURABLE_DATAFLOW_PRIVATE_DIRECTORY');
+ try{lstatSync(p);}catch(e){if(e.code!=='ENOENT')throw e;const fd=openSync(p,constants.O_CREAT|constants.O_EXCL|constants.O_WRONLY|constants.O_NOFOLLOW,0o600);closeSync(fd);}
+ const f=lstatSync(p);
+ if(!f.isFile()||f.nlink!==1||f.uid!==process.getuid()||(f.mode&0o077)!==0)deny('DURABLE_DATAFLOW_PRIVATE_FILE');
+ return p;
+}
+function absent(pid){try{process.kill(pid,0);return false;}catch(e){if(e.code==='ESRCH')return true;deny('DURABLE_DATAFLOW_OWNER_UNCERTAIN');}}
+function receipt(m,v){const b={schema:'eternyx-durable-dataflow-result-v1',reviewHash:hash(m),dataflowResult:v,externalActions:false};return {...b,resultHash:hash(b)};}
+// Single trusted POSIX host, one scope per private database. No automatic
+// retry: a committed running claim survives a crash until explicit recovery.
+export function openDurableDataflow(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}){
+ if(mode!=='local-rehearsal')deny('DURABLE_DATAFLOW_LOCKED');
+ if(!exact(scope,['actor','tenant'])||!label(scope.actor)||!label(scope.tenant)||typeof clock!=='function'||!int(timeoutMs,1,30000))deny('DURABLE_DATAFLOW_CONFIG');
+ const owner={actor:scope.actor,tenant:scope.tenant},config=JSON.stringify({scope:owner,timeoutMs});
+ const db=new DatabaseSync(privateFile(path),{allowExtension:false,enableDoubleQuotedStringLiterals:false});let closed=false,active=false;
+ function tx(fn){if(closed)deny('DURABLE_DATAFLOW_CLOSED');db.exec('BEGIN IMMEDIATE');try{const r=fn();db.exec('COMMIT');return r;}catch(e){db.exec('ROLLBACK');throw e;}}
+ try{
+  db.exec('PRAGMA busy_timeout=2000; PRAGMA trusted_schema=OFF; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON; PRAGMA foreign_keys=ON;');
+  tx(()=>{
+   const app=db.prepare('PRAGMA application_id').get().application_id,v=db.prepare('PRAGMA user_version').get().user_version;
+   if(app===0&&v===0){
+    if(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get().n!==0)deny('DURABLE_DATAFLOW_FOREIGN_DB');
+    db.exec("CREATE TABLE dataflow_meta(id INTEGER PRIMARY KEY CHECK(id=1),config TEXT NOT NULL,last_ms INTEGER NOT NULL) STRICT; CREATE TABLE dataflow_runs(event_id TEXT PRIMARY KEY,manifest TEXT NOT NULL,review_hash TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('awaiting_review','running','completed','failed','cancelled','expired','interrupted')),claim_id TEXT,owner_pid INTEGER,result TEXT) STRICT; PRAGMA user_version=1; PRAGMA application_id=1163152281;");
+    db.prepare('INSERT INTO dataflow_meta VALUES(1,?,0)').run(config);
+   }else if(app!==APP||![1,2].includes(v))deny('DURABLE_DATAFLOW_FOREIGN_DB');
+   if(db.prepare('SELECT config FROM dataflow_meta WHERE id=1').get()?.config!==config)deny('DURABLE_DATAFLOW_SCOPE_OR_CONFIG');
+   if(db.prepare('PRAGMA quick_check').get().quick_check!=='ok')deny('DURABLE_DATAFLOW_INTEGRITY');
+   if(v!==2){db.exec("CREATE TABLE dataflow_approvals(event_id TEXT PRIMARY KEY REFERENCES dataflow_runs(event_id),review_hash TEXT NOT NULL,approved_at INTEGER NOT NULL) STRICT; PRAGMA user_version=2;");}
+   if(db.prepare('PRAGMA foreign_key_check').all().length)deny('DURABLE_DATAFLOW_INTEGRITY');
+  });
+ }catch(e){db.close();throw e;}
+ function now(){
+  const t=clock(),old=db.prepare('SELECT last_ms FROM dataflow_meta WHERE id=1').get()?.last_ms;
+  if(!int(old,0,Number.MAX_SAFE_INTEGER-TTL)||!int(t,old,Number.MAX_SAFE_INTEGER-TTL))deny('DURABLE_DATAFLOW_CLOCK');
+  db.prepare('UPDATE dataflow_meta SET last_ms=? WHERE id=1').run(t);return t;
+ }
+ function compile(input){
+  const h=createNativeDataflow({mode,scope:owner,timeoutMs,clock:()=>0});
+  try{return h.prepare(owner,input).manifest;}finally{h.close();}
+ }
+ function checked(t){
+  const rows=db.prepare('SELECT r.*,a.review_hash AS approved_hash,a.approved_at FROM dataflow_runs r LEFT JOIN dataflow_approvals a ON a.event_id=r.event_id ORDER BY r.rowid LIMIT 17').all();if(rows.length>MAX)deny('DURABLE_DATAFLOW_INTEGRITY');
+  if(db.prepare('PRAGMA foreign_key_check').all().length)deny('DURABLE_DATAFLOW_INTEGRITY');
+  let running=0;
+  return rows.map(r=>{
+   const m=parse(r.manifest,131072),result=r.result===null?null:parse(r.result,262144);
+   if(!exact(m,['schema','scope','eventId','createdAt','expiresAt','dataflow'])||m.schema!=='eternyx-durable-dataflow-v1'||!equal(m.scope,owner)||m.eventId!==r.event_id||!label(m.eventId)||!int(m.createdAt,0,t)||m.expiresAt!==m.createdAt+TTL||hash(m)!==r.review_hash||!states.includes(r.state)||(r.state==='completed')!==(result!==null))deny('DURABLE_DATAFLOW_INTEGRITY');
+   if(!equal(m.dataflow,compile({eventId:m.eventId,plan:m.dataflow?.plan})))deny('DURABLE_DATAFLOW_INTEGRITY');
+   if(r.state==='running'){if(++running>1||!uuid(r.claim_id)||!int(r.owner_pid,1,2147483647))deny('DURABLE_DATAFLOW_INTEGRITY');}
+   else if(r.claim_id!==null||r.owner_pid!==null)deny('DURABLE_DATAFLOW_INTEGRITY');
+   if(result&&(!verifyDataflowResult(m.dataflow,result.dataflowResult,owner)||!equal(result,receipt(m,result.dataflowResult))))deny('DURABLE_DATAFLOW_RESULT');
+   const queued=r.approved_hash!==null;
+   if(queued&&(r.state!=='awaiting_review'||r.approved_hash!==r.review_hash||!int(r.approved_at,m.createdAt,Math.min(t,m.expiresAt-1))))deny('DURABLE_DATAFLOW_APPROVAL_INTEGRITY');
+   if(!queued&&r.approved_at!==null)deny('DURABLE_DATAFLOW_APPROVAL_INTEGRITY');
+   return {eventId:r.event_id,manifest:m,reviewHash:r.review_hash,state:queued?'approved':r.state,approvedAt:r.approved_at,claimId:r.claim_id,ownerPid:r.owner_pid,result};
+  });
+ }
+ function refresh(t){
+  const rows=checked(t);
+  for(const r of rows)if(['awaiting_review','approved'].includes(r.state)&&t>=r.manifest.expiresAt){
+   db.prepare('DELETE FROM dataflow_approvals WHERE event_id=?').run(r.eventId);
+   db.prepare("UPDATE dataflow_runs SET state='expired' WHERE event_id=?").run(r.eventId);r.state='expired';r.approvedAt=null;
+  }
+  return rows;
+ }
+ const view=({claimId,ownerPid,approvedAt,...r})=>structuredClone(approvedAt===null?r:{...r,approvedAt});
+ function outcome(fn){const r=tx(fn);if(r.error)deny(r.error);return r.record;}
+ function prepare(input){
+  const candidate=compile(structuredClone(input));
+  return outcome(()=>{
+   const t=now(),rows=refresh(t),old=rows.find(r=>r.eventId===candidate.eventId);
+   if(old)return equal(old.manifest.dataflow,candidate)?{record:view(old)}:{error:'DURABLE_DATAFLOW_EVENT_CONFLICT'};
+   if(rows.length>=MAX)return {error:'DURABLE_DATAFLOW_CAPACITY'};
+   const m={schema:'eternyx-durable-dataflow-v1',scope:owner,eventId:candidate.eventId,createdAt:t,expiresAt:t+TTL,dataflow:candidate};
+   db.prepare("INSERT INTO dataflow_runs VALUES(?,?,?,'awaiting_review',NULL,NULL,NULL)").run(m.eventId,encode(m,131072),hash(m));
+   return {record:view(checked(t).find(r=>r.eventId===m.eventId))};
+  });
+ }
+ function validApproval(q){return exact(q,['eventId','reviewHash','confirmation'])&&label(q.eventId);}
+ function matchesApproval(q,r){return q.reviewHash===r.reviewHash&&q.confirmation==='APPROVE '+r.reviewHash;}
+ function approve(q){
+  if(!validApproval(q))deny('DURABLE_DATAFLOW_APPROVAL');
+  return outcome(()=>{
+   const t=now(),r=refresh(t).find(x=>x.eventId===q.eventId);
+   if(!r||r.state!=='awaiting_review')return {error:'DURABLE_DATAFLOW_INACTIVE'};
+   if(!matchesApproval(q,r))return {error:'DURABLE_DATAFLOW_APPROVAL'};
+   db.prepare('INSERT INTO dataflow_approvals VALUES(?,?,?)').run(r.eventId,r.reviewHash,t);
+   return {record:view(checked(t).find(x=>x.eventId===r.eventId))};
+  });
+ }
+ function claimNext(q,queued){
+  return outcome(()=>{
+   const t=now(),rows=refresh(t);
+   if(!queued){
+    const r=rows.find(x=>x.eventId===q.eventId);
+    if(!r||r.state!=='awaiting_review')return {error:'DURABLE_DATAFLOW_INACTIVE'};
+    if(!matchesApproval(q,r))return {error:'DURABLE_DATAFLOW_APPROVAL'};
+   }
+   if(active||rows.some(x=>x.state==='running'))return {error:'DURABLE_DATAFLOW_BUSY'};
+   // Stable submission order breaks ties in the approval timestamp.
+   const r=queued?rows.filter(x=>x.state==='approved').sort((a,b)=>a.approvedAt-b.approvedAt)[0]:rows.find(x=>x.eventId===q.eventId);
+   if(!r)return {record:null};
+   const id=randomUUID();
+   if(queued)db.prepare('DELETE FROM dataflow_approvals WHERE event_id=?').run(r.eventId);
+   db.prepare("UPDATE dataflow_runs SET state='running',claim_id=?,owner_pid=? WHERE event_id=?").run(id,process.pid,r.eventId);
+   return {record:{id,manifest:r.manifest,started:t}};
+  });
+ }
+ async function execute(q){
+  if(!validApproval(q))deny('DURABLE_DATAFLOW_APPROVAL');
+  return runClaim(claimNext(q,false));
+ }
+ async function dispatchNext(confirmation){
+  if(confirmation!=='DISPATCH_NEXT_APPROVED')deny('DURABLE_DATAFLOW_DISPATCH_APPROVAL');
+  const claim=claimNext(null,true);
+  return claim?runClaim(claim):null;
+ }
+ async function runClaim(claim){
+  const eventId=claim.manifest.eventId;
+  active=true;let child,done;
+  try{
+   let observed=claim.started;
+   const deadlineClock=()=>{const t=clock();if(!int(t,observed,claim.manifest.expiresAt-1))deny('DURABLE_DATAFLOW_DEADLINE');observed=t;return t;};
+   try{
+    child=createNativeDataflow({mode,scope:owner,timeoutMs,clock:deadlineClock});
+    const p=child.prepare(owner,{eventId,plan:claim.manifest.dataflow.plan});
+    if(!equal(p.manifest,claim.manifest.dataflow))deny('DURABLE_DATAFLOW_REVIEW_MISMATCH');
+    done=await child.execute(owner,{id:p.id,reviewHash:p.reviewHash,confirmation:'APPROVE '+p.reviewHash});
+   }catch{done={state:'failed',result:null};}
+   return tx(()=>{
+    const t=now(),r=checked(t).find(x=>x.eventId===eventId);
+    if(!r||r.state!=='running'||r.claimId!==claim.id||r.ownerPid!==process.pid)deny('DURABLE_DATAFLOW_CLAIM_LOST');
+    let state='failed',result=null;
+    if(t>=r.manifest.expiresAt)state='expired';
+    else if(done.state==='completed'&&verifyDataflowResult(r.manifest.dataflow,done.result,owner)){state='completed';result=receipt(r.manifest,done.result);}
+    db.prepare('UPDATE dataflow_runs SET state=?,claim_id=NULL,owner_pid=NULL,result=? WHERE event_id=?').run(state,result===null?null:encode(result,262144),r.eventId);
+    return view(checked(t).find(x=>x.eventId===r.eventId));
+   });
+  }finally{try{child?.close();}finally{active=false;}}
+ }
+ function inspect(eventId){return outcome(()=>{const r=refresh(now()).find(x=>x.eventId===eventId);return r?{record:view(r)}:{error:'DURABLE_DATAFLOW_INACTIVE'};});}
+ function cancel(eventId){return outcome(()=>{
+  const t=now(),r=refresh(t).find(x=>x.eventId===eventId);if(!r||!['awaiting_review','approved'].includes(r.state))return {error:'DURABLE_DATAFLOW_INACTIVE'};
+  db.prepare('DELETE FROM dataflow_approvals WHERE event_id=?').run(eventId);
+  db.prepare("UPDATE dataflow_runs SET state='cancelled' WHERE event_id=?").run(eventId);return {record:view(checked(t).find(x=>x.eventId===eventId))};
+ });}
+ function recover(q){
+  if(!exact(q,['eventId','confirmation'])||!label(q.eventId)||q.confirmation!=='MARK_DEAD_OWNER_INTERRUPTED')deny('DURABLE_DATAFLOW_RECOVERY_APPROVAL');
+  return outcome(()=>{
+   const t=now(),r=refresh(t).find(x=>x.eventId===q.eventId);
+   if(!r||r.state!=='running')return {error:'DURABLE_DATAFLOW_INACTIVE'};
+   if(active||!absent(r.ownerPid))return {error:'DURABLE_DATAFLOW_OWNER_LIVE'};
+   db.prepare("UPDATE dataflow_runs SET state='interrupted',claim_id=NULL,owner_pid=NULL WHERE event_id=?").run(r.eventId);
+   return {record:view(checked(t).find(x=>x.eventId===q.eventId))};
+  });
+ }
+ function close(){if(active)deny('DURABLE_DATAFLOW_BUSY');if(!closed){db.close();closed=true;}}
+ function summaries(){return tx(()=>refresh(now()).map(r=>({eventId:r.eventId,state:r.state,reviewHash:r.reviewHash,createdAt:r.manifest.createdAt,expiresAt:r.manifest.expiresAt,approvedAt:r.approvedAt,verifiedTasks:r.result?.dataflowResult.tasks.length??0,resultHash:r.result?.resultHash??null})));}
+ return Object.freeze({prepare,approve,execute,dispatchNext,inspect,list:()=>tx(()=>refresh(now()).map(view)),summaries,cancel,recover,close});
+}

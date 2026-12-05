@@ -1,3 +1,6 @@
+import {verifyStagingReceipt} from '../src/staging-receipt.mjs';
+import {createHash} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {DatabaseSync} from 'node:sqlite';
@@ -287,4 +290,149 @@ test('unified mission joins two tool chains in one approval and verifies the dep
  const tampered=structuredClone(done.result);tampered.tasks[4].receipt.output.allMatch=true;
  f.db().prepare('UPDATE agent_stage_jobs SET result=? WHERE id=?').run(JSON.stringify(tampered),job.id);
  assert.equal((await f.request('inspect',{id:job.id})).status,503);
+});
+
+test('offline verifier checks exported sample and totals against independent approval evidence',async t=>{
+ const f=fixture(t);
+ f.db().exec(readFileSync(new URL('../staging/002-reconcile-totals.sql',import.meta.url),'utf8'));
+ for(const input of [{},{values:[120,-35,40],expected:130},{values:[-3,1],expected:-2}]){
+  const reviewJob=await (await f.request('prepare',input)).json();
+  await f.request('approve',review(reviewJob));
+  await f.worker().scheduled(cron,f.env);
+  const job=await (await f.request('inspect',{id:reviewJob.id})).json();
+  const verify=x=>verifyStagingReceipt(JSON.stringify(x),reviewJob.id,reviewJob.reviewHash);
+  const report=verify(job);
+  assert.equal(report.verifiedTasks,2);
+  assert.deepEqual(report.output,job.result.tasks[1].receipt.output);
+  assert.throws(()=>verify(reviewJob));
+  assert.throws(()=>verifyStagingReceipt(JSON.stringify(job),reviewJob.id,'f'.repeat(64)));
+  assert.throws(()=>verifyStagingReceipt(JSON.stringify(job),neighbor,reviewJob.reviewHash));
+  const changed=structuredClone(job);
+  const sha=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+  const receipt=changed.result.tasks[0].receipt;
+  receipt.output.sum++;receipt.outputHash=sha(receipt.output);
+  delete changed.result.resultHash;changed.result.resultHash=sha(changed.result);
+  assert.throws(()=>verify(changed));
+  const cli=spawnSync(process.execPath,['src/staging-receipt-cli.mjs',reviewJob.id,reviewJob.reviewHash],{input:JSON.stringify(job),encoding:'utf8'});
+  assert.equal(cli.status,0,cli.stderr);assert.deepEqual(JSON.parse(cli.stdout),report);
+ }
+});
+
+test('custom graph admits only typed backward dependencies and binds arbitrary task IDs to actual upstream receipts',async t=>{
+ const f=fixture(t);
+ for(const name of ['002-reconcile-totals.sql','003-text-analysis.sql','004-combined-mission.sql'])f.db().exec(readFileSync(new URL('../staging/'+name,import.meta.url),'utf8'));
+ const input={objective:'Check two independent totals',tasks:[
+  {id:'alpha',tool:'math.sum',input:{values:[2,3]},dependsOn:[]},
+  {id:'beta',tool:'math.sum',input:{values:[4,5]},dependsOn:[]},
+  {id:'verify-beta',tool:'math.compare-total',input:{expected:9},dependsOn:['beta']},
+  {id:'verify-alpha',tool:'math.compare-total',input:{expected:6},dependsOn:['alpha']},
+  {id:'report',tool:'mission.summarize-checks',input:{},dependsOn:['verify-beta','verify-alpha']}
+ ]};
+ assert.equal((await f.request('prepare',input)).status,503);
+ f.db().exec(readFileSync(new URL('../staging/005-composed-mission.sql',import.meta.url),'utf8'));
+ for(const change of [
+  x=>x.tasks[0].dependsOn=['beta'],x=>x.tasks[1].id='alpha',
+  x=>x.tasks[2].dependsOn=['missing'],x=>x.tasks[2].dependsOn=['beta','beta'],
+  x=>x.tasks[2].tool='shell',x=>x.tasks[2].tool='text.compare-words',
+  x=>x.tasks[4].dependsOn=['alpha'],x=>x.tasks[0].input.extra=true,
+  x=>x.tasks.push(...x.tasks.slice(0,2)),x=>x.objective=''
+ ]){
+  const bad=structuredClone(input);change(bad);
+  assert.equal((await f.request('prepare',bad)).status,400);
+ }
+ const prepared=await f.request('prepare',input);assert.equal(prepared.status,201);
+ const job=await prepared.json();assert.deepEqual(job.manifest.graph,input);
+ assert.equal((await f.request('approve',review(job),actor(neighbor))).status,404);
+ const update=f.db().prepare('UPDATE agent_stage_jobs SET composed_input=? WHERE id=?');
+ const changed=structuredClone(input);changed.tasks[2].input.expected=8;
+ update.run(JSON.stringify(changed),job.id);assert.equal((await f.request('approve',review(job))).status,503);
+ update.run(JSON.stringify(input),job.id);
+ assert.equal((await f.request('approve',review(job))).status,200);
+ assert.equal((await f.request('approve',review(job))).status,409);
+ await f.worker().scheduled(cron,f.env);f.reopen();
+ const done=await (await f.request('inspect',{id:job.id})).json();
+ assert.equal(done.state,'completed');
+ assert.deepEqual(done.result.tasks.map(x=>x.receipt.output),[
+  {sum:5},{sum:9},{actual:9,expected:9,difference:0,matches:true},
+  {actual:5,expected:6,difference:-1,matches:false},{checks:[{id:'verify-beta',matches:true},{id:'verify-alpha',matches:false}],allMatch:false}
+ ]);
+ const expectedHash=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify({expected:9,dependency:done.result.tasks[1].receipt.outputHash})))),b=>b.toString(16).padStart(2,'0')).join('');
+ assert.equal(done.result.tasks[2].receipt.inputHash,expectedHash);
+ f.env.STAGING_PHASE='evidence';delete f.env.STAGING_EXPIRES_AT;
+ assert.deepEqual(await (await f.request('inspect',{id:job.id})).json(),done);
+ assert.equal((await f.request('inspect',{id:job.id},actor(neighbor))).status,404);
+ assert.equal((await f.request('prepare',input)).status,503);
+});
+
+test('offline verification covers text, combined and composed receipts with independent approval evidence',async t=>{
+ const f=fixture(t);
+ for(const name of ['002-reconcile-totals.sql','003-text-analysis.sql','004-combined-mission.sql','005-composed-mission.sql'])f.db().exec(readFileSync(new URL('../staging/'+name,import.meta.url),'utf8'));
+ const sha=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+ const inputs=[{text:'a b\r\nc\td',expectedWords:4},{values:[1,2],expected:4,text:'a b',expectedWords:2},
+ {objective:'Two sums and comparison',tasks:[
+ {id:'one',tool:'math.sum',input:{values:[3]},dependsOn:[]},{id:'two',tool:'math.sum',input:{values:[4]},dependsOn:[]},
+ {id:'check-two',tool:'math.compare-total',input:{expected:4},dependsOn:['two']},
+ {id:'report',tool:'mission.summarize-checks',input:{},dependsOn:['check-two']}]}
+ ];
+ for(const input of inputs){
+  const prep=await f.request('prepare',input);assert.equal(prep.status,201);
+  const job=await prep.json();assert.equal((await f.request('approve',review(job))).status,200);
+  await f.worker().scheduled(cron,f.env);
+  const done=await (await f.request('inspect',{id:job.id})).json();
+  const verify=x=>verifyStagingReceipt(JSON.stringify(x),job.id,job.reviewHash);
+  assert.equal(verify(done).verifiedTasks,done.result.tasks.length);
+  assert.deepEqual(verify(done).output,done.result.tasks.at(-1).receipt.output);
+  const forged=structuredClone(done);forged.result.tasks.at(-1).receipt.output={matches:true};
+  forged.result.tasks.at(-1).receipt.outputHash=sha(forged.result.tasks.at(-1).receipt.output);
+  delete forged.result.resultHash;forged.result.resultHash=sha(forged.result);
+  assert.throws(()=>verify(forged));
+  const cli=spawnSync(process.execPath,['src/staging-receipt-cli.mjs',job.id,job.reviewHash],{input:JSON.stringify(done),encoding:'utf8'});
+  assert.equal(cli.status,0,cli.stderr);
+ }
+});
+
+test('objective compiler previews four bounded intents, joins checks, rejects unsupported or oversized plans, and never dispatches',async t=>{
+ const f=fixture(t);
+ const preview=async objective=>(await f.request('plan',{objective})).json();
+ const baseline=f.db().prepare('SELECT count(*) AS n FROM agent_stage_jobs').get().n;
+ for(const [objective,tools] of [
+  ['Sum 12, -5, 8',['math.sum']],
+  ['Verify total 12, -5, 8 equals 15',['math.sum','math.compare-total']],
+  ['Count words in "alpha beta; gamma"',['text.stats']],
+  ['Verify word count of "alpha beta" equals 2',['text.stats','text.compare-words']],
+  ['Verify total 1, 2 equals 3; verify word count of "alpha beta" equals 2',['math.sum','math.compare-total','text.stats','text.compare-words','mission.summarize-checks']]
+ ]){
+  const plan=await preview(objective);
+  assert.equal(plan.supported,true,objective);
+  assert.deepEqual(plan.graph.tasks.map(x=>x.tool),tools);
+  assert.equal(plan.requiresApproval,true);
+  assert.equal(plan.limits.modelCalls,0);assert.equal(plan.limits.externalActions,false);
+  assert.ok(plan.limits.graphBytes<=1024);
+  assert.deepEqual(await preview(objective),plan);
+ }
+ for(const objective of ['Run shell command','Sum 1, 2 then send email','Sum 1.5, 2','Sum 1000001','Verify total 1 equals 24000001','Count words in "  "','Count words in "unclosed','Sum 1; Sum 2; Sum 3','Sum 1;','Verify word count of "a" equals 241','x'.repeat(601)]){
+  assert.equal((await preview(objective)).supported,false,objective);
+ }
+ assert.equal((await f.request('plan',{objective:'Sum 1',extra:true})).status,400);
+ assert.equal((await f.request('plan',{objective:'Sum 1'},{})).status,403);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal(f.db().prepare('SELECT count(*) AS n FROM agent_stage_jobs').get().n,baseline);
+ const graph=(await preview('Verify total 1, 2 equals 4; verify word count of "alpha beta" equals 2')).graph;
+ for(const name of ['002-reconcile-totals.sql','003-text-analysis.sql','004-combined-mission.sql','005-composed-mission.sql'])f.db().exec(readFileSync(new URL('../staging/'+name,import.meta.url),'utf8'));
+ const response=await f.request('prepare',graph);assert.equal(response.status,201);
+ const job=await response.json();assert.deepEqual(job.manifest.graph,graph);
+ assert.equal((await f.request('approve',review(job),actor(neighbor))).status,404);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal((await (await f.request('inspect',{id:job.id})).json()).state,'awaiting_review');
+ assert.equal((await f.request('approve',{...review(job),confirmation:'APPROVE'})).status,403);
+ assert.equal((await f.request('approve',review(job))).status,200);
+ await f.worker().scheduled(cron,f.env);f.reopen();
+ const done=await (await f.request('inspect',{id:job.id})).json();
+ assert.equal(done.state,'completed');
+ assert.equal(done.result.tasks.at(-1).receipt.output.allMatch,false);
+ assert.equal(verifyStagingReceipt(JSON.stringify(done),job.id,job.reviewHash).verifiedTasks,5);
+ f.env.STAGING_PHASE='admission';
+ assert.equal((await f.request('plan',{objective:'Sum 1'})).status,503);
+ f.env.STAGING_PHASE='evidence';delete f.env.STAGING_EXPIRES_AT;
+ assert.equal((await f.request('plan',{objective:'Sum 1'})).status,503);
 });

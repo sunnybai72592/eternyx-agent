@@ -13,6 +13,8 @@ class Element{
  append(...children){this.children.push(...children);}
  replaceChildren(){this.children=[];this.value='';}
  focus(){this.focused=true;}
+ click(){this.clicked=true;}
+ remove(){this.removed=true;}
 }
 async function consoleFixture(t){
  const db=new DatabaseSync(':memory:');t.after(()=>db.close());
@@ -27,11 +29,11 @@ async function consoleFixture(t){
  const elements=new Map(),html=await (await get('/')).text();
  for(const [,id] of html.matchAll(/ id="([^"]+)"/g))elements.set(id,new Element());
  const el=id=>{assert.ok(elements.has(id),id);return elements.get(id);};
- const timers=new Map(), events=new Map(), requests=[];let next=0, failure=null, copied=null;
- const document={hidden:false,getElementById:el,createElement:()=>new Element(),addEventListener:(event,handler)=>events.set(event,handler)};
+ const timers=new Map(), events=new Map(), requests=[];let next=0, failure=null, copied=null, downloaded=null;
+ const document={body:new Element(),hidden:false,getElementById:el,createElement:()=>new Element(),addEventListener:(event,handler)=>events.set(event,handler)};
  class ClientDate extends Date{static now(){return clock;}constructor(...args){super(...(args.length?args:[clock]));}}
  const state=createContext({document,navigator:{clipboard:{writeText:async content=>{copied=content;}}},Date:ClientDate,
-  performance:{now:()=>clock},setTimeout:(fn,ms)=>{timers.set(++next,{fn,ms});return next;},clearTimeout:id=>timers.delete(id),
+  Blob,URL:{createObjectURL:blob=>{downloaded=blob;return 'blob:fixture';},revokeObjectURL:()=>{}},performance:{now:()=>clock},setTimeout:(fn,ms)=>{timers.set(++next,{fn,ms});return next;},clearTimeout:id=>timers.delete(id),
   fetch:async (path,options)=>{
    requests.push(path);
    if(failure==='network')throw Error('offline');
@@ -45,7 +47,7 @@ async function consoleFixture(t){
  const advance=(ms)=>{clock+=ms;};
  const fire=async ms=>{const match=[...timers].find(([,x])=>x.ms===ms);assert.ok(match,'missing timer '+ms);timers.delete(match[0]);await match[1].fn();await settle();};
  await settle();
- return {el,click,advance,fire,env,timers,events,document,requests,getCopied:()=>copied,setFailure:value=>failure=value,settle,worker};
+ return {el,click,advance,fire,env,timers,events,document,requests,getCopied:()=>copied,getDownload:()=>downloaded,migrate:()=>{for(const name of ['002-reconcile-totals.sql','003-text-analysis.sql','004-combined-mission.sql','005-composed-mission.sql'])db.exec(readFileSync(new URL('../staging/'+name,import.meta.url),'utf8'));},setFailure:value=>failure=value,settle,worker};
 }
 test('operator review shows mode, fresh status and exact dependent tasks; copy is inert and expiry locks approval',async t=>{
  const b=await consoleFixture(t);
@@ -115,4 +117,32 @@ test('queued polling backs off, stops while hidden, and shows the verified recei
  assert.equal(b.el('receipt-summary').children.length,2);
  assert.ok(b.el('prepare').disabled);
  assert.equal(b.timers.size,0);
+});
+
+test('merged composer and receipt download work with the operator milestone on the same mission',async t=>{
+ const b=await consoleFixture(t);b.migrate();
+ assert.equal(b.el('composer-form').hidden,false);
+ assert.ok(b.el('download-receipt').hidden);
+ assert.equal(b.el('objective-form').hidden,false);
+ await b.click('objective-example');await b.click('plan-objective');
+ assert.equal(JSON.parse(b.el('objective-preview').textContent).supported,true);
+ assert.equal(b.requests.includes('/api/prepare'),false);
+ await b.click('use-objective-plan');
+ assert.ok(JSON.parse(b.el('composer-json').value).tasks.length>0);
+ await b.click('load-composer');await b.click('prepare-composed');
+ assert.equal(b.el('mission-steps').children.length,5);
+ assert.match(b.el('mission-steps').children[4].textContent,/after verify-first, verify-second/);
+ b.el('command').value=b.el('approval-command').textContent;b.el('command').oninput();
+ await b.click('approve');
+ await b.worker.scheduled({cron:'* * * * *'},b.env);
+ await b.click('refresh');
+ assert.equal(b.el('milestone').textContent,'Verified and completed');
+ assert.equal(b.el('download-receipt').hidden,false);
+ await b.click('download-receipt');
+ const receipt=JSON.parse(await b.getDownload().text());
+ assert.equal(receipt.manifest.schema,'eternyx-stage-composed-v1');
+ assert.equal(receipt.result.tasks.length,5);
+ b.setFailure('session');await b.click('refresh');
+ assert.ok(b.el('download-receipt').hidden);
+ assert.equal(b.el('objective-preview').textContent,'');
 });
