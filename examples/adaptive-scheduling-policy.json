@@ -1,0 +1,13 @@
+{
+  "basePolicy": {
+    "order": "earliest-deadline",
+    "maxTasks": 8,
+    "maxPlanBytes": 65536,
+    "maxWorkUnits": 512,
+    "maxForecastMs": 60000,
+    "reserveMs": 500
+  },
+  "minimumSamples": 2,
+  "marginPercent": 25,
+  "order": "baseline"
+}
