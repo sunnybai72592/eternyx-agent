@@ -22,3 +22,11 @@ The background CLI uses its own SQLite scope; it cannot claim or approve web Ope
 - **Universal OS runtime:** this worker is not a general sandbox, VM, remote daemon, or production scheduler.
 
 Existing Operations web queue reviews also require the typed exact approval command alongside the review checkbox. Approval there does not dispatch work; its manual dispatch remains separate from the background CLI.
+
+## Mission Control background demo
+
+This opt-in demo only accepts the checked-in two-calculation sample. Configure a fresh private queue as above, then set `ETERNYX_MISSION_DEMO=1` and the same `ETERNYX_RUNTIME_QUEUE_PATH` in two terminals (PowerShell: `$env:ETERNYX_MISSION_DEMO = '1'`). From the checkout, run `npm run web` in the first terminal and `npm run runtime -- run --watch` in the second. Both processes must be on the same trusted local computer. Do not expose the loopback port.
+
+Open Mission Control, pick **Run a sample in the background → Prepare sample**, inspect the exact inputs and type the displayed `APPROVE <digest>` command. Press **Approve for background**. Close and reopen the tab to inspect the persisted job ID and verified receipts. Both sample sums should be 45. The browser does not run the steps or start the worker. If the worker is off, approval stays queued until it is claimed or expires. Stop the watcher with Ctrl+C. Do not install it as a service for this rehearsal.
+
+The demo has its own queue scope, separate from the normal runtime CLI and the Operations manual queue, even if they share a database file. In demo mode the CLI does not submit, approve, or cancel jobs; those actions are available only through the opt-in local page. No custom graphs, model context, connectors, shell commands, public hosting, or persistent service activation. The queue is not encrypted. On Windows use a user-only directory outside the checkout and do not use synced storage.
