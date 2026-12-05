@@ -61,3 +61,28 @@ test('source export is gated by completed selected review and exact confirmation
  const next=await(await post('prepare',sample('next-package'))).json();assert.equal(next.state,'awaiting_review');
  assert.equal((await post('export',request)).status,400);
 });
+
+const relationalSample=eventId=>({eventId,schema:{title:'Project tracker',entities:[{name:'projects',fields:[{name:'title',type:'text',maxBytes:80}]},{name:'tasks',fields:[{name:'project',type:'reference',target:'projects'},{name:'done',type:'boolean'}]}]},records:[{entity:'projects',id:'p1',values:{title:'Sample'}},{entity:'tasks',id:'t1',values:{project:'p1',done:false}}],operations:[{operation:'update',entity:'tasks',id:'t1',values:{project:'p1',done:true}}]});
+test('relational designer shares the exact local approval boundary and returns verified HTTP evidence',async t=>{
+ const {post}=await fixture(t,true);
+ const review=await(await post('prepare-relational',relationalSample('relational'))).json();
+ assert.equal(review.manifest.schema,'eternyx-relational-app-review-v1');assert.equal(review.result,null);
+ assert.equal((await post('prepare',sample('blocked'))).status,400);
+ assert.equal((await post('execute',{...approve(review),confirmation:'wrong'})).status,400);
+ const result=await(await post('execute',approve(review))).json();
+ assert.equal(result.state,'completed',result.error);assert.equal(result.result.foreignKeyViolations,0);
+ assert.ok(result.result.checks.some(x=>x.name==='reopened-tasks'));
+ assert.equal((await(await post('status',{})).json()).record.result.resultHash,result.result.resultHash);
+ assert.equal((await post('export',{id:review.id,reviewHash:review.reviewHash,confirmation:'EXPORT '+review.reviewHash})).status,400);
+ const next=await(await post('prepare',sample('template'))).json();
+ assert.equal(next.manifest.schema,'eternyx-crud-app-review-v1');
+ assert.equal((await post('inspect',{id:review.id})).status,400);
+});
+test('relational routes remain locked by default and reject invalid relationship or forged origin',async t=>{
+ const locked=await fixture(t);assert.equal((await locked.post('prepare-relational',relationalSample('locked'))).status,400);
+ const {post}=await fixture(t,true);
+ const bad=relationalSample('invalid');bad.operations[0].values.project='missing';
+ assert.equal((await post('prepare-relational',bad)).status,400);
+ assert.equal((await post('prepare-relational',relationalSample('origin'),{Origin:'https://invalid.test'})).status,403);
+ assert.equal((await(await post('status',{})).json()).record,null);
+});

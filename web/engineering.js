@@ -12,16 +12,97 @@ const examples=Object.freeze({
 });
 const sample=()=>{const s=examples[$('app-template').value];show('template-help',s.help);$('app-title').value=s.title;$('app-spec').value=JSON.stringify([{id:'old',label:s.old,quantity:s.start}],null,2);$('app-operations').value=JSON.stringify([{operation:'create',id:'new',label:s.fresh,quantity:s.create},{operation:'update',id:'new',label:s.updated,quantity:s.update,expectedRevision:1},{operation:'delete',id:'old',expectedRevision:1}],null,2);};
 sample();
+
+const designer=$('entity-builder');
+const element=(tag,attrs={},content='')=>{
+ const el=document.createElement(tag);
+ for(const [k,v] of Object.entries(attrs)){if(k==='class')el.className=v;else el.setAttribute(k,String(v));}
+ if(content)el.textContent=content;return el;
+};
+let fieldSerial=0;
+const input=(parent,label,value,attrs={})=>{
+ const ident='designer-field-'+(++fieldSerial),l=element('label',{for:ident},label),el=element('input',{id:ident,...attrs});
+ el.value=String(value??'');parent.append(l,el);return el;
+};
+function outline(){
+ const entities=[...designer.querySelectorAll('[data-entity]')];
+ const relations=[];
+ for(const e of entities){
+  for(const f of e.querySelectorAll('[data-field]'))if(f.querySelector('[data-type]').value==='reference')relations.push(e.querySelector('[data-entity-name]').value+'.'+f.querySelector('[data-field-name]').value+' → '+f.querySelector('[data-target]').value);
+ }
+ show('relationship-summary',relations.length?relations.join(' · '):'No relationships.');
+ $('add-entity').disabled=entities.length>=4;
+ for(const e of entities)e.querySelector('[data-add-field]').disabled=e.querySelectorAll('[data-field]').length>=8;
+}
+function addField(container,field={name:'field',type:'text',maxBytes:80}){
+ if(container.querySelectorAll('[data-field]').length>=8)return;
+ const row=element('fieldset',{'data-field':'',class:'summary-item'});row.append(element('legend',{},'Field'));
+ input(row,'Field name',field.name,{'data-field-name':'',required:'',maxlength:32,pattern:'[a-z][a-z0-9_]{0,31}'});
+ const typeId='designer-field-'+(++fieldSerial);
+ const type=element('select',{id:typeId,'data-type':''});
+ for(const v of ['text','integer','boolean','reference'])type.append(element('option',{value:v},v));
+ type.value=field.type;row.append(element('label',{for:typeId},'Field type'),type);
+ const settings=element('div');row.append(settings);
+ function update(){
+  settings.replaceChildren();
+  if(type.value==='text')input(settings,'Maximum UTF-8 bytes',field.maxBytes??80,{'data-maxbytes':'',type:'number',min:1,max:256,required:''});
+  if(type.value==='integer'){
+   input(settings,'Minimum',field.min??0,{'data-min':'',type:'number',min:-1000000,max:1000000,required:''});
+   input(settings,'Maximum',field.max??100,{'data-max':'',type:'number',min:-1000000,max:1000000,required:''});
+  }
+  if(type.value==='reference')input(settings,'Earlier entity name',field.target??'',{'data-target':'',required:'',maxlength:32,pattern:'[a-z][a-z0-9_]{0,31}'});
+  outline();
+ }
+ type.addEventListener('change',update);
+ const remove=element('button',{type:'button',class:'secondary'},'Remove field');remove.addEventListener('click',()=>{row.remove();outline();});
+ row.append(remove);container.append(row);update();
+}
+function addEntity(entity={name:'entity',fields:[{name:'title',type:'text',maxBytes:80}]}){
+ if(designer.querySelectorAll('[data-entity]').length>=4)return;
+ const group=element('fieldset',{'data-entity':'',class:'summary-item'});group.append(element('legend',{},'Entity'));
+ input(group,'Entity name',entity.name,{'data-entity-name':'',required:'',maxlength:32,pattern:'[a-z][a-z0-9_]{0,31}'});
+ const fields=element('div',{'data-fields':''});group.append(fields);
+ const add=element('button',{type:'button','data-add-field':'',class:'secondary'},'Add field');
+ const remove=element('button',{type:'button',class:'secondary'},'Remove entity');
+ add.addEventListener('click',()=>addField(fields));remove.addEventListener('click',()=>{group.remove();outline();});
+ group.append(add,remove);designer.append(group);
+ for(const f of entity.fields)addField(fields,f);
+ outline();
+}
+function relationalSample(){
+ designer.replaceChildren();$('relational-title').value='Project tracker';
+ addEntity({name:'projects',fields:[{name:'title',type:'text',maxBytes:80}]});
+ addEntity({name:'tasks',fields:[{name:'project',type:'reference',target:'projects'},{name:'progress',type:'integer',min:0,max:100},{name:'active',type:'boolean'}]});
+ $('relational-records').value=JSON.stringify([{entity:'projects',id:'p1',values:{title:'Example project'}},{entity:'tasks',id:'t1',values:{project:'p1',progress:20,active:true}}],null,2);
+ $('relational-operations').value=JSON.stringify([{operation:'create',entity:'tasks',id:'t2',values:{project:'p1',progress:0,active:true}},{operation:'update',entity:'tasks',id:'t2',values:{project:'p1',progress:100,active:false}},{operation:'delete',entity:'tasks',id:'t1'}],null,2);
+ outline();
+}
+function readSchema(){
+ const entities=[...designer.querySelectorAll('[data-entity]')].map(e=>({name:e.querySelector('[data-entity-name]').value,fields:[...e.querySelectorAll('[data-field]')].map(f=>{
+  const name=f.querySelector('[data-field-name]').value,type=f.querySelector('[data-type]').value;
+  if(type==='text')return {name,type,maxBytes:f.querySelector('[data-maxbytes]').valueAsNumber};
+  if(type==='integer')return {name,type,min:f.querySelector('[data-min]').valueAsNumber,max:f.querySelector('[data-max]').valueAsNumber};
+  if(type==='reference')return {name,type,target:f.querySelector('[data-target]').value};
+  return {name,type};
+ })}));
+ return {title:$('relational-title').value,entities};
+}
+$('add-entity').addEventListener('click',()=>addEntity());
+$('load-relational').addEventListener('click',relationalSample);
+designer.addEventListener('input',outline);
+relationalSample();
+
 function controls(){
  const pending=['awaiting_review','running','cancelling'].includes(record?.state);
  const canEdit=enabled&&!busy&&!uncertain&&!pending;
  for(const id of ['app-template','app-title','app-spec','app-operations','prepare-app','load-sample'])$(id).disabled=!canEdit;
+ $('designer-controls').disabled=!canEdit;
  const ready=enabled&&!busy&&!uncertain&&record?.state==='awaiting_review';
  $('confirm-app').disabled=!ready;
  $('execute-app').disabled=!ready||!$('confirm-app').checked;
  $('cancel-app').disabled=!enabled||busy||uncertain||!['awaiting_review','running','cancelling'].includes(record?.state);
  $('refresh-app').disabled=!token||busy;
- $('export-app').disabled=!enabled||busy||uncertain||record?.state!=='completed';
+ $('export-app').disabled=!enabled||busy||uncertain||record?.state!=='completed'||record?.manifest?.schema!=='eternyx-crud-app-review-v1';
 }
 function select(r){
  record=r;$('confirm-app').checked=false;show('app-review',r??'No review.');
@@ -59,6 +140,13 @@ $('app-form').addEventListener('submit',e=>{
  e.preventDefault();action(async()=>{
   const spec={title:$('app-title').value,items:JSON.parse($('app-spec').value),template:$('app-template').value},operations=JSON.parse($('app-operations').value);
   select(await post('prepare',{eventId:crypto.randomUUID(),spec,operations}));show('app-status','Review prepared. No execution yet.');
+ });
+});
+$('relational-form').addEventListener('submit',e=>{
+ e.preventDefault();action(async()=>{
+  const schema=readSchema(),records=JSON.parse($('relational-records').value),operations=JSON.parse($('relational-operations').value);
+  select(await post('prepare-relational',{eventId:crypto.randomUUID(),schema,records,operations}));
+  show('app-status','Relational review prepared. No execution yet.');
  });
 });
 $('execute-app').addEventListener('click',()=>{
