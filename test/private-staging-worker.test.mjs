@@ -436,3 +436,66 @@ test('objective compiler previews four bounded intents, joins checks, rejects un
  f.env.STAGING_PHASE='evidence';delete f.env.STAGING_EXPIRES_AT;
  assert.equal((await f.request('plan',{objective:'Sum 1'})).status,503);
 });
+
+const installCheckpoints=f=>{
+ for(const name of ['002-reconcile-totals.sql','003-text-analysis.sql','004-combined-mission.sql','005-composed-mission.sql','006-durable-checkpoints.sql'])f.db().exec(readFileSync(new URL('../staging/'+name,import.meta.url),'utf8'));
+ f.env.STAGING_CHECKPOINTS='1';
+};
+const checkpointInput={values:[1,2],expected:3,text:'alpha beta',expectedWords:2};
+async function approvedCheckpoint(f){
+ const r=await f.request('prepare',checkpointInput);assert.equal(r.status,201);
+ const job=await r.json();assert.equal((await f.request('approve',review(job))).status,200);return job;
+}
+test('checkpoint mode persists bounded progress, resumes after process reopen, and preserves the original offline receipt',async t=>{
+ const f=fixture(t);installCheckpoints(f);
+ const job=await approvedCheckpoint(f);
+ const inspect=async()=>(await f.request('inspect',{id:job.id})).json();
+ await f.worker().scheduled(cron,f.env);
+ let view=await inspect();assert.equal(view.state,'running');assert.equal(view.progress.completed,2);assert.equal(view.progress.total,5);
+ assert.equal((await f.request('inspect',{id:job.id},actor(neighbor))).status,404);
+ f.reopen();assert.deepEqual(await inspect(),view);
+ f.tick(60000);await f.worker().scheduled(cron,f.env);
+ assert.equal((await inspect()).progress.completed,4);
+ f.tick(60000);await f.worker().scheduled(cron,f.env);
+ view=await inspect();assert.equal(view.state,'completed');
+ assert.equal(view.result.tasks.length,5);assert.equal(view.progress,undefined);
+ assert.equal(verifyStagingReceipt(JSON.stringify(view),job.id,job.reviewHash).verifiedTasks,5);
+ assert.equal(f.db().prepare('SELECT checkpoint FROM agent_stage_jobs WHERE id=?').get(job.id).checkpoint,null);
+ await f.worker().scheduled(cron,f.env);assert.deepEqual(await inspect(),view);
+});
+test('checkpoint cancellation, corrupt prefix, expiry, concurrency and disabled mode fail closed',async t=>{
+ const f=fixture(t);installCheckpoints(f);
+ const first=await approvedCheckpoint(f);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal((await f.request('cancel',{id:first.id},actor(neighbor))).status,404);
+ assert.equal((await f.request('cancel',{id:first.id})).status,200);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal((await (await f.request('inspect',{id:first.id})).json()).state,'cancelled');
+ const corrupt=await approvedCheckpoint(f);await f.worker().scheduled(cron,f.env);
+ f.db().prepare("UPDATE agent_stage_jobs SET checkpoint='[{}]' WHERE id=?").run(corrupt.id);
+ assert.equal((await f.request('inspect',{id:corrupt.id})).status,503);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal(f.db().prepare('SELECT state FROM agent_stage_jobs WHERE id=?').get(corrupt.id).state,'interrupted');
+ const expired=await approvedCheckpoint(f);await f.worker().scheduled(cron,f.env);
+ f.tick(300000);await f.worker().scheduled(cron,f.env);
+ assert.equal((await (await f.request('inspect',{id:expired.id})).json()).state,'interrupted');
+ const parallel=await approvedCheckpoint(f);
+ await Promise.all([f.worker().scheduled(cron,f.env),f.worker().scheduled(cron,f.env)]);
+ for(let i=0;i<3;i++)await f.worker().scheduled(cron,f.env);
+ const done=await (await f.request('inspect',{id:parallel.id})).json();
+ assert.equal(done.state,'completed');assert.equal(new Set(done.result.tasks.map(x=>x.id)).size,5);
+ const locked=await approvedCheckpoint(f);
+ f.env.STAGING_CHECKPOINTS='invalid';await f.worker().scheduled(cron,f.env);
+ assert.equal((await (await f.request('inspect',{id:locked.id})).json()).state,'approved');
+ f.env.STAGING_CHECKPOINTS='1';f.env.STAGING_PHASE='evidence';delete f.env.STAGING_EXPIRES_AT;
+ const before=f.db().prepare('SELECT * FROM agent_stage_jobs ORDER BY id').all();
+ await f.worker().scheduled(cron,f.env);
+ assert.deepEqual(f.db().prepare('SELECT * FROM agent_stage_jobs ORDER BY id').all(),before);
+});
+test('checkpoint flag with absent migration fails before any job mutation',async t=>{
+ const f=fixture(t);
+ const job=await (await f.request('prepare')).json();await f.request('approve',review(job));
+ f.env.STAGING_CHECKPOINTS='1';
+ await assert.rejects(()=>f.worker().scheduled(cron,f.env));
+ assert.equal((await (await f.request('inspect',{id:job.id})).json()).state,'approved');
+});

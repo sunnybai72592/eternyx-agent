@@ -158,12 +158,12 @@ const manifest=r=>({schema:'eternyx-stage-'+jobKind(r)+'-v1',id:r.id,ownerBindin
 const first=(db,s,...params)=>db.prepare(s).bind(...params).first();
 const all=async(db,s,...params)=>(await db.prepare(s).bind(...params).all()).results;
 const run=(db,s,...params)=>db.prepare(s).bind(...params).run();
-async function results(row){
+async function taskReceipts(row,limit=6){
  const m=manifest(row);
  if(await hash(m)!==row.review_hash)throw Error('REVIEW_INTEGRITY');
  const finished=new Set();
  const tasks=[];
- for(const task of m.graph.tasks){
+ for(const task of m.graph.tasks.slice(0,limit)){
   if(!task.dependsOn.every(id=>finished.has(id)))throw Error('INVALID_DEPENDENCY');
   let approvedInput=task.input,output;
   if(task.tool==='math.sum'){
@@ -195,8 +195,56 @@ async function results(row){
   tasks.push({id:task.id,state:'verified',receipt:{tool:task.tool,inputHash:await hash(approvedInput),output,outputHash:await hash(output)}});
   finished.add(task.id);
  }
+ return tasks;
+}
+async function results(row){
+ const tasks=await taskReceipts(row);
  const core={schema:'eternyx-stage-'+jobKind(row)+'-result-v1',jobId:row.id,reviewHash:row.review_hash,tasks,externalActions:false};
  return {...core,resultHash:await hash(core)};
+}
+// Checkpoints contain only deterministic receipt prefixes, not credentials or new grants.
+async function checkedPrefix(row){
+ if(typeof row.checkpoint!=='string'||row.checkpoint.length>16384)throw Error('CHECKPOINT_INTEGRITY');
+ const saved=JSON.parse(row.checkpoint),total=manifest(row).graph.tasks.length;
+ if(!Array.isArray(saved)||saved.length>=total)throw Error('CHECKPOINT_INTEGRITY');
+ const verified=await taskReceipts(row,saved.length);
+ if(JSON.stringify(verified)!==row.checkpoint)throw Error('CHECKPOINT_INTEGRITY');
+ return saved;
+}
+async function checkpointProgress(row){
+ const saved=await checkedPrefix(row);
+ return {completed:saved.length,total:manifest(row).graph.tasks.length,deadline:row.claimed_at+windowMs};
+}
+async function checkpointTick(db,env,clock,now){
+ // Verify migration before changing any row.
+ await first(db,'SELECT checkpoint FROM agent_stage_jobs LIMIT 1');
+ await run(db,"UPDATE agent_stage_jobs SET state='expired' WHERE state IN ('awaiting_review','approved') AND expires_at<=?",now);
+ await run(db,"UPDATE agent_stage_jobs SET state='interrupted' WHERE state='running' AND claimed_at<=?",now-windowMs);
+ let row=await first(db,"SELECT * FROM agent_stage_jobs WHERE state='running' AND checkpoint IS NOT NULL AND claimed_at>? ORDER BY claimed_at,id LIMIT 1",now-windowMs);
+ if(!row)row=await first(db,"UPDATE agent_stage_jobs SET state='running',claimed_at=?1,checkpoint='[]' WHERE id=(SELECT id FROM agent_stage_jobs WHERE state='approved' AND expires_at>?1 ORDER BY created_at,id LIMIT 1) AND state='approved' AND expires_at>?1 RETURNING *",now);
+ if(!row)return;
+ for(let step=0;step<2;step++){
+  let saved,next,result;
+  try{
+   saved=await checkedPrefix(row);
+   const total=manifest(row).graph.tasks.length;
+   next=await taskReceipts(row,saved.length+1);
+   if(next.length===total)result=await results(row);
+  }catch{
+   // Integrity failure is terminal. Never silently reset or reapprove.
+   await run(db,"UPDATE agent_stage_jobs SET state='interrupted' WHERE id=? AND owner=? AND state='running' AND claimed_at=? AND review_hash=? AND checkpoint=?",row.id,row.owner,row.claimed_at,row.review_hash,row.checkpoint);
+   return;
+  }
+  const time=clock();
+  if(!settings(env,time)?.active||time>=row.claimed_at+windowMs)return;
+  // One durable transition wins per prefix; concurrent invocations can recompute pure
+  // arithmetic, but cannot append duplicate receipts or overwrite a cancelled job.
+  const updated=result
+   ?await first(db,"UPDATE agent_stage_jobs SET state='completed',result=?,checkpoint=NULL WHERE id=? AND owner=? AND state='running' AND claimed_at=? AND review_hash=? AND checkpoint=? RETURNING *",JSON.stringify(result),row.id,row.owner,row.claimed_at,row.review_hash,row.checkpoint)
+   :await first(db,"UPDATE agent_stage_jobs SET checkpoint=? WHERE id=? AND owner=? AND state='running' AND claimed_at=? AND review_hash=? AND checkpoint=? RETURNING *",JSON.stringify(next),row.id,row.owner,row.claimed_at,row.review_hash,row.checkpoint);
+  if(!updated||result)return;
+  row=updated;
+ }
 }
 function responseJob(row,now){
  const state=['awaiting_review','approved'].includes(row.state)&&row.expires_at<=now?'expired':row.state;
@@ -220,7 +268,7 @@ async function readBody(request){
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buf.subarray(0,size)));
  }finally{reader.releaseLock();}
 }
-const browserHtml=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Eternyx Agent · Private Staging</title><link rel="stylesheet" href="/stage.css"><script type="module" src="/stage.js"></script></head><body><main><header><p>ETERNYX AGENT · PRIVATE STAGING</p><h1>Mission Control</h1><p>Review and approve a bounded mission. The hosted worker can finish it after you close this tab.</p></header><section aria-label="Sample jobs"><p id="status" role="status">Checking staging.</p><div><button id="prepare" disabled>Prepare sample</button><button id="refresh">Refresh</button></div><details id="totals-form" hidden><summary>Reconcile your own numbers</summary><label for="input-values">Comma-separated whole numbers (up to 24)</label><input id="input-values" placeholder="120, -35, 40" maxlength="240" autocomplete="off"><label for="input-expected">Expected total</label><input id="input-expected" placeholder="125" maxlength="9" autocomplete="off"><button id="prepare-totals" disabled>Review totals mission</button><p>Private staging: use test numbers, not financial or personal data.</p></details><details id="text-form" hidden><summary>Analyze synthetic text</summary><label for="input-text">Test text (up to 240 ASCII characters)</label><textarea id="input-text" maxlength="240" rows="4" autocomplete="off"></textarea><label for="input-words">Expected word count</label><input id="input-words" maxlength="3" inputmode="numeric" autocomplete="off"><button id="prepare-text" disabled>Review text mission</button><p>Use synthetic text only. Do not enter confidential or personal information.</p></details><div id="combined-form" hidden><p>Fill in both the totals and text forms above to run a single combined mission.</p><button id="prepare-combined" disabled>Review combined mission</button></div><details id="composer-form" hidden><summary>Compose a custom mission</summary><label for="composer-json">Synthetic mission JSON (maximum 1024 bytes per request)</label><textarea id="composer-json" rows="9" maxlength="1024" spellcheck="false"></textarea><button id="load-composer" disabled>Load editable example</button><button id="prepare-composed" disabled>Review custom mission</button><p>Up to six ordered tasks. Use only built-in sum, text statistics, comparisons and summary tools. No personal data or executable code.</p></details><details id="objective-form" hidden><summary>Plan from an objective</summary><label for="objective-input">Synthetic English objective (supported commands only)</label><textarea id="objective-input" maxlength="600" rows="3" placeholder="Verify total 12, -5, 8 equals 15"></textarea><button id="objective-example" disabled>Load combined example</button><button id="plan-objective" disabled>Preview plan</button><button id="use-objective-plan" disabled>Send plan to composer</button><pre id="objective-preview" aria-live="polite"></pre><p>Preview does not create a job or run tools. Review the generated JSON in the composer, prepare it, and type its exact approval. No model or external service is called.</p></details><label for="jobs">Your saved jobs</label><select id="jobs"></select><div id="receipt-summary" aria-label="Verified results"></div><details open><summary>Exact review and verified receipts</summary><pre id="record"></pre></details><button id="download-receipt" hidden>Download mission receipt</button><label for="command">Type the exact approval command</label><code id="approval-command"></code><input id="command" maxlength="72" autocomplete="off" spellcheck="false" disabled><button id="approve" disabled>Approve for background</button><button id="cancel" disabled>Cancel pending job</button></section><footer>Built-in calculations and text analysis only. No model, external tools, or production data.</footer></main></body></html>`;
+const browserHtml=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Eternyx Agent · Private Staging</title><link rel="stylesheet" href="/stage.css"><script type="module" src="/stage.js"></script></head><body><main><header><p>ETERNYX AGENT · PRIVATE STAGING</p><h1>Mission Control</h1><p>Review and approve a bounded mission. The hosted worker can finish it after you close this tab.</p></header><section aria-label="Sample jobs"><p id="status" role="status">Checking staging.</p><div><button id="prepare" disabled>Prepare sample</button><button id="refresh">Refresh</button></div><details id="totals-form" hidden><summary>Reconcile your own numbers</summary><label for="input-values">Comma-separated whole numbers (up to 24)</label><input id="input-values" placeholder="120, -35, 40" maxlength="240" autocomplete="off"><label for="input-expected">Expected total</label><input id="input-expected" placeholder="125" maxlength="9" autocomplete="off"><button id="prepare-totals" disabled>Review totals mission</button><p>Private staging: use test numbers, not financial or personal data.</p></details><details id="text-form" hidden><summary>Analyze synthetic text</summary><label for="input-text">Test text (up to 240 ASCII characters)</label><textarea id="input-text" maxlength="240" rows="4" autocomplete="off"></textarea><label for="input-words">Expected word count</label><input id="input-words" maxlength="3" inputmode="numeric" autocomplete="off"><button id="prepare-text" disabled>Review text mission</button><p>Use synthetic text only. Do not enter confidential or personal information.</p></details><div id="combined-form" hidden><p>Fill in both the totals and text forms above to run a single combined mission.</p><button id="prepare-combined" disabled>Review combined mission</button></div><details id="composer-form" hidden><summary>Compose a custom mission</summary><label for="composer-json">Synthetic mission JSON (maximum 1024 bytes per request)</label><textarea id="composer-json" rows="9" maxlength="1024" spellcheck="false"></textarea><button id="load-composer" disabled>Load editable example</button><button id="prepare-composed" disabled>Review custom mission</button><p>Up to six ordered tasks. Use only built-in sum, text statistics, comparisons and summary tools. No personal data or executable code.</p></details><details id="objective-form" hidden><summary>Plan from an objective</summary><label for="objective-input">Synthetic English objective (supported commands only)</label><textarea id="objective-input" maxlength="600" rows="3" placeholder="Verify total 12, -5, 8 equals 15"></textarea><button id="objective-example" disabled>Load combined example</button><button id="plan-objective" disabled>Preview plan</button><button id="use-objective-plan" disabled>Send plan to composer</button><pre id="objective-preview" aria-live="polite"></pre><p>Preview does not create a job or run tools. Review the generated JSON in the composer, prepare it, and type its exact approval. No model or external service is called.</p></details><label for="jobs">Your saved jobs</label><select id="jobs"></select><div id="receipt-summary" aria-label="Verified results"></div><details open><summary>Exact review and verified receipts</summary><pre id="record"></pre></details><button id="download-receipt" hidden>Download mission receipt</button><label for="command">Type the exact approval command</label><code id="approval-command"></code><input id="command" maxlength="72" autocomplete="off" spellcheck="false" disabled><button id="approve" disabled>Approve for background</button><button id="cancel" disabled>Cancel pending or checkpointed job</button></section><footer>Built-in calculations and text analysis only. No model, external tools, or production data.</footer></main></body></html>`;
 const browserCss=`:root{color-scheme:dark;background:#111521;color:#f0f1ff;font:1rem system-ui}main{max-width:54rem;padding:1.5rem;margin:auto}header,section,footer{margin-bottom:1rem}section{padding:1rem;border:1px solid #444969;border-radius:1rem;background:#1a2031}h1{margin:.25em 0}label{display:block;margin-top:.8rem}button,input,select,textarea{font:inherit;padding:.55rem;margin:.25rem .25rem .25rem 0;max-width:100%;border-radius:.4rem}input,textarea{box-sizing:border-box;width:100%}button:not(:disabled){background:#cbc3ff;color:#16132c}code{overflow-wrap:anywhere}pre{padding:.75rem;overflow:auto;max-height:23rem;background:#111521}details{margin:1rem 0}footer{font-size:.9rem}`;
 const browserJs=`
 const $=id=>document.getElementById(id), s=$('status'), list=$('jobs'), input=$('command');
@@ -234,7 +282,7 @@ function controls(){
  $('objective-form').hidden=!enabled;$('objective-input').disabled=!enabled||busy;$('objective-example').disabled=!enabled||busy;$('plan-objective').disabled=!enabled||busy;$('use-objective-plan').disabled=!enabled||busy||!objectivePlan;
  $('composer-form').hidden=!enabled;$('load-composer').disabled=!enabled||busy;$('prepare-composed').disabled=!enabled||busy;$('combined-form').hidden=!enabled;$('prepare-combined').disabled=!enabled||busy;$('text-form').hidden=!enabled;$('prepare-text').disabled=!enabled||busy;$('totals-form').hidden=!enabled;$('prepare-totals').disabled=!enabled||busy;$('prepare').disabled=!enabled||busy;$('refresh').disabled=busy;list.disabled=busy||!list.options.length;
  input.disabled=busy||!review||!enabled;$('approve').disabled=input.disabled||input.value!==active?.approvalCommand;
- $('cancel').disabled=busy||!enabled||!['awaiting_review','approved'].includes(active?.state);
+ $('cancel').disabled=busy||!enabled||!(['awaiting_review','approved'].includes(active?.state)||(active?.state==='running'&&active.progress));
 }
 function draw(job){
  if(active?.id!==job?.id||active?.state!==job?.state)input.value='';
@@ -255,7 +303,7 @@ function draw(job){
  s.textContent=evidence?(job?'Execution is disabled. Showing your verified receipt.':'Execution is disabled. No completed receipts for this account.'):
   !enabled?'Staging is in sign-in verification mode. Execution is disabled.':
   !job?'Ready to prepare a mission.':job.state==='approved'?'Approved. Waiting for the scheduled worker.':
-  job.state==='completed'?'Completed. Inspect the verified receipts below.':job.state.replaceAll('_',' ');
+  job.state==='completed'?'Completed. Inspect the verified receipts below.':job.progress?'Running: '+job.progress.completed+' / '+job.progress.total+' tasks checkpointed.':job.state.replaceAll('_',' ');
 }
 async function refresh(id=active?.id){
  const data=await api('list',{});enabled=data.executionEnabled;evidence=data.receiptsReadOnly===true;list.replaceChildren();
@@ -372,12 +420,18 @@ export function createStagingWorker({clock=Date.now}={}){
     if(await hash(manifest(row))!==row.review_hash)throw Error('REVIEW_INTEGRITY');
     if(action==='inspect'){
      if(row.state==='completed'&&JSON.stringify(await results(row))!==row.result)throw Error('RESULT_INTEGRITY');
-     return reply(200,responseJob(row,now));
+     const view=responseJob(row,now);
+     if(row.state==='running'&&row.checkpoint!=null)view.progress=await checkpointProgress(row);
+     return reply(200,view);
     }
     if(action==='approve'){
      if(body.reviewHash!==row.review_hash||body.confirmation!=='APPROVE '+row.review_hash)return deny(403,'EXACT_APPROVAL_REQUIRED');
      const updated=await first(db,"UPDATE agent_stage_jobs SET state='approved' WHERE id=? AND owner=? AND review_hash=? AND state='awaiting_review' AND expires_at>? RETURNING *",row.id,owner,row.review_hash,clock());
      return updated?reply(200,responseJob(updated,now)):deny(409,'JOB_INACTIVE');
+    }
+    if(row.state==='running'&&row.checkpoint!=null&&env.STAGING_CHECKPOINTS==='1'){
+     const stopped=await first(db,"UPDATE agent_stage_jobs SET state='cancelled',claimed_at=NULL,checkpoint=NULL WHERE id=? AND owner=? AND state='running' AND claimed_at=? AND review_hash=? AND checkpoint=? RETURNING *",row.id,owner,row.claimed_at,row.review_hash,row.checkpoint);
+     return stopped?reply(200,responseJob(stopped,now)):deny(409,'JOB_INACTIVE');
     }
     const cancelled=await first(db,"UPDATE agent_stage_jobs SET state='cancelled' WHERE id=? AND owner=? AND state IN ('awaiting_review','approved') AND expires_at>? RETURNING *",row.id,owner,clock());
     return cancelled?reply(200,responseJob(cancelled,now)):deny(409,'JOB_INACTIVE');
@@ -387,6 +441,8 @@ export function createStagingWorker({clock=Date.now}={}){
    const now=clock(),conf=settings(env,now);
    if(!conf?.active||controller?.cron!=='* * * * *')return;
    const db=env.STAGE_DB;
+   if(env.STAGING_CHECKPOINTS==='1')return checkpointTick(db,env,clock,now);
+   if(env.STAGING_CHECKPOINTS!==undefined)return;
    await run(db,"UPDATE agent_stage_jobs SET state='expired' WHERE state IN ('awaiting_review','approved') AND expires_at<=?",now);
    await run(db,"UPDATE agent_stage_jobs SET state='interrupted' WHERE state='running' AND claimed_at<=?",now-windowMs);
    const row=await first(db,"UPDATE agent_stage_jobs SET state='running',claimed_at=?1 WHERE id=(SELECT id FROM agent_stage_jobs WHERE state='approved' AND expires_at>?1 ORDER BY created_at,id LIMIT 1) AND state='approved' AND expires_at>?1 RETURNING *",now);
