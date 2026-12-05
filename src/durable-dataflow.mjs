@@ -8,6 +8,7 @@ import {isDeepStrictEqual as equal} from 'node:util';
 import {createNativeDataflow,verifyDataflowResult} from './native-dataflow.mjs';
 import {createConditionalMission,verifyConditionalResult} from './conditional-mission.mjs';
 import {buildMissionSchedule,validateSchedulePolicy} from './unified-mission-scheduler.mjs';
+import {buildAdaptiveSchedule,validateAdaptivePolicy} from './adaptive-queue-scheduling.mjs';
 const TTL=300000,MAX=16;
 const deny=c=>{throw Error(c);};
 const exact=(v,k)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
@@ -153,7 +154,7 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
    // Recompute the reviewed admission decision under the exclusive claim transaction.
    let r;
    if(schedule){
-    const current=buildMissionSchedule(rows,t,schedule.policy,owner);
+    const current=schedule.adaptive?adaptiveSchedule(rows,t,schedule.policy):buildMissionSchedule(rows,t,schedule.policy,owner);
     if(current.scheduleHash!==schedule.scheduleHash)return {error:'UNIFIED_SCHEDULE_STALE'};
     r=rows.find(x=>x.eventId===current.selectedEventId&&x.state==='approved');
    }else{
@@ -184,6 +185,18 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
  async function dispatchScheduled(q){
   if(!exact(q,['policy','scheduleHash','confirmation'])||typeof q.scheduleHash!=='string'||! /^[a-f0-9]{64}$/.test(q.scheduleHash)||q.confirmation!=='DISPATCH '+q.scheduleHash)deny('UNIFIED_SCHEDULE_APPROVAL');
   const policy=validateSchedulePolicy(q.policy),claim=claimNext(null,true,{policy,scheduleHash:q.scheduleHash});
+  return claim?runClaim(claim):null;
+ }
+ function adaptiveSchedule(rows,t,policy){
+  return buildAdaptiveSchedule(rows,t,policy,owner,createMissionTelemetry(db,rows,t));
+ }
+ function previewAdaptiveSchedule(policy){
+  const safe=validateAdaptivePolicy(policy);
+  return tx(()=>{const t=now();return adaptiveSchedule(refresh(t),t,safe);});
+ }
+ async function dispatchAdaptive(q){
+  if(!exact(q,['policy','scheduleHash','confirmation'])||typeof q.scheduleHash!=='string'||!/^[a-f0-9]{64}$/.test(q.scheduleHash)||q.confirmation!=='DISPATCH ADAPTIVE '+q.scheduleHash)deny('UNIFIED_ADAPTIVE_APPROVAL');
+  const policy=validateAdaptivePolicy(q.policy),claim=claimNext(null,true,{policy,scheduleHash:q.scheduleHash,adaptive:true});
   return claim?runClaim(claim):null;
  }
  async function runClaim(claim){
@@ -262,5 +275,5 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
   return {retained:rows.length,capacity:MAX,remaining:MAX-rows.length,counts,byKind:{native:rows.filter(r=>r.kind==='native').length,conditional:rows.filter(r=>r.kind==='conditional').length},stopRequested:rows.filter(r=>r.stopRequestedAt!==undefined).length,maxConcurrentMissions:1,automaticRetry:false};
  }
  function telemetry(){return tx(()=>{const t=now(),rows=refresh(t);return summarizeMissionTelemetry(createMissionTelemetry(db,rows,t),rows,owner);});}
- return Object.freeze({prepare,approve,execute,dispatchNext,inspect,list:()=>tx(()=>refresh(now()).map(view)),summaries,cancel,requestStop,recover,close,...(unified?{status,previewSchedule,dispatchScheduled,telemetry}:{})});
+ return Object.freeze({prepare,approve,execute,dispatchNext,inspect,list:()=>tx(()=>refresh(now()).map(view)),summaries,cancel,requestStop,recover,close,...(unified?{status,previewSchedule,dispatchScheduled,telemetry,previewAdaptiveSchedule,dispatchAdaptive}:{})});
 }

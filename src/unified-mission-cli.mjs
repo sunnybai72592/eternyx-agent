@@ -6,7 +6,7 @@ const scope={actor:'local-operator',tenant:'local-unified'};
 const label=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(v);
 const say=v=>console.log(JSON.stringify(v).replace(/[\p{Cf}\p{Zl}\p{Zp}\u007f-\u009f]/gu,c=>c.split('').map(x=>'\\u'+x.charCodeAt(0).toString(16).padStart(4,'0')).join('')));
 const brief=r=>({eventId:r.eventId,state:r.state,kind:r.manifest.dataflow.schema==='eternyx-conditional-v1'?'conditional':'native',verifiedTasks:r.result?.dataflowResult.verifiedCount??r.result?.dataflowResult.tasks.length??0,skippedTasks:r.result?.dataflowResult.skippedCount??0,resultHash:r.result?.resultHash??null});
-const usage='node src/unified-mission-cli.mjs submit <plan.json> | inspect <event> | list | status | telemetry | schedule <policy.json> | dispatch <policy.json> | approve <event> | cancel <event> | stop <event> | recover <event> | run --once | run --watch';
+const usage='node src/unified-mission-cli.mjs submit <plan.json> | inspect <event> | list | status | telemetry | schedule <policy.json> | dispatch <policy.json> | adaptive <policy.json> | dispatch-adaptive <policy.json> | approve <event> | cancel <event> | stop <event> | recover <event> | run --once | run --watch';
 function read(path){
  const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
  try{
@@ -39,9 +39,9 @@ async function worker(q,watch){
 }
 async function main([command,arg,...extra]){
  if((!command||command==='--help')&&arg===undefined){console.log(usage);return;}
- if(extra.length||!['submit','inspect','list','status','telemetry','schedule','dispatch','approve','cancel','stop','recover','run'].includes(command)||
- (['inspect','approve','cancel','stop','recover'].includes(command)&&!label(arg))||(['submit','schedule','dispatch'].includes(command)&&!arg)||(['list','status','telemetry'].includes(command)&&arg!==undefined)||(command==='run'&&!['--once','--watch'].includes(arg)))throw Error('DATAFLOW_INVALID_COMMAND');
- if(['approve','cancel','stop','recover','dispatch'].includes(command)&&(!process.stdin.isTTY||!process.stdout.isTTY))throw Error('DATAFLOW_INTERACTIVE_REQUIRED');
+ if(extra.length||!['submit','inspect','list','status','telemetry','schedule','dispatch','adaptive','dispatch-adaptive','approve','cancel','stop','recover','run'].includes(command)||
+ (['inspect','approve','cancel','stop','recover'].includes(command)&&!label(arg))||(['submit','schedule','dispatch','adaptive','dispatch-adaptive'].includes(command)&&!arg)||(['list','status','telemetry'].includes(command)&&arg!==undefined)||(command==='run'&&!['--once','--watch'].includes(arg)))throw Error('DATAFLOW_INVALID_COMMAND');
+ if(['approve','cancel','stop','recover','dispatch','dispatch-adaptive'].includes(command)&&(!process.stdin.isTTY||!process.stdout.isTTY))throw Error('DATAFLOW_INTERACTIVE_REQUIRED');
  if(process.platform!=='win32')process.umask(0o077);
  const q=openUnifiedMissionQueue(process.env.ETERNYX_UNIFIED_QUEUE_PATH,{mode:'local-rehearsal',scope});
  try{
@@ -51,6 +51,14 @@ async function main([command,arg,...extra]){
   else if(command==='status')say(q.status());
   else if(command==='telemetry')say(q.telemetry());
   else if(command==='schedule')say(q.previewSchedule(read(arg)));
+  else if(command==='adaptive')say(q.previewAdaptiveSchedule(read(arg)));
+  else if(command==='dispatch-adaptive'){
+   const preview=q.previewAdaptiveSchedule(read(arg));say(preview);
+   if(preview.selectedEventId===null){say({state:'no-admissible-mission'});return;}
+   const confirmation=await confirm('DISPATCH ADAPTIVE '+preview.scheduleHash);
+   const result=await q.dispatchAdaptive({policy:preview.policy,scheduleHash:preview.scheduleHash,confirmation});
+   say(result?brief(result):{state:'idle'});
+  }
   else if(command==='dispatch'){
    const preview=q.previewSchedule(read(arg));say(preview);
    if(preview.selectedEventId===null){say({state:'no-admissible-mission'});return;}
