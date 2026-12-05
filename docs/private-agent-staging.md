@@ -30,6 +30,18 @@ Before enabling an active rehearsal with the new Worker, apply `staging/002-reco
 
 For the hosted test, enter `120,-35,40` and expect `130`; the owner should see verified sum `125`, difference `-5`, and a mismatch after closing and reopening the tab. The second sign-in must not see the job. Given the correct expected total `125`, the comparison should report a verified match. Disable the scheduler after the test. Roll back to admission if needed; do not return to an older active or evidence version after accepting user-entered jobs, because it does not recognize their manifests. The new evidence mode supports both legacy and new receipts without allowing writes.
 
+## Bounded text-analysis pilot
+
+A second approved mission type analyzes 1–240 printable ASCII characters (tabs and line breaks permitted), counts whitespace-separated words and lines, and compares the word count against an explicitly supplied integer from 0–240. The UI and API accept synthetic text only as an operational policy; the server cannot infer whether entered text is sensitive. Do not submit private or production material. The text and expected count are bound to the same exact one-time approval and existing expiry, owner and quota controls. Results are recomputed before inspection; no model, shell, network or external tool is involved.
+
+After migration 002, apply `staging/003-text-analysis.sql` exactly once to the dedicated locked staging D1, only with separate approval. Existing rows and manifests retain their previous schemas. Test `alpha beta\ngamma` with expected 4: the result must be 16 characters, 3 words, 2 lines, difference -1 and verified mismatch. Confirm cross-account denial, receipt retrieval after closing/reopening the tab, and evidence-only mode. Do not downgrade to an older active/evidence Worker after text jobs exist; return to admission and remove the dedicated trigger if necessary. No migration, deployment or activation is authorized by this PR.
+
+## Unified multi-tool mission pilot
+
+After migrations 002 and 003, migration 004 adds a nullable combined input, without rewriting existing jobs. Fill both existing synthetic totals and text forms, then choose **Review combined mission**. A single owner-bound review covers five tasks: sum and text stats, their two comparisons, and a final deterministic summary depending on both comparisons. Both dependency output hashes are bound to the summary receipt. A mismatch is a verified analytical result, not a runtime failure. The current scheduler executes the graph sequentially; independent graph branches do not imply parallel workers.
+
+Use only synthetic inputs: numbers 120,-35,40, expected 130, text "alpha beta gamma", expected words 3. Expect numeric mismatch -5, text match, combined allMatch false. With expected total 125 both match. Confirm approval replay rejection, cross-account denial, evidence after reopening and tamper rejection. No arbitrary graph, code, tools, external services or model is admitted. Migration, activation and deployment require separate approval; return to admission if acceptance fails, rather than downgrading to a version unable to inspect new manifests.
+
 ### Verify an exported calculation offline
 
 Keep the job ID and review hash from the original approval. Select a completed sample or totals job in Mission Control and choose **Download calculation receipt**. The JSON includes the reviewed inputs and a pseudonymous owner binding. Keep it with the same audience as the original job.
