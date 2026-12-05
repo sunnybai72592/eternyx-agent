@@ -2,6 +2,18 @@
 
 This is a standalone, restricted Mission Control sample for Cloudflare Workers. It is not the Node development server, a production replacement, or a general hosted runtime. Its original rehearsal uses two fixed calculations. The gated totals pilot below adds bounded user-entered numbers without changing the deployment boundary. Its Worker is a single module, and serves its own small UI; do not bind Static Assets, a custom domain, or the loopback app. Keep `eternyx-agent` (public preview), `eternyx-staging` (existing workload), and all Universe resources unchanged.
 
+## Reconcile a batch of exported missions
+
+In Mission Control, select an awaiting-review job and choose **Save review reference** before approval. Retain the reference separately from the completed receipt. It pins the job, review hash and owner binding. Saving it never authorizes execution and does not prove an approval occurred. Download the completed receipt through the usual control.
+
+From the repository root, supply the files explicitly:
+
+    node src/staging-receipt-batch-cli.mjs --reviews review-A.json review-B.json --receipts receipt-B.json receipt-A.json
+
+The CLI accepts 1–8 references from one owner and 0–16 receipts. A reference is limited to 1 KiB and a receipt to 32 KiB. The input order is irrelevant. Missing, duplicate and invalid expected jobs appear separately. Unexpected and unreadable submissions are counted, and a duplicate cannot contribute a verified task. Each verified receipt uses the existing independent verifier for its mission schema. Failed comparison IDs appear in the report even if a composed mission ends in an unrelated task.
+
+Exit 0 means the evidence is complete and consistent; inspect `failedComparisons` for actual discrepancies. Exit 1 means reconciliation is incomplete. Exit 2 means the references, file arguments or file encoding/size prevented a run. Reports omit source text, input values and raw outputs and contain a reproducible SHA-256 digest. The digest identifies the report contents; independent custody of original references remains important.
+
 ## Admission prerequisites
 
 - Verify the nominated Cloudflare account is on **Workers Free** and **Zero Trust Free**, that the existing workload is within quota, and that two approved test sign-ins are available. Do not start a paid subscription or change account-wide Access policy. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) · [D1 Free limits](https://developers.cloudflare.com/d1/reference/faq/).
