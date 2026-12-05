@@ -145,3 +145,53 @@ test('read-only evidence mode serves only its owner verified completed receipts 
  f.db().prepare("UPDATE agent_stage_jobs SET result='{}' WHERE id=?").run(finished.id);
  assert.equal((await f.request('inspect',{id:finished.id})).status,503);
 });
+
+test('hosted totals mission binds input and expected count to approval and verifies mismatch after restart',async t=>{
+ const f=fixture(t);
+ const old=await (await f.request('prepare')).json();
+ assert.equal((await f.request('approve',review(old))).status,200);
+ await f.worker().scheduled(cron,f.env);
+ const oldReceipt=await (await f.request('inspect',{id:old.id})).json();
+ const input={values:[120,-35,40],expected:130};
+ // A missing migration cannot silently submit as the legacy sample.
+ assert.equal((await f.request('prepare',input)).status,503);
+ f.db().exec(readFileSync(new URL('../staging/002-reconcile-totals.sql',import.meta.url),'utf8'));
+ assert.deepEqual(await (await f.request('inspect',{id:old.id})).json(),oldReceipt);
+ const invalid=[{values:[],expected:0},{values:Array(25).fill(1),expected:25},{values:[1.5],expected:1},
+  {values:[1_000_001],expected:1},{values:[1],expected:24_000_001},{values:['1'],expected:1},
+  {values:[1],expected:1,tool:'text.stats'}];
+ for(const bad of invalid)assert.equal((await f.request('prepare',bad)).status,400);
+ const job=await (await f.request('prepare',input)).json();
+ assert.deepEqual(job.manifest.graph.tasks.map(x=>[x.id,x.input,x.dependsOn]),[
+  ['total',{values:input.values},[]],['reconcile',{expected:input.expected},['total']]
+ ]);
+ assert.equal((await f.request('approve',review(job),actor(neighbor))).status,404);
+ assert.equal((await f.request('cancel',{id:job.id},actor(neighbor))).status,404);
+ assert.deepEqual((await (await f.request('list',{},actor(neighbor))).json()).jobs,[]);
+ const altered=f.db().prepare('UPDATE agent_stage_jobs SET totals_input=? WHERE id=?');
+ altered.run(JSON.stringify({...input,expected:125}),job.id);
+ assert.equal((await f.request('approve',review(job))).status,503);
+ altered.run(JSON.stringify(input),job.id);
+ assert.equal((await f.request('approve',{...review(job),confirmation:'APPROVE'})).status,403);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal((await (await f.request('inspect',{id:job.id})).json()).state,'awaiting_review');
+ assert.equal((await f.request('approve',review(job))).status,200);
+ assert.equal((await f.request('approve',review(job))).status,409);
+ await Promise.all([f.worker().scheduled(cron,f.env),f.worker().scheduled(cron,f.env)]);
+ f.reopen();
+ const after=await (await f.request('inspect',{id:job.id})).json();
+ assert.equal(after.state,'completed');
+ assert.equal(after.result.externalActions,false);
+ assert.deepEqual(after.result.tasks.map(x=>[x.state,x.receipt.output]),[
+  ['verified',{sum:125}],['verified',{actual:125,expected:130,difference:-5,matches:false}]
+ ]);
+ const matching=await (await f.request('prepare',{...input,expected:125})).json();
+ assert.equal((await f.request('approve',review(matching))).status,200);
+ await f.worker().scheduled(cron,f.env);
+ const matchResult=await (await f.request('inspect',{id:matching.id})).json();
+ assert.equal(matchResult.result.tasks[1].receipt.output.matches,true);
+ f.env.STAGING_PHASE='evidence';delete f.env.STAGING_EXPIRES_AT;
+ assert.deepEqual(await (await f.request('inspect',{id:job.id})).json(),after);
+ assert.equal((await f.request('inspect',{id:job.id},actor(neighbor))).status,404);
+ assert.equal((await f.request('prepare',input)).status,503);
+});
