@@ -6,7 +6,7 @@ const scope={actor:'local-operator',tenant:'local-conditional'};
 const label=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(v);
 const say=v=>console.log(JSON.stringify(v).replace(/[\p{Cf}\p{Zl}\p{Zp}\u007f-\u009f]/gu,c=>c.split('').map(x=>'\\u'+x.charCodeAt(0).toString(16).padStart(4,'0')).join('')));
 const brief=r=>({eventId:r.eventId,state:r.state,verifiedTasks:r.result?.dataflowResult.verifiedCount??0,skippedTasks:r.result?.dataflowResult.skippedCount??0,resultHash:r.result?.resultHash??null});
-const usage='node src/conditional-queue-cli.mjs submit <plan.json> | inspect <event> | list | approve <event> | cancel <event> | recover <event> | run --once | run --watch';
+const usage='node src/conditional-queue-cli.mjs submit <plan.json> | inspect <event> | list | approve <event> | cancel <event> | stop <event> | recover <event> | run --once | run --watch';
 function read(path){
  const fd=openSync(path,constants.O_RDONLY|constants.O_NOFOLLOW|constants.O_NONBLOCK);
  try{
@@ -39,9 +39,9 @@ async function worker(q,watch){
 }
 async function main([command,arg,...extra]){
  if((!command||command==='--help')&&arg===undefined){console.log(usage);return;}
- if(extra.length||!['submit','inspect','list','approve','cancel','recover','run'].includes(command)||
- (['inspect','approve','cancel','recover'].includes(command)&&!label(arg))||(command==='submit'&&!arg)||(command==='list'&&arg!==undefined)||(command==='run'&&!['--once','--watch'].includes(arg)))throw Error('DATAFLOW_INVALID_COMMAND');
- if(['approve','cancel','recover'].includes(command)&&(!process.stdin.isTTY||!process.stdout.isTTY))throw Error('DATAFLOW_INTERACTIVE_REQUIRED');
+ if(extra.length||!['submit','inspect','list','approve','cancel','stop','recover','run'].includes(command)||
+ (['inspect','approve','cancel','stop','recover'].includes(command)&&!label(arg))||(command==='submit'&&!arg)||(command==='list'&&arg!==undefined)||(command==='run'&&!['--once','--watch'].includes(arg)))throw Error('DATAFLOW_INVALID_COMMAND');
+ if(['approve','cancel','stop','recover'].includes(command)&&(!process.stdin.isTTY||!process.stdout.isTTY))throw Error('DATAFLOW_INTERACTIVE_REQUIRED');
  if(process.platform!=='win32')process.umask(0o077);
  const q=openDurableConditionalMissions(process.env.ETERNYX_CONDITIONAL_QUEUE_PATH,{mode:'local-rehearsal',scope});
  try{
@@ -50,6 +50,7 @@ async function main([command,arg,...extra]){
   else if(command==='list')say(q.summaries());
   else if(command==='approve'){const r=q.inspect(arg);if(r.state!=='awaiting_review')throw Error('DURABLE_DATAFLOW_INACTIVE');say(r);say(brief(q.approve({eventId:arg,reviewHash:r.reviewHash,confirmation:await confirm('APPROVE '+r.reviewHash)})));}
   else if(command==='cancel'){say(q.inspect(arg));await confirm('CANCEL '+arg);say(brief(q.cancel(arg)));}
+  else if(command==='stop'){const r=q.inspect(arg);if(r.state!=='running')throw Error('DURABLE_DATAFLOW_INACTIVE');say(r);say(q.requestStop({eventId:arg,reviewHash:r.reviewHash,confirmation:await confirm('STOP '+r.reviewHash)}));}
   else if(command==='recover'){say(q.inspect(arg));await confirm('MARK_DEAD_OWNER_INTERRUPTED '+arg);say(brief(q.recover({eventId:arg,confirmation:'MARK_DEAD_OWNER_INTERRUPTED'})));}
   else await worker(q,arg==='--watch');
  }finally{q.close();}

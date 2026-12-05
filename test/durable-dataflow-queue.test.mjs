@@ -20,7 +20,7 @@ function fixture(t){
 }
 test('schema v1 upgrade retains historical records and original pending review hashes',async t=>{
  const f=fixture(t),a=f.open(),done=await a.execute(approval(a.prepare(input('old')))),p=a.prepare(input('pending'));a.close();
- const db=new DatabaseSync(f.path);db.exec('DROP TABLE dataflow_approvals; PRAGMA user_version=1');db.close();
+ const db=new DatabaseSync(f.path);db.exec('DROP TABLE dataflow_stop_requests; DROP TABLE dataflow_approvals; PRAGMA user_version=1');db.close();
  const b=f.open();assert.deepEqual(b.inspect('old'),done);assert.deepEqual(b.inspect('pending'),p);
  assert.equal(b.approve(approval(p)).state,'approved');assert.equal((await b.dispatchNext(dispatch)).state,'completed');
 });
