@@ -1,30 +1,15 @@
-import {closeSync,fstatSync,lstatSync,openSync,readSync,realpathSync,statSync,constants} from 'node:fs';
-import {basename,dirname,isAbsolute,join,relative,sep} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {closeSync,fstatSync,openSync,readSync,constants} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
-import {openObjectiveQueue} from './objective-queue.mjs';
+import {openPrivateRuntimeQueue,runtimeScope,missionDemoScope} from './private-runtime-queue.mjs';
 
-const owner={actor:'local-operator',tenant:'local-background'};
+const demo=process.env.ETERNYX_MISSION_DEMO==='1';
+const owner=demo?missionDemoScope:runtimeScope;
 const usage='Usage: npm run runtime -- submit <request.json> | inspect <id> | list | approve <id> | cancel <id> | recover | run --once | run --watch';
 const idPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const say=value=>console.log(JSON.stringify(value));
 const brief=entry=>({id:entry.id,state:entry.state,priority:entry.manifest.priority,expiresAt:entry.expiresAt,error:entry.error,
  verifiedTasks:entry.result?.tasks.length??0,resultHash:entry.result?.resultHash??null});
 
-function privateDatabase(raw){
- if(!raw||!isAbsolute(raw)||raw.includes('\0'))throw Error('INVALID_RUNTIME_QUEUE_PATH');
- const parent=realpathSync(dirname(raw)), target=join(parent,basename(raw));
- const root=realpathSync(fileURLToPath(new URL('..',import.meta.url)));
- const inside=relative(root,target);
- if(!inside||(!isAbsolute(inside)&&inside!=='..'&&!inside.startsWith('..'+sep)))throw Error('RUNTIME_QUEUE_INSIDE_REPOSITORY');
- const posix=process.platform!=='win32', directory=statSync(parent);
- if(!directory.isDirectory()||(posix&&(directory.uid!==process.getuid()||(directory.mode&0o077)!==0)))throw Error('RUNTIME_QUEUE_DIRECTORY_NOT_PRIVATE');
- try{
-  const file=lstatSync(target);
-  if(!file.isFile()||file.nlink!==1||(posix&&(file.uid!==process.getuid()||(file.mode&0o077)!==0)))throw Error('RUNTIME_QUEUE_FILE_NOT_PRIVATE');
- }catch(e){if(e.code!=='ENOENT')throw e;}
- return target;
-}
 function readRequest(path){
  const fd=openSync(path,constants.O_RDONLY|(constants.O_NONBLOCK??0));
  try{
@@ -82,9 +67,9 @@ async function command([name,arg,...extra]){
     (withId&&!idPattern.test(arg??''))||(name==='submit'&&!arg)||
     (name==='run'&&!['--once','--watch'].includes(arg))||
     (['list','recover'].includes(name)&&arg!==undefined))throw Error('INVALID_RUNTIME_COMMAND');
+ if(demo&&!['list','inspect','run','recover'].includes(name))throw Error('MISSION_DEMO_REQUIRES_WEB');
  if(process.platform!=='win32')process.umask(0o077);
- const path=privateDatabase(process.env.ETERNYX_RUNTIME_QUEUE_PATH);
- const store=openObjectiveQueue(path,{mode:'local-rehearsal'});
+ const store=openPrivateRuntimeQueue(process.env.ETERNYX_RUNTIME_QUEUE_PATH);
  try{
   const q=store.scope(owner);
   if(name==='submit')say(q.submit(readRequest(arg)));
