@@ -8,7 +8,8 @@ const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===
 const deny=code=>{throw Error(code);};
 // Inherit the loopback server's Host, Origin, token and account-preview boundary.
 // Scope labels are fixed, not caller-provided authentication.
-export function createEngineeringAPI({enabled=false,clock=Date.now,registry=null,pipelineAdapter=null}={}){
+export function createEngineeringAPI({enabled=false,clock=Date.now,registry=null,pipelineAdapter=null,pipelineJournal=null}={}){
+ if(pipelineJournal!==null&&pipelineAdapter===null)deny('PIPELINE_JOURNAL_LOCKED');
  if(pipelineAdapter!==null&&!enabled)deny('PIPELINE_LOCKED');
  if(registry!==null&&!enabled)deny('REGISTRY_LOCKED');
  if(typeof enabled!=='boolean')deny('INVALID_ENGINEERING_CONFIG');
@@ -17,8 +18,9 @@ export function createEngineeringAPI({enabled=false,clock=Date.now,registry=null
  const relational=enabled?createRelationalApplicationRuntime({mode:'local-rehearsal',scope,clock}):null;
  const upgrades=enabled?createApplicationUpgradeEngine({mode:'local-rehearsal',scope,clock}):null;
  const projects=enabled?createProjectReleaseEngine({mode:'local-rehearsal',scope,clock}):null;
- const pipeline=pipelineAdapter===null?null:createEngineeringPipeline({mode:'local-rehearsal',scope,adapter:pipelineAdapter,clock});
+ const pipeline=pipelineAdapter===null?null:createEngineeringPipeline({mode:'local-rehearsal',scope,adapter:pipelineAdapter,clock,journal:pipelineJournal});
  let selected=null,engine=app,pending=null,closed=false,pipelineSelected=null,pipelinePending=null;
+ if(pipelineJournal&&pipeline){const h=pipeline.history(scope);pipelineSelected=h.find(r=>!['completed','blocked','failed','cancelled','expired'].includes(r.state))?.id??h[0]?.id??null;}
  const pipelineView=()=>pipelineSelected?pipeline.inspect(scope,pipelineSelected):null;
  const terminalPipeline=new Set(['completed','blocked','failed','cancelled','expired']);
  const pipelineActive=()=>!!pipelinePending||!!pipelineSelected&&!terminalPipeline.has(pipelineView().state);
@@ -35,7 +37,7 @@ export function createEngineeringAPI({enabled=false,clock=Date.now,registry=null
   }
   if(path==='/api/engineering/pipeline-status'){
    if(!exact(body,[]))deny('ENGINEERING_REQUEST_INVALID');
-   return {enabled:!!pipeline,record:pipelineView(),pending:!!pipelinePending,history:pipeline?pipeline.history(scope):[]};
+   return {enabled:!!pipeline,record:pipelineView(),pending:!!pipelinePending,durable:!!pipelineJournal,history:pipeline?pipeline.history(scope):[]};
   }
   if(!app)deny('ENGINEERING_DISABLED');
   if(path.startsWith('/api/engineering/pipeline-')){
@@ -50,9 +52,10 @@ export function createEngineeringAPI({enabled=false,clock=Date.now,registry=null
    if(path==='/api/engineering/pipeline-select'){
     normalIdle();need(['id']);if(pipelineActive())deny('ENGINEERING_REVIEW_PENDING');
     const record=pipeline.inspect(scope,body.id);
-    if(!terminalPipeline.has(record.state))deny('PIPELINE_RUN_INACTIVE');
+    if(!terminalPipeline.has(record.state)&&record.state!=='awaiting_recovery')deny('PIPELINE_RUN_INACTIVE');
     pipelineSelected=record.id;return checked(record);
    }
+   if(path==='/api/engineering/pipeline-journal'){need(['id']);return {entries:pipeline.journal(scope,body.id)};}
    const keys=path==='/api/engineering/pipeline-cancel'?['id']:path==='/api/engineering/pipeline-export'?['id','resultHash','confirmation']:['id','reviewHash','confirmation'];
    need(keys);
    if(!pipelineSelected||body.id!==pipelineSelected)deny('ENGINEERING_REQUEST_INVALID');
@@ -60,6 +63,7 @@ export function createEngineeringAPI({enabled=false,clock=Date.now,registry=null
    normalIdle();
    if(pipelinePending)deny('PIPELINE_BUSY');
    switch(path){
+    case '/api/engineering/pipeline-recover':return checked(pipeline.recover(scope,body));
     case '/api/engineering/pipeline-start':return checked(pipeline.start(scope,body));
     case '/api/engineering/pipeline-infer':{
      const work=pipeline.propose(scope,body);pipelinePending=work;
@@ -154,7 +158,9 @@ export function createEngineeringAPI({enabled=false,clock=Date.now,registry=null
   const state=view()?.state;
   if(engine&&['awaiting_review','running','cancelling'].includes(state))engine.cancel(scope,selected);
   if(pending)await pending.catch(()=>{});
-  if(pipelineSelected&&!terminalPipeline.has(pipelineView().state))pipeline.cancel(scope,pipelineSelected);
+  // Durable pending reviews are recovered under a fresh approval after restart.
+  // In-flight requests still drain before the owner closes the journal.
+  if(!pipelineJournal&&pipelineSelected&&!terminalPipeline.has(pipelineView().state))pipeline.cancel(scope,pipelineSelected);
   if(pipelinePending)await pipelinePending.catch(()=>{});
  }
  return Object.freeze({handle,close});
