@@ -77,6 +77,11 @@ function assertionResult(a,files){
   return same(v,a.value);
  }catch{return false;}
 }
+// Read-only admission for engineering workflow plans; no source execution.
+export function inspectProjectSource(files,assertions=[]){
+ const source=filesFor(files),known=new Map(source.map(f=>[f.path,f]));
+ return {files:source,inventory:inventory(source),assertions:assertionsFor(assertions,known)};
+}
 export function compileProjectRelease(request){
  if(!exact(request,['eventId','projectId','revision','objective','files','changes','assertions'])||!id(request.eventId)||!id(request.projectId)||!int(request.revision,1,999999)||!text(request.objective,2000)||!request.objective.trim()||!Array.isArray(request.changes)||!int(request.changes.length,1,3))invalid();
  const before=filesFor(request.files),known=new Map(before.map(f=>[f.path,f])),seen=new Set();
