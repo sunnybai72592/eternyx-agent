@@ -1,0 +1,73 @@
+{
+  "eventId": "conditional-total",
+  "plan": {
+    "objective": "Select a reviewed branch based on a verified sum",
+    "tasks": [
+      {
+        "id": "total",
+        "kind": "literal",
+        "tool": "math.sum",
+        "input": {
+          "values": [
+            30,
+            15
+          ]
+        },
+        "when": null
+      },
+      {
+        "id": "high",
+        "kind": "derived",
+        "tool": "math.sum",
+        "refs": [
+          {
+            "taskId": "total",
+            "field": "sum"
+          }
+        ],
+        "when": {
+          "ref": {
+            "taskId": "total",
+            "field": "sum"
+          },
+          "op": "gte",
+          "value": 40
+        }
+      },
+      {
+        "id": "low",
+        "kind": "literal",
+        "tool": "math.sum",
+        "input": {
+          "values": [
+            7
+          ]
+        },
+        "when": {
+          "ref": {
+            "taskId": "total",
+            "field": "sum"
+          },
+          "op": "lt",
+          "value": 40
+        }
+      },
+      {
+        "id": "selected",
+        "kind": "exclusive-join",
+        "tool": "math.sum",
+        "refs": [
+          {
+            "taskId": "high",
+            "field": "sum"
+          },
+          {
+            "taskId": "low",
+            "field": "sum"
+          }
+        ],
+        "when": null
+      }
+    ]
+  }
+}

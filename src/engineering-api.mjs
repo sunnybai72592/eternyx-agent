@@ -1,5 +1,6 @@
 import {createCrudApplicationAcceptance} from './persistent-application-acceptance.mjs';
 import {createRelationalApplicationRuntime} from './relational-application-runtime.mjs';
+import {createApplicationUpgradeEngine} from './schema-migration-engine.mjs';
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const deny=code=>{throw Error(code);};
 // Inherit the loopback server's Host, Origin, token and account-preview boundary.
@@ -9,6 +10,7 @@ export function createEngineeringAPI({enabled=false,clock=Date.now}={}){
  const scope={actor:'local-operator',tenant:'local'};
  const app=enabled?createCrudApplicationAcceptance({mode:'local-rehearsal',scope,clock}):null;
  const relational=enabled?createRelationalApplicationRuntime({mode:'local-rehearsal',scope,clock}):null;
+ const upgrades=enabled?createApplicationUpgradeEngine({mode:'local-rehearsal',scope,clock}):null;
  let selected=null,engine=app,pending=null,closed=false;
  const view=()=>selected?engine.inspect(scope,selected):null;
  const verified=r=>{
@@ -22,9 +24,9 @@ export function createEngineeringAPI({enabled=false,clock=Date.now}={}){
    return {enabled,record:app?verified(view()):null,capacity:engine?engine.status(scope):null};
   }
   if(!app)deny('ENGINEERING_DISABLED');
-  if(['/api/engineering/prepare','/api/engineering/prepare-relational'].includes(path)){
+  if(['/api/engineering/prepare','/api/engineering/prepare-relational','/api/engineering/prepare-upgrade'].includes(path)){
    if(pending||['awaiting_review','running','cancelling'].includes(view()?.state))deny('ENGINEERING_REVIEW_PENDING');
-   const next=path==='/api/engineering/prepare-relational'?relational:app;
+   const next=path==='/api/engineering/prepare-upgrade'?upgrades:path==='/api/engineering/prepare-relational'?relational:app;
    const record=next.prepare(scope,body);engine=next;selected=record.id;return verified(record);
   }
   const keys=['/api/engineering/execute','/api/engineering/export'].includes(path)?['id','reviewHash','confirmation']:['id'];
@@ -35,7 +37,7 @@ export function createEngineeringAPI({enabled=false,clock=Date.now}={}){
    case '/api/engineering/cancel':return engine.cancel(scope,body.id);
    case '/api/engineering/execute':{
     if(pending)deny('APP_BUSY');
-    const work=engine.execute(scope,body);pending=work;
+    const work=Promise.resolve(engine.execute(scope,body));pending=work;
     try{return verified(await work);}finally{pending=null;}
    }
    default:deny('ENGINEERING_REQUEST_INVALID');
