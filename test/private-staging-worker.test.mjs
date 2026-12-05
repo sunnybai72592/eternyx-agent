@@ -1,6 +1,8 @@
 import {verifyStagingReceipt} from '../src/staging-receipt.mjs';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {reconcileReceipts} from '../src/staging-receipt-batch.mjs';
+import {writeFileSync} from 'node:fs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {DatabaseSync} from 'node:sqlite';
@@ -389,4 +391,71 @@ test('offline verification covers text, combined and composed receipts with inde
   const cli=spawnSync(process.execPath,['src/staging-receipt-cli.mjs',job.id,job.reviewHash],{input:JSON.stringify(done),encoding:'utf8'});
   assert.equal(cli.status,0,cli.stderr);
  }
+});
+
+test('operator reconciles all five exported mission types as one owner-scoped batch',async t=>{
+ const f=fixture(t);
+ for(const file of ['002-reconcile-totals','003-text-analysis','004-combined-mission','005-composed-mission'])
+  f.db().exec(readFileSync(new URL('../staging/'+file+'.sql',import.meta.url),'utf8'));
+ const refs=[], receipts=[];
+ for(const input of [{},{values:[12,-4],expected:9},{text:'alpha beta',expectedWords:2},
+  {values:[0],expected:0,text:'alpha',expectedWords:2},
+  {objective:'Batch example',tasks:[{id:'compute',tool:'math.sum',input:{values:[4]},dependsOn:[]}]}]){
+  const prepared=await f.request('prepare',input);
+  assert.equal(prepared.status,201);
+  const job=await prepared.json();
+  refs.push(JSON.stringify({schema:'eternyx-review-reference-v1',jobId:job.id,reviewHash:job.reviewHash,ownerBinding:job.manifest.ownerBinding}));
+  assert.equal((await f.request('approve',review(job))).status,200);
+  await f.worker().scheduled(cron,f.env);
+  receipts.push(await (await f.request('inspect',{id:job.id})).text());
+ }
+ const report=reconcileReceipts(refs,receipts);
+ assert.equal(report.complete,true);assert.equal(report.verifiedTasks,12);assert.equal(report.failedComparisons,2);
+ assert.deepEqual(report,reconcileReceipts(refs.toReversed(),receipts.toReversed()));
+ const {reportHash,...body}=report;
+ assert.equal(reportHash,createHash('sha256').update(JSON.stringify(body)).digest('hex'));
+ assert.ok(!JSON.stringify(report).includes('alpha'));
+ assert.equal(reconcileReceipts(refs,[]).rows.filter(x=>x.status==='missing').length,5);
+ const mixed=reconcileReceipts(refs.slice(0,2),[receipts[0],receipts[0],receipts[2],'invalid']);
+ assert.equal(mixed.complete,false);assert.equal(mixed.unexpected,1);assert.equal(mixed.unreadable,1);
+ assert.deepEqual(mixed.rows.map(x=>x.status).sort(),['duplicate','missing']);
+ const altered=JSON.parse(receipts[0]);altered.result.tasks[0].receipt.output.sum++;
+ assert.equal(reconcileReceipts([refs[0]],[JSON.stringify(altered)]).rows[0].status,'invalid');
+ const foreign={...JSON.parse(refs[0]),ownerBinding:'f'.repeat(64)};
+ assert.throws(()=>reconcileReceipts([JSON.stringify(foreign),refs[1]],[]),/MIXED_REVIEW_OWNERS/);
+ assert.equal(reconcileReceipts([JSON.stringify(foreign)],[receipts[0]]).rows[0].status,'invalid');
+ assert.throws(()=>reconcileReceipts([refs[0],refs[0]],[]),/DUPLICATE_REVIEW/);
+
+ const dir=mkdtempSync(join(tmpdir(),'receipt-batch-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const write=(name,content)=>{const p=join(dir,name);writeFileSync(p,content);return p;};
+ const ref=write('review.json',refs[0]), receipt=write('receipt.json',receipts[0]);
+ const cli=(...args)=>spawnSync(process.execPath,['src/staging-receipt-batch-cli.mjs',...args],{encoding:'utf8'});
+ const ok=cli('--reviews',ref,'--receipts',receipt);
+ assert.equal(ok.status,0,ok.stderr);assert.deepEqual(JSON.parse(ok.stdout),reconcileReceipts([refs[0]],[receipts[0]]));
+ assert.equal(cli('--reviews',ref,'--receipts').status,1);
+ assert.equal(cli('--reviews',ref,'--receipts',write('bad.json',Buffer.from([255]))).status,2);
+ assert.equal(cli('--reviews',ref,'--receipts',write('large.json',' '.repeat(32769))).status,2);
+});
+
+test('served review-reference action saves only the selected pending job and does not approve it',async t=>{
+ const f=fixture(t), first=await (await f.request('prepare')).json(), second=await (await f.request('prepare')).json();
+ const nodes=new Map(),downloads=[];
+ function node(){return {options:[],value:'',replaceChildren(){},append(){},remove(){},click(){downloads.push(this.download);}};}
+ const document={getElementById(id){if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);},
+  createElement:node,addEventListener(){},body:node()};
+ const script=await (await f.worker().fetch(new Request(origin+'/stage.js'),f.env,actor(owner))).text();
+ let blob;
+ const ctx={document,Blob,URL:{createObjectURL(value){blob=value;return 'blob:test';},revokeObjectURL(){}},
+  fetch:async()=>({ok:true,json:async()=>({executionEnabled:true,jobs:[]})}),setTimeout:()=>0,clearTimeout(){},
+  first,second};
+ const run=new Script(script+"\n;({draw,save:()=>document.getElementById('save-review').onclick()})");
+ const controls=run.runInNewContext(ctx);
+ await new Promise(r=>setImmediate(r));
+ controls.draw(first);controls.draw(second);controls.save();
+ assert.deepEqual(downloads,['eternyx-review-'+second.id+'.json']);
+ const saved=JSON.parse(await blob.text());
+ assert.deepEqual(saved,{schema:'eternyx-review-reference-v1',jobId:second.id,reviewHash:second.reviewHash,ownerBinding:second.manifest.ownerBinding});
+ assert.equal((await (await f.request('inspect',{id:second.id})).json()).state,'awaiting_review');
+ controls.draw(null);controls.save();assert.equal(downloads.length,1);
 });
