@@ -10,7 +10,8 @@ import {createAccountPreview} from './account-preview.mjs';
 import {createOperations} from './operations-api.mjs';
 import {openMissionDemo} from './mission-demo-api.mjs';
 import {createEngineeringAPI} from './engineering-api.mjs';
-const assets=new Map([['/mission-demo.js',['mission-demo.js','text/javascript; charset=utf-8']],['/engineering',['engineering.html','text/html; charset=utf-8']],['/engineering.js',['engineering.js','text/javascript; charset=utf-8']],['/operations',['operations.html','text/html; charset=utf-8']],['/operations.js',['operations.js','text/javascript; charset=utf-8']],['/',['index.html','text/html; charset=utf-8']],['/app.js',['app.js','text/javascript; charset=utf-8']],['/presentation.js',['presentation.js','text/javascript; charset=utf-8']],['/history.js',['history.js','text/javascript; charset=utf-8']],['/workspace-shell.js',['workspace-shell.js','text/javascript; charset=utf-8']],['/account.js',['account.js','text/javascript; charset=utf-8']],['/account',['account.html','text/html; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
+import {createSpecialistBrowser} from './specialist-browser.mjs';
+const assets=new Map([['/specialists',['specialists.html','text/html; charset=utf-8']],['/specialists.js',['specialists.js','text/javascript; charset=utf-8']],['/mission-demo.js',['mission-demo.js','text/javascript; charset=utf-8']],['/engineering',['engineering.html','text/html; charset=utf-8']],['/engineering.js',['engineering.js','text/javascript; charset=utf-8']],['/operations',['operations.html','text/html; charset=utf-8']],['/operations.js',['operations.js','text/javascript; charset=utf-8']],['/',['index.html','text/html; charset=utf-8']],['/app.js',['app.js','text/javascript; charset=utf-8']],['/presentation.js',['presentation.js','text/javascript; charset=utf-8']],['/history.js',['history.js','text/javascript; charset=utf-8']],['/workspace-shell.js',['workspace-shell.js','text/javascript; charset=utf-8']],['/account.js',['account.js','text/javascript; charset=utf-8']],['/account',['account.html','text/html; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
 const exact=(v,keys)=>v&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const limit=65536;
@@ -20,14 +21,14 @@ function checkJsonShape(value){
  const stack=[[value,0]];let nodes=0;
  while(stack.length){const [v,depth]=stack.pop();if(++nodes>20000||depth>32)deny('JSON_COMPLEXITY_LIMIT');if(v&&typeof v==='object'){for(const key of Object.keys(v)){if(['__proto__','constructor','prototype'].includes(key))deny('JSON_KEY_DENIED');stack.push([v[key],depth+1]);}}}
 }
-export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,modelRouter=null,memoryStore=null,accountOptions=null,queueStore=null,cycleStore=null,engineeringEnabled=false,engineeringRegistry=null,missionDemoPath=null}={}){
+export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,modelRouter=null,memoryStore=null,accountOptions=null,queueStore=null,cycleStore=null,engineeringEnabled=false,engineeringRegistry=null,missionDemoPath=null,specialistPath=null}={}){
  if(missionDemoPath!==null&&(typeof missionDemoPath!=='string'||!missionDemoPath||clock!==Date.now))deny('INVALID_MISSION_DEMO_CONFIG');
  if(engineeringRegistry!==null&&!engineeringEnabled)deny('REGISTRY_LOCKED');
  if(typeof engineeringEnabled!=='boolean')deny('INVALID_ENGINEERING_CONFIG');
  if(accountOptions!==null&&engineeringEnabled)deny('ACCOUNT_PREVIEW_ISOLATION');
  if(!Number.isInteger(port)||port<0||port>65535)deny('INVALID_PORT');
  if(modelAdapter!==null&&modelRouter!==null)deny('MODEL_CONFIG_CONFLICT');
- if(accountOptions!==null&&(modelAdapter!==null||modelRouter!==null||memoryStore!==null||queueStore!==null||cycleStore!==null||missionDemoPath!==null))deny('ACCOUNT_PREVIEW_ISOLATION');
+ if(accountOptions!==null&&(modelAdapter!==null||modelRouter!==null||memoryStore!==null||queueStore!==null||cycleStore!==null||missionDemoPath!==null||specialistPath!==null))deny('ACCOUNT_PREVIEW_ISOLATION');
  const account=accountOptions===null?null:createAccountPreview({authOptions:accountOptions,clock});
  const content=new Map([...assets].map(([route,[file,type]])=>[route,{type,body:readFileSync(new URL('../web/'+file,import.meta.url))}]));
  const operations=account?null:createOperations({clock,queueStore,cycleStore});
@@ -44,7 +45,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
   pending={mission,reviewHash,reviewId,createdAt:clock()};
   return {state:'awaiting_review',mission,reviewHash,reviewId};
  }
- let origin,host,missionDemo=null;
+ let origin,host,missionDemo=null,specialists=null;
  const server=createServer({requestTimeout:10000,headersTimeout:5000},async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
   res.setHeader('X-Content-Type-Options','nosniff');
@@ -65,7 +66,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
     req.headers['sec-fetch-dest']==='document'&&req.headers['sec-fetch-user']==='?1';
   if(req.headers['sec-fetch-site']&&!['same-origin','none'].includes(req.headers['sec-fetch-site'])&&!userNavigation)return json(403,{error:'SITE_DENIED'});
   if(req.method==='GET'){
-   if(req.url==='/api/session')return json(200,{token,accountPreview:!!account,missionDemoEnabled:!!missionDemo,engineeringEnabled:!account&&engineeringEnabled,mode:account?'account-preview':planner?'local-model':'local-manual',planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,tools:account?[]:['math.sum','text.stats','math.summary','text.find','data.columnTotals']});
+   if(req.url==='/api/session')return json(200,{token,accountPreview:!!account,missionDemoEnabled:!!missionDemo,specialistsEnabled:!!specialists,engineeringEnabled:!account&&engineeringEnabled,mode:account?'account-preview':planner?'local-model':'local-manual',planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,tools:account?[]:['math.sum','text.stats','math.summary','text.find','data.columnTotals']});
    // Account preview mode serves only its own interface and shared stylesheet.
    const route=landing?(account?'/account':'/'):req.url;
    if(account&&!['/account','/account.js','/style.css'].includes(route))return json(404,{error:'NOT_FOUND'});
@@ -82,8 +83,10 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
   const operationRoutes=['/api/operations/catalog','/api/operations/recommend','/api/operations/prepare','/api/operations/execute','/api/operations/cancel','/api/operations/inspect','/api/operations/queue/list','/api/operations/queue/submit','/api/operations/queue/approve','/api/operations/queue/cancel','/api/operations/queue/dispatch','/api/operations/queue/recover','/api/operations/cycles/list','/api/operations/cycles/inspect','/api/operations/cycles/submit','/api/operations/cycles/analyze','/api/operations/cycles/cancel'];
   const missionDemoAction=req.url.startsWith('/api/mission-demo/')?req.url.slice('/api/mission-demo/'.length):null;
   if(missionDemoAction!==null&&!missionDemo)return json(404,{error:'NOT_FOUND'});
+  const specialistRoutes=['catalog','sources','list','preview','retain','inspect','assess','verify','execute','cancel','recover'].map(a=>'/api/specialists/'+a);
+  if(specialistRoutes.includes(req.url)&&!specialists)return json(503,{error:'SPECIALIST_BROWSER_DISABLED'});
   const engineeringRoutes=['/api/engineering/status','/api/engineering/prepare','/api/engineering/prepare-relational','/api/engineering/prepare-upgrade','/api/engineering/prepare-project','/api/engineering/project-history','/api/engineering/select-project','/api/engineering/registry-list','/api/engineering/registry-history','/api/engineering/registry-inspect','/api/engineering/registry-compare','/api/engineering/registry-publish-preview','/api/engineering/registry-publish','/api/engineering/registry-checkpoint','/api/engineering/registry-restore-preview','/api/engineering/registry-restore','/api/engineering/execute','/api/engineering/cancel','/api/engineering/inspect','/api/engineering/export'];
-  if(!account&&missionDemoAction===null&&!engineeringRoutes.includes(req.url)&&!operationRoutes.includes(req.url)&&!['/api/review','/api/execute','/api/cancel','/api/plan','/api/chat','/api/memory/list','/api/memory/search','/api/memory/rank','/api/memory/related','/api/memory/save','/api/memory/remove'].includes(req.url))return json(404,{error:'NOT_FOUND'});
+  if(!account&&missionDemoAction===null&&!specialistRoutes.includes(req.url)&&!engineeringRoutes.includes(req.url)&&!operationRoutes.includes(req.url)&&!['/api/review','/api/execute','/api/cancel','/api/plan','/api/chat','/api/memory/list','/api/memory/search','/api/memory/rank','/api/memory/related','/api/memory/save','/api/memory/remove'].includes(req.url))return json(404,{error:'NOT_FOUND'});
   if(req.headers['content-type']!=='application/json')return json(415,{error:'CONTENT_TYPE_DENIED'});
   if(!/^\d+$/.test(req.headers['content-length']??''))return json(411,{error:'LENGTH_REQUIRED'});
   if(Number(req.headers['content-length'])>limit)return json(413,{error:'BODY_TOO_LARGE'});
@@ -105,6 +108,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
     return json(400,{error:'INVALID_MEMORY_REQUEST'});
    }
    if(planning)return json(409,{error:'PLANNER_BUSY'});
+   if(specialistRoutes.includes(req.url)){try{return json(200,await specialists.handle(req.url.slice('/api/specialists/'.length),body));}catch(e){const safe=['SPECIALIST_BROWSER_APPROVAL','SPECIALIST_BROWSER_INACTIVE','SPECIALIST_BROWSER_BUSY','SPECIALIST_BROWSER_REQUEST','DURABLE_KNOWLEDGE_BUSY','DURABLE_KNOWLEDGE_OWNER_LIVE','DURABLE_KNOWLEDGE_INACTIVE','DURABLE_SPECIALIST_PREVIEW_CHANGED','DURABLE_KNOWLEDGE_EVENT_CONFLICT','DURABLE_KNOWLEDGE_CAPACITY','CONTEXT_STALE'];return json(400,{error:safe.includes(e.message)?e.message:'SPECIALIST_REQUEST_DENIED'});}}
    if(engineeringRoutes.includes(req.url))return json(200,await engineering.handle(req.url,body));
    if(operationRoutes.includes(req.url))return json(200,await operations.handle(req.url,body));
    if(req.url==='/api/chat'){
@@ -151,10 +155,11 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
  });
  server.maxConnections=16;
  try{
+  if(specialistPath!==null)specialists=createSpecialistBrowser({path:specialistPath,memoryStore,clock});
   if(missionDemoPath!==null)missionDemo=openMissionDemo(missionDemoPath,clock);
   await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,'127.0.0.1',resolve);});
- }catch(e){missionDemo?.close();await engineering?.close();await operations?.close();throw e;}
+ }catch(e){await specialists?.close();missionDemo?.close();await engineering?.close();await operations?.close();throw e;}
  host='127.0.0.1:'+server.address().port;origin='http://'+host;
  let closing=null;
- return {origin,close:()=>closing??=(async()=>{await new Promise((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();account?.close();});missionDemo?.close();await engineering?.close();await operations?.close();})()};
+ return {origin,close:()=>closing??=(async()=>{await new Promise((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();account?.close();});await specialists?.close();missionDemo?.close();await engineering?.close();await operations?.close();})()};
 }
