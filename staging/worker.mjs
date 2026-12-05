@@ -36,7 +36,76 @@ const validText=x=>exact(x,['text','expectedWords'])&&typeof x.text==='string'&&
  /^[\x20-\x7e\t\n\r]+$/.test(x.text)&&x.text.trim().length>0&&boundedInteger(x.expectedWords,240)&&x.expectedWords>=0;
 const validCombined=x=>exact(x,['values','expected','text','expectedWords'])&&
  validTotals({values:x.values,expected:x.expected})&&validText({text:x.text,expectedWords:x.expectedWords});
-// Ordered, typed dependency graph. No dynamic code or user-selected capabilities outside this registry.
+// Immutable-at-runtime, source-reviewed registry. Tool IDs are pinned to v1 by the existing mission schemas.
+// No public registration, dynamic import, network, executable input or arbitrary dispatch.
+const registryVersion='eternyx-stage-capabilities-v1';
+const comparisonOutput=o=>exact(o,['actual','expected','difference','matches'])&&Number.isSafeInteger(o.actual)&&Number.isSafeInteger(o.expected)&&o.difference===o.actual-o.expected&&o.matches===(o.actual===o.expected);
+const checkTypes=['math.compare-total','text.compare-words'];
+const registry=new Map([
+ ['math.sum',{
+  description:'Sum a bounded list of signed whole numbers',inputContract:{values:{type:'integer-array',minItems:1,maxItems:24,min:-1000000,max:1000000}},
+  outputContract:{sum:'integer'},dependencyTypes:[],minDependencies:0,maxDependencies:0,
+  validate:i=>exact(i,['values'])&&validTotals({values:i.values,expected:0}),
+  weight:t=>1+Math.ceil(t.input.values.length/8),
+  execute:(t,deps)=>({input:t.input,output:{sum:t.input.values.reduce((s,n)=>s+n,0)}}),
+  verify:o=>exact(o,['sum'])&&boundedInteger(o.sum,24000000)
+ }],
+ ['text.stats',{
+  description:'Count characters, whitespace-delimited words and lines',inputContract:{text:{type:'ascii-string',minLength:1,maxLength:240,nonBlank:true}},
+  outputContract:{characters:'integer',words:'integer',lines:'integer'},dependencyTypes:[],minDependencies:0,maxDependencies:0,
+  validate:i=>exact(i,['text'])&&validText({text:i.text,expectedWords:0}),
+  weight:t=>1+Math.ceil(t.input.text.length/80),
+  execute:t=>{const text=t.input.text;return {input:t.input,output:{characters:text.length,words:text.trim().split(/\s+/).length,lines:text.split(/\r\n|\r|\n/).length}};},
+  verify:o=>exact(o,['characters','words','lines'])&&boundedInteger(o.characters,240)&&o.characters>=1&&boundedInteger(o.words,240)&&o.words>=1&&boundedInteger(o.lines,241)&&o.lines>=1
+ }],
+ ['math.compare-total',{
+  description:'Compare a verified sum with an expected total',inputContract:{expected:{type:'integer',min:-24000000,max:24000000}},
+  outputContract:{actual:'integer',expected:'integer',difference:'integer',matches:'boolean'},dependencyTypes:['math.sum'],minDependencies:1,maxDependencies:1,
+  validate:i=>exact(i,['expected'])&&boundedInteger(i.expected,24000000),weight:()=>1,
+  execute:(t,deps)=>{const actual=deps[0].receipt.output.sum,{expected}=t.input;
+   return {input:{expected,dependency:deps[0].receipt.outputHash},output:{actual,expected,difference:actual-expected,matches:actual===expected}};},
+  verify:o=>comparisonOutput(o)&&boundedInteger(o.actual,24000000)&&boundedInteger(o.expected,24000000)
+ }],
+ ['text.compare-words',{
+  description:'Compare a verified word count with an expected count',inputContract:{expectedWords:{type:'integer',min:0,max:240}},
+  outputContract:{actual:'integer',expected:'integer',difference:'integer',matches:'boolean'},dependencyTypes:['text.stats'],minDependencies:1,maxDependencies:1,
+  validate:i=>exact(i,['expectedWords'])&&boundedInteger(i.expectedWords,240)&&i.expectedWords>=0,weight:()=>1,
+  execute:(t,deps)=>{const actual=deps[0].receipt.output.words,expected=t.input.expectedWords;
+   return {input:{expectedWords:expected,dependency:deps[0].receipt.outputHash},output:{actual,expected,difference:actual-expected,matches:actual===expected}};},
+  verify:o=>comparisonOutput(o)&&boundedInteger(o.actual,240)&&o.actual>=1&&boundedInteger(o.expected,240)&&o.expected>=0
+ }],
+ ['mission.summarize-checks',{
+  description:'Summarize one to four verified comparisons',inputContract:{},
+  outputContract:{checks:'array of {id,matches}',allMatch:'boolean'},dependencyTypes:checkTypes,minDependencies:1,maxDependencies:4,
+  validate:i=>exact(i,[]),weight:t=>1+Math.ceil(t.dependsOn.length/2),
+  execute:(t,deps)=>{const checks=deps.map(x=>({id:x.id,matches:x.receipt.output.matches}));
+   return {input:{dependencies:deps.map(x=>({id:x.id,outputHash:x.receipt.outputHash}))},output:{checks,allMatch:checks.every(x=>x.matches)}};},
+  verify:o=>exact(o,['checks','allMatch'])&&Array.isArray(o.checks)&&o.checks.length>=1&&o.checks.length<=4&&o.checks.every(x=>exact(x,['id','matches'])&&typeof x.id==='string'&&typeof x.matches==='boolean')&&o.allMatch===o.checks.every(x=>x.matches)
+ }]
+]);
+function validateCapability(task,types,legacySample=false){
+ const cap=registry.get(task.tool);
+ if(!cap||!cap.validate(task.input))return false;
+ // The fixed legacy sample's second sum carries an ordering-only dependency.
+ // Never expose that exception to custom graphs.
+ if(legacySample&&task.id==='check'&&task.tool==='math.sum')return types.length===1&&types[0]==='math.sum';
+ return types.length>=cap.minDependencies&&types.length<=cap.maxDependencies&&types.every(x=>cap.dependencyTypes.includes(x));
+}
+export function capabilityCatalog(){
+ return {schema:registryVersion,registration:'source-review-only',requiresApproval:true,
+  limits:{maxTasks:6,maxDependencies:4,maxRequestBytes:1024,maxTasksPerCheckpointTick:2,maxWaveWorkUnits:5},
+  capabilities:Array.from(registry,([id,c])=>({id,version:1,description:c.description,input:structuredClone(c.inputContract),output:structuredClone(c.outputContract),
+   dependencies:{allowed:[...c.dependencyTypes],min:c.minDependencies,max:c.maxDependencies},
+   permissions:{network:false,filesystem:false,credentials:false,externalActions:false,modelCalls:false},deterministic:true,offlineVerifier:'eternyx-stage-receipt-v1'}))};
+}
+export function preflightCapabilityGraph(graph){
+ if(!validComposed(graph)||encode(JSON.stringify(graph)).length>1024)return {valid:false,code:'INVALID_GRAPH',registry:registryVersion};
+ return {valid:true,registry:registryVersion,requiresApproval:true,taskCount:graph.tasks.length,
+  totalWorkUnits:graph.tasks.reduce((n,t)=>n+registry.get(t.tool).weight(t),0),
+  tasks:graph.tasks.map(t=>({id:t.id,tool:t.tool,version:1,dependsOn:[...t.dependsOn],workUnits:registry.get(t.tool).weight(t)})),
+  externalActions:false};
+}
+// Ordered, typed dependency graph. Registry validation is the sole custom-graph tool contract.
 function validComposed(x){
  if(!exact(x,['objective','tasks'])||typeof x.objective!=='string'||x.objective.length<1||x.objective.length>100||
  !/^[\x20-\x7e]+$/.test(x.objective)||!x.objective.trim()||!Array.isArray(x.tasks)||x.tasks.length<1||x.tasks.length>6)return false;
@@ -46,15 +115,7 @@ function validComposed(x){
    !Array.isArray(t.dependsOn)||t.dependsOn.length>4||new Set(t.dependsOn).size!==t.dependsOn.length||
    !t.dependsOn.every(id=>typeof id==='string'&&known.has(id)))return false;
   const dep=t.dependsOn.map(id=>known.get(id));
-  let ok=false;
-  switch(t.tool){
-   case 'math.sum':ok=dep.length===0&&exact(t.input,['values'])&&validTotals({values:t.input.values,expected:0});break;
-   case 'text.stats':ok=dep.length===0&&exact(t.input,['text'])&&validText({text:t.input.text,expectedWords:0});break;
-   case 'math.compare-total':ok=dep.length===1&&dep[0]==='math.sum'&&exact(t.input,['expected'])&&boundedInteger(t.input.expected,24_000_000);break;
-   case 'text.compare-words':ok=dep.length===1&&dep[0]==='text.stats'&&exact(t.input,['expectedWords'])&&boundedInteger(t.input.expectedWords,240)&&t.input.expectedWords>=0;break;
-   case 'mission.summarize-checks':ok=dep.length>=1&&dep.every(v=>v==='math.compare-total'||v==='text.compare-words')&&exact(t.input,[]);break;
-  }
-  if(!ok)return false;
+  if(!validateCapability(t,dep))return false;
   known.set(t.id,t.tool);
  }
  return true;
@@ -159,35 +220,17 @@ const first=(db,s,...params)=>db.prepare(s).bind(...params).first();
 const all=async(db,s,...params)=>(await db.prepare(s).bind(...params).all()).results;
 const run=(db,s,...params)=>db.prepare(s).bind(...params).run();
 // The same deterministic tool registry serves sequential and concurrent execution.
-async function executeReceipt(task,tasks){
-  let approvedInput=task.input,output;
-  if(task.tool==='math.sum'){
-   output={sum:task.input.values.reduce((sum,x)=>sum+x,0)};
-  }else if(task.tool==='math.compare-total'){
-   const previous=tasks.find(t=>t.id===task.dependsOn[0]);
-   const actual=previous?.receipt.output.sum;
-   if(!boundedInteger(actual,24_000_000))throw Error('INVALID_TOTAL');
-   const {expected}=task.input;
-   approvedInput={expected,dependency:previous.receipt.outputHash};
-   output={actual,expected,difference:actual-expected,matches:actual===expected};
-  }else if(task.tool==='text.stats'){
-   const text=task.input.text;
-   output={characters:text.length,words:text.trim().split(/\s+/).length,lines:text.split(/\r\n|\r|\n/).length};
-  }else if(task.tool==='text.compare-words'){
-   const previous=tasks.find(t=>t.id===task.dependsOn[0]);
-   const actual=previous?.receipt.output.words;
-   if(!boundedInteger(actual,240)||actual<1)throw Error('INVALID_WORD_COUNT');
-   const expected=task.input.expectedWords;
-   approvedInput={expectedWords:expected,dependency:previous.receipt.outputHash};
-   output={actual,expected,difference:actual-expected,matches:actual===expected};
-  }else if(task.tool==='mission.summarize-checks'){
-   const checks=task.dependsOn.map(id=>tasks.find(t=>t.id===id));
-   if(checks.length<1||checks.length>4||checks.some(t=>typeof t?.receipt.output.matches!=='boolean'))throw Error('INVALID_CHECKS');
-   approvedInput={dependencies:checks.map(t=>({id:t.id,outputHash:t.receipt.outputHash}))};
-   const outcomes=checks.map(t=>({id:t.id,matches:t.receipt.output.matches}));
-   output={checks:outcomes,allMatch:outcomes.every(x=>x.matches)};
-  }else throw Error('INVALID_TOOL');
- return {id:task.id,state:'verified',receipt:{tool:task.tool,inputHash:await hash(approvedInput),output,outputHash:await hash(output)}};
+async function executeReceipt(task,tasks,legacySample=false){
+ const cap=registry.get(task.tool);
+ const deps=task.dependsOn.map(id=>tasks.find(t=>t.id===id));
+ if(!cap||deps.some(x=>!x)||!validateCapability(task,deps.map(x=>x.receipt.tool),legacySample))throw Error('INVALID_TOOL_CONTRACT');
+ for(const dep of deps){
+  const upstream=registry.get(dep.receipt.tool);
+  if(!upstream||!upstream.verify(dep.receipt.output)||await hash(dep.receipt.output)!==dep.receipt.outputHash)throw Error('INVALID_DEPENDENCY_RECEIPT');
+ }
+ const {input,output}=cap.execute(task,deps);
+ if(!cap.verify(output))throw Error('INVALID_OUTPUT_CONTRACT');
+ return {id:task.id,state:'verified',receipt:{tool:task.tool,inputHash:await hash(input),output,outputHash:await hash(output)}};
 }
 async function taskReceipts(row,limit=6){
  const m=manifest(row);
@@ -195,7 +238,7 @@ async function taskReceipts(row,limit=6){
  const finished=new Set(),tasks=[];
  for(const task of m.graph.tasks.slice(0,limit)){
   if(!task.dependsOn.every(id=>finished.has(id)))throw Error('INVALID_DEPENDENCY');
-  tasks.push(await executeReceipt(task,tasks));
+  tasks.push(await executeReceipt(task,tasks,jobKind(row)==='sample'));
   finished.add(task.id);
  }
  return tasks;
@@ -226,13 +269,9 @@ const reserveMs=5000, tickIntervalMs=60000, invocationBudgetMs=5000;
 const concurrentMode=mode=>mode==='concurrent'||mode==='adaptive';
 // Relative work units are deterministic policy weights, not measured CPU cost.
 function taskWeight(task){
- switch(task.tool){
- case 'math.sum':return 1+Math.ceil(task.input.values.length/8);
- case 'text.stats':return 1+Math.ceil(task.input.text.length/80);
- case 'math.compare-total':case 'text.compare-words':return 1;
- case 'mission.summarize-checks':return 1+Math.ceil(task.dependsOn.length/2);
- default:throw Error('UNKNOWN_WORK');
- }
+ const cap=registry.get(task.tool);
+ if(!cap)throw Error('UNKNOWN_WORK');
+ return cap.weight(task);
 }
 export function adaptiveDecision(graph,verified,budget,now,deadline){
  if(!Number.isSafeInteger(now)||!Number.isSafeInteger(deadline))throw Error('INVALID_CLOCK');
@@ -259,7 +298,7 @@ async function advanceWave(row,saved,budget,mode,decision){
  if(!wave.length)throw Error('WAVE_BLOCKED');
  // Pure JS arithmetic is synchronous; async digest operations can overlap.
  // allSettled waits for the entire cohort; no partial publication on failure.
- const outcomes=await Promise.allSettled(wave.map(task=>executeReceipt(task,saved)));
+ const outcomes=await Promise.allSettled(wave.map(task=>executeReceipt(task,saved,jobKind(row)==='sample')));
  if(outcomes.some(x=>x.status!=='fulfilled'))throw Error('WAVE_FAILED');
  return [...saved,...outcomes.map(x=>x.value)];
 }
@@ -354,7 +393,7 @@ async function readBody(request){
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buf.subarray(0,size)));
  }finally{reader.releaseLock();}
 }
-const browserHtml=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Eternyx Agent · Private Staging</title><link rel="stylesheet" href="/stage.css"><script type="module" src="/stage.js"></script></head><body><main><header><p>ETERNYX AGENT · PRIVATE STAGING</p><h1>Mission Control</h1><p>Review and approve a bounded mission. The hosted worker can finish it after you close this tab.</p></header><section aria-label="Sample jobs"><p id="stage-mode">Checking access</p><p id="status" role="status">Checking staging.</p><p id="last-check"></p><p id="failure" role="alert" hidden></p><div><button id="prepare" disabled>Prepare sample</button><button id="refresh">Refresh</button></div><details id="totals-form" hidden><summary>Reconcile your own numbers</summary><label for="input-values">Comma-separated whole numbers (up to 24)</label><input id="input-values" placeholder="120, -35, 40" maxlength="240" autocomplete="off"><label for="input-expected">Expected total</label><input id="input-expected" placeholder="125" maxlength="9" autocomplete="off"><button id="prepare-totals" disabled>Review totals mission</button><p>Private staging: use test numbers, not financial or personal data.</p></details><details id="text-form" hidden><summary>Analyze synthetic text</summary><label for="input-text">Test text (up to 240 ASCII characters)</label><textarea id="input-text" maxlength="240" rows="4" autocomplete="off"></textarea><label for="input-words">Expected word count</label><input id="input-words" maxlength="3" inputmode="numeric" autocomplete="off"><button id="prepare-text" disabled>Review text mission</button><p>Use synthetic text only. Do not enter confidential or personal information.</p></details><div id="combined-form" hidden><p>Fill in both the totals and text forms above to run a single combined mission.</p><button id="prepare-combined" disabled>Review combined mission</button></div><details id="objective-form" hidden><summary>Plan from an objective</summary><label for="objective-input">Synthetic English objective (supported commands only)</label><textarea id="objective-input" maxlength="600" rows="3" placeholder="Verify total 12, -5, 8 equals 15"></textarea><button id="objective-example" disabled>Load combined example</button><button id="plan-objective" disabled>Preview plan</button><button id="use-objective-plan" disabled>Send plan to composer</button><pre id="objective-preview" aria-live="polite"></pre><p>Preview does not create a job or run tools. Review the generated JSON in the composer, prepare it, and type its exact approval. No model or external service is called.</p></details><details id="composer-form" hidden><summary>Compose a custom mission</summary><label for="composer-json">Synthetic mission JSON (maximum 1024 bytes per request)</label><textarea id="composer-json" rows="9" maxlength="1024" spellcheck="false"></textarea><button id="load-composer" disabled>Load editable example</button><button id="prepare-composed" disabled>Review custom mission</button><p>Up to six ordered tasks. Use only built-in sum, text statistics, comparisons and summary tools. No personal data or executable code.</p></details><label for="jobs">Your saved jobs</label><select id="jobs"></select><p id="milestone"></p><details id="review-summary" hidden><summary>Mission steps and inputs</summary><ol id="mission-steps"></ol></details><div id="receipt-summary" aria-label="Verified results"></div><details open><summary>Exact review and verified receipts</summary><pre id="record"></pre></details><button id="save-review" hidden>Save review reference</button><button id="download-receipt" hidden>Download mission receipt</button><label for="command">Type the exact approval command</label><code id="approval-command"></code><button type="button" id="copy-approval" hidden>Copy command</button><p id="approval-time" hidden></p><p id="approval-help" hidden></p><input id="command" aria-describedby="approval-time approval-help" maxlength="72" autocomplete="off" spellcheck="false" disabled><button id="approve" disabled>Approve for background</button><button id="cancel" disabled>Cancel pending or checkpointed job</button><fieldset id="confirm-cancel" hidden><legend>Cancel this job?</legend><button type="button" id="cancel-yes">Confirm cancellation</button><button type="button" id="cancel-no">Keep job</button></fieldset></section><footer>Built-in calculations and text analysis only. No model, external tools, or production data.</footer></main></body></html>`;
+const browserHtml=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Eternyx Agent · Private Staging</title><link rel="stylesheet" href="/stage.css"><script type="module" src="/stage.js"></script></head><body><main><header><p>ETERNYX AGENT · PRIVATE STAGING</p><h1>Mission Control</h1><p>Review and approve a bounded mission. The hosted worker can finish it after you close this tab.</p></header><section aria-label="Sample jobs"><p id="stage-mode">Checking access</p><p id="status" role="status">Checking staging.</p><p id="last-check"></p><p id="failure" role="alert" hidden></p><div><button id="prepare" disabled>Prepare sample</button><button id="refresh">Refresh</button></div><details id="totals-form" hidden><summary>Reconcile your own numbers</summary><label for="input-values">Comma-separated whole numbers (up to 24)</label><input id="input-values" placeholder="120, -35, 40" maxlength="240" autocomplete="off"><label for="input-expected">Expected total</label><input id="input-expected" placeholder="125" maxlength="9" autocomplete="off"><button id="prepare-totals" disabled>Review totals mission</button><p>Private staging: use test numbers, not financial or personal data.</p></details><details id="text-form" hidden><summary>Analyze synthetic text</summary><label for="input-text">Test text (up to 240 ASCII characters)</label><textarea id="input-text" maxlength="240" rows="4" autocomplete="off"></textarea><label for="input-words">Expected word count</label><input id="input-words" maxlength="3" inputmode="numeric" autocomplete="off"><button id="prepare-text" disabled>Review text mission</button><p>Use synthetic text only. Do not enter confidential or personal information.</p></details><div id="combined-form" hidden><p>Fill in both the totals and text forms above to run a single combined mission.</p><button id="prepare-combined" disabled>Review combined mission</button></div><details id="objective-form" hidden><summary>Plan from an objective</summary><label for="objective-input">Synthetic English objective (supported commands only)</label><textarea id="objective-input" maxlength="600" rows="3" placeholder="Verify total 12, -5, 8 equals 15"></textarea><button id="objective-example" disabled>Load combined example</button><button id="plan-objective" disabled>Preview plan</button><button id="use-objective-plan" disabled>Send plan to composer</button><pre id="objective-preview" aria-live="polite"></pre><p>Preview does not create a job or run tools. Review the generated JSON in the composer, prepare it, and type its exact approval. No model or external service is called.</p></details><details id="composer-form" hidden><summary>Compose a custom mission</summary><label for="composer-json">Synthetic mission JSON (maximum 1024 bytes per request)</label><textarea id="composer-json" rows="9" maxlength="1024" spellcheck="false"></textarea><button id="load-composer" disabled>Load editable example</button><button id="prepare-composed" disabled>Review custom mission</button><button id="preflight-composed" disabled>Validate graph</button><button id="load-capabilities" disabled>Discover capabilities</button><pre id="capability-preview" aria-live="polite"></pre><p>Up to six ordered tasks. Use only built-in sum, text statistics, comparisons and summary tools. No personal data or executable code.</p></details><label for="jobs">Your saved jobs</label><select id="jobs"></select><p id="milestone"></p><details id="review-summary" hidden><summary>Mission steps and inputs</summary><ol id="mission-steps"></ol></details><div id="receipt-summary" aria-label="Verified results"></div><details open><summary>Exact review and verified receipts</summary><pre id="record"></pre></details><button id="save-review" hidden>Save review reference</button><button id="download-receipt" hidden>Download mission receipt</button><label for="command">Type the exact approval command</label><code id="approval-command"></code><button type="button" id="copy-approval" hidden>Copy command</button><p id="approval-time" hidden></p><p id="approval-help" hidden></p><input id="command" aria-describedby="approval-time approval-help" maxlength="72" autocomplete="off" spellcheck="false" disabled><button id="approve" disabled>Approve for background</button><button id="cancel" disabled>Cancel pending or checkpointed job</button><fieldset id="confirm-cancel" hidden><legend>Cancel this job?</legend><button type="button" id="cancel-yes">Confirm cancellation</button><button type="button" id="cancel-no">Keep job</button></fieldset></section><footer>Built-in calculations and text analysis only. No model, external tools, or production data.</footer></main></body></html>`;
 const browserCss=`:root{color-scheme:dark;background:#111521;color:#f0f1ff;font:1rem system-ui}main{max-width:54rem;padding:1.5rem;margin:auto}header,section,footer{margin-bottom:1rem}section{padding:1rem;border:1px solid #444969;border-radius:1rem;background:#1a2031}h1{margin:.25em 0}label{display:block;margin-top:.8rem}button,input,select,textarea{font:inherit;padding:.55rem;margin:.25rem .25rem .25rem 0;max-width:100%;border-radius:.4rem}input,textarea{box-sizing:border-box;width:100%}button:not(:disabled){background:#cbc3ff;color:#16132c}code{overflow-wrap:anywhere}pre{padding:.75rem;overflow:auto;max-height:23rem;background:#111521}details{margin:1rem 0}footer{font-size:.9rem}`;
 const browserJs=`
 const $=id=>document.getElementById(id), s=$('status'), list=$('jobs'), input=$('command');
@@ -395,6 +434,7 @@ async function api(action,data){
 function controls(){
  const review=active?.state==='awaiting_review', current=connected&&enabled;
  $('objective-form').hidden=!enabled;$('objective-input').disabled=!enabled||busy;$('objective-example').disabled=!enabled||busy;$('plan-objective').disabled=!enabled||busy;$('use-objective-plan').disabled=!enabled||busy||!objectivePlan;
+ $('preflight-composed').disabled=!current||busy;$('load-capabilities').disabled=!current||busy;if(!current)$('capability-preview').textContent='';
  $('composer-form').hidden=!enabled;$('load-composer').disabled=!enabled||busy;$('prepare-composed').disabled=!enabled||busy;$('combined-form').hidden=!enabled;$('prepare-combined').disabled=!enabled||busy;$('text-form').hidden=!enabled;$('prepare-text').disabled=!enabled||busy;$('totals-form').hidden=!enabled;$('prepare-totals').disabled=!enabled||busy;$('prepare').disabled=!enabled||busy;$('refresh').disabled=busy;list.disabled=busy||!list.options.length;
  updateExpiry();
  input.disabled=busy||!review||!current||remaining()===0;$('approve').disabled=input.disabled||input.value!==active?.approvalCommand;
@@ -477,13 +517,24 @@ $('prepare-combined').onclick=()=>act(async()=>{
  if(!values.every(whole)||!whole(expected)||!whole(expectedWords))throw Error('Complete both forms with whole numbers.');
  await refresh((await api('prepare',{values:values.map(Number),expected:Number(expected),text,expectedWords:Number(expectedWords)})).id);
 });
-$('load-composer').onclick=()=>{$('composer-json').value=JSON.stringify({objective:'Check two synthetic totals',tasks:[
+$('composer-json').oninput=()=>{$('capability-preview').textContent='';};
+$('load-composer').onclick=()=>{$('capability-preview').textContent='';$('composer-json').value=JSON.stringify({objective:'Check two synthetic totals',tasks:[
  {id:'first',tool:'math.sum',input:{values:[2,3]},dependsOn:[]},
  {id:'second',tool:'math.sum',input:{values:[4,5]},dependsOn:[]},
  {id:'verify-first',tool:'math.compare-total',input:{expected:5},dependsOn:['first']},
  {id:'verify-second',tool:'math.compare-total',input:{expected:9},dependsOn:['second']},
  {id:'report',tool:'mission.summarize-checks',input:{},dependsOn:['verify-first','verify-second']}
 ]},null,2);};
+$('load-capabilities').onclick=()=>act(async()=>{
+ $('capability-preview').textContent=JSON.stringify(await api('capabilities',{}),null,2);
+});
+$('preflight-composed').onclick=()=>act(async()=>{
+ $('capability-preview').textContent='';
+ let graph;try{graph=JSON.parse($('composer-json').value);}catch{throw Error('Enter valid mission JSON.');}
+ const compact=JSON.stringify(graph);
+ if(compact.length>1024)throw Error('Enter a smaller mission graph.');
+ $('capability-preview').textContent=JSON.stringify(await api('preflight',{graph}),null,2);
+});
 $('prepare-composed').onclick=()=>act(async()=>{
  let mission;try{mission=JSON.parse($('composer-json').value);}catch{throw Error('Enter valid mission JSON.');}
  await refresh((await api('prepare',mission)).id);
@@ -512,7 +563,7 @@ $('plan-objective').onclick=()=>act(async()=>{
 });
 $('use-objective-plan').onclick=()=>{
  if(!enabled||busy||!objectivePlan)return;
- $('composer-json').value=JSON.stringify(objectivePlan);
+ $('capability-preview').textContent='';$('composer-json').value=JSON.stringify(objectivePlan);
  $('composer-form').open=true;$('composer-json').focus();
 };
 $('refresh').onclick=()=>{pollDelay=5000;return act(()=>refresh());};list.onchange=()=>{dismissCancel();return act(()=>refresh(list.value));};input.oninput=controls;
@@ -536,7 +587,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden){pollDelay
 act(()=>refresh());
 `;
 const assets=new Map([['/',[browserHtml,'text/html']],['/stage.css',[browserCss,'text/css']],['/stage.js',[browserJs,'text/javascript']]]);
-const routes={plan:['objective'],prepare:[],list:[],inspect:['id'],approve:['id','reviewHash','confirmation'],cancel:['id']};
+const routes={capabilities:[],preflight:['graph'],plan:['objective'],prepare:[],list:[],inspect:['id'],approve:['id','reviewHash','confirmation'],cancel:['id']};
 export function createStagingWorker({clock=Date.now}={}){
  return {
   async fetch(request,env,ctx){
@@ -565,6 +616,8 @@ export function createStagingWorker({clock=Date.now}={}){
      if(JSON.stringify(await results(completed))!==completed.result)throw Error('RESULT_INTEGRITY');
      return reply(200,responseJob(completed,now));
     }
+    if(action==='capabilities')return reply(200,capabilityCatalog());
+    if(action==='preflight')return reply(200,preflightCapabilityGraph(body.graph));
     if(action==='plan')return reply(200,planObjective(body));
     if(action==='list')return reply(200,{executionEnabled:true,jobs:await all(db,'SELECT id FROM agent_stage_jobs WHERE owner=? ORDER BY created_at DESC,id LIMIT 8',owner)});
     if(action==='prepare'){
