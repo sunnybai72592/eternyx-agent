@@ -87,3 +87,25 @@ test('stored package corruption is detected and unrelated SQLite files are not i
  assert.throws(()=>open(other),/REGISTRY_FORMAT_MISMATCH/);
  const check=new DatabaseSync(path,{readOnly:true});try{assert.equal(check.prepare("SELECT name FROM sqlite_schema WHERE name='keep_me'").get().name,'keep_me');}finally{check.close();}
 });
+
+test('publication and checkpoint restore rerun real JavaScript syntax checks without executing source',t=>{
+ const engine=createProjectReleaseEngine({mode:'local-rehearsal',scope});
+ const r=engine.prepare(scope,{eventId:'js-release',projectId:'javascript',revision:1,objective:'Update module',files:[{path:'src/app.mjs',content:"throw new Error('never execute');\nexport const count=1;\n"}],changes:[{path:'src/app.mjs',content:"throw new Error('never execute');\nexport const count=2;\n"}],assertions:[{id:'count',kind:'contains',path:'src/app.mjs',value:'count=2'}]});
+ const done=engine.execute(scope,{id:r.id,reviewHash:r.reviewHash,confirmation:'APPROVE '+r.reviewHash});
+ assert.equal(done.state,'completed',done.error);assert.equal(done.result.release.releaseGate,'passed');
+ const p=engine.exportRelease(scope,{id:r.id,reviewHash:r.reviewHash,confirmation:'EXPORT '+r.reviewHash});
+ const a=open(directory(t)),b=open(directory(t));
+ try{
+  publish(a,p);const c=checkpoint(a,p);
+  b.restore(scope,{checkpoint:c,confirmation:'RESTORE '+c.checkpointHash});
+  assert.deepEqual(b.inspect(scope,'javascript',2),p);
+ }finally{a.close();b.close();}
+});
+test('bounded project capacity denies extra publication without overwriting any head',t=>{
+ const db=open(directory(t));
+ try{
+  for(let i=0;i<8;i++)publish(db,pkg(1,1,2,'first','project-'+i));
+  assert.throws(()=>publish(db,pkg(1,1,2,'first','extra')),/REGISTRY_CAPACITY/);
+  assert.equal(db.list(scope).length,8);
+ }finally{db.close();}
+});
