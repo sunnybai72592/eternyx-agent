@@ -3,7 +3,8 @@ import { launchTestDriver, startTestBrowser } from './helpers/browser-driver.mjs
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import { startLocalWeb } from '../src/local-web.mjs';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,realpathSync} from 'node:fs';
+import {openEngineeringRegistry} from '../src/engineering-registry.mjs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {openOperatingCycles} from '../src/operating-cycles.mjs';
@@ -13,8 +14,9 @@ const enabled = process.env.GITHUB_ACTIONS === 'true' || process.env.ETERNYX_BRO
 test('Chrome operator reviews, authorizes and cancels at desktop and phone widths', { skip: !enabled, timeout: 150000 }, async t => {
   const dir=mkdtempSync(join(tmpdir(),'cycle-browser-')),path=join(dir,'cycles.sqlite');
   let time=1000,store=null,web=null;
-  t.after(async()=>{try{await web?.close();}finally{store?.close();rmSync(dir,{recursive:true,force:true});}});
-  const reopen=async()=>{store=openOperatingCycles(path,{mode:'offline-review',scope:operatingCycleScope(),clock:()=>time});web=await startLocalWeb({port:0,cycleStore:store,engineeringEnabled:true});};
+  const registry=openEngineeringRegistry({mode:'local-rehearsal',directory:realpathSync(dir),scope:{actor:'local-operator',tenant:'local'}});
+  t.after(async()=>{try{await web?.close();}finally{store?.close();registry.close();rmSync(dir,{recursive:true,force:true});}});
+  const reopen=async()=>{store=openOperatingCycles(path,{mode:'offline-review',scope:operatingCycleScope(),clock:()=>time});web=await startLocalWeb({port:0,cycleStore:store,engineeringEnabled:true,engineeringRegistry:registry});};
   await reopen();
   async function request(endpoint,path,method,body,budget,signal){
     const response=await fetch(endpoint+path,{
@@ -191,6 +193,27 @@ test('Chrome operator reviews, authorizes and cancels at desktop and phone width
     await wait("return document.querySelector('#app-status').textContent === 'Application acceptance: completed.'");
     assert.equal(await script("return JSON.parse(document.querySelector('#app-receipt').textContent).foreignKeyViolations"),0);
     assert.equal(await script("return document.querySelector('#export-app').disabled"),false);
+    // Project workbench keeps source inert and renders its distinct release evidence.
+    await activate('#prepare-project',true);
+    await wait("return document.querySelector('#app-status').textContent === 'Project review prepared. No execution yet.'");
+    assert.ok((await script("return document.querySelector('#project-impact').textContent")).includes('src/app.mjs'));
+    assert.equal(await script("return document.querySelector('#project-before').textContent"),'export const count = 1;\n');
+    assert.equal(await script("return document.querySelector('#project-after').textContent"),'export const count = 2;\n');
+    await activate('#confirm-app');await activate('#execute-app',true);
+    await wait("return document.querySelector('#app-status').textContent === 'Application acceptance: completed.' && !document.querySelector('#advance-project').disabled");
+    assert.ok((await script("return document.querySelector('#evidence-summary').textContent")).includes('Release gate: passed'));
+    await activate('#advance-project',true);
+    assert.equal(await script("return document.querySelector('#project-revision').value"),'2');
+    assert.deepEqual(await script("return JSON.parse(document.querySelector('#project-changes').value)"),[]);
+    await activate('#registry-preview',true);
+    await wait("return document.querySelector('#registry-publication').textContent.includes('packageHash')");
+    await script("const p=JSON.parse(document.querySelector('#registry-publication').textContent),i=document.querySelector('#registry-publish-confirm');i.value='PUBLISH '+p.packageHash;i.dispatchEvent(new Event('input',{bubbles:true}));");
+    await activate('#registry-publish',true);
+    await wait("return document.querySelector('#registry-status').textContent.includes('Published locally')");
+    await activate('#registry-history-button',true);
+    await wait("return document.querySelector('#registry-history-view').textContent.includes('packageHash')");
+    await activate('#registry-inspect',true);
+    await wait("return document.querySelector('#registry-detail').textContent.includes('eternyx-project-release-package-v1')");
     // Mobile-only shell: real pins, searchable groups and existing controls.
     await command(session+'/window/rect','POST',{width:390,height:850});
     await command(session+'/url','POST',{url:web.origin});

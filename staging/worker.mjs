@@ -158,13 +158,8 @@ const manifest=r=>({schema:'eternyx-stage-'+jobKind(r)+'-v1',id:r.id,ownerBindin
 const first=(db,s,...params)=>db.prepare(s).bind(...params).first();
 const all=async(db,s,...params)=>(await db.prepare(s).bind(...params).all()).results;
 const run=(db,s,...params)=>db.prepare(s).bind(...params).run();
-async function taskReceipts(row,limit=6){
- const m=manifest(row);
- if(await hash(m)!==row.review_hash)throw Error('REVIEW_INTEGRITY');
- const finished=new Set();
- const tasks=[];
- for(const task of m.graph.tasks.slice(0,limit)){
-  if(!task.dependsOn.every(id=>finished.has(id)))throw Error('INVALID_DEPENDENCY');
+// The same deterministic tool registry serves sequential and concurrent execution.
+async function executeReceipt(task,tasks){
   let approvedInput=task.input,output;
   if(task.tool==='math.sum'){
    output={sum:task.input.values.reduce((sum,x)=>sum+x,0)};
@@ -192,15 +187,48 @@ async function taskReceipts(row,limit=6){
    const outcomes=checks.map(t=>({id:t.id,matches:t.receipt.output.matches}));
    output={checks:outcomes,allMatch:outcomes.every(x=>x.matches)};
   }else throw Error('INVALID_TOOL');
-  tasks.push({id:task.id,state:'verified',receipt:{tool:task.tool,inputHash:await hash(approvedInput),output,outputHash:await hash(output)}});
+ return {id:task.id,state:'verified',receipt:{tool:task.tool,inputHash:await hash(approvedInput),output,outputHash:await hash(output)}};
+}
+async function taskReceipts(row,limit=6){
+ const m=manifest(row);
+ if(await hash(m)!==row.review_hash)throw Error('REVIEW_INTEGRITY');
+ const finished=new Set(),tasks=[];
+ for(const task of m.graph.tasks.slice(0,limit)){
+  if(!task.dependsOn.every(id=>finished.has(id)))throw Error('INVALID_DEPENDENCY');
+  tasks.push(await executeReceipt(task,tasks));
   finished.add(task.id);
  }
  return tasks;
 }
-async function results(row){
- const tasks=await taskReceipts(row);
+async function assembleResult(row,tasks){
  const core={schema:'eternyx-stage-'+jobKind(row)+'-result-v1',jobId:row.id,reviewHash:row.review_hash,tasks,externalActions:false};
  return {...core,resultHash:await hash(core)};
+}
+async function results(row){return assembleResult(row,await taskReceipts(row));}
+// Preserve a canonical prefix: never leapfrog a blocked task, even if a later
+// independent task is ready. Only already verified dependencies enter a wave.
+export function selectReadyWave(graph,verified,budget=2){
+ if(!Number.isSafeInteger(budget)||budget<1||budget>2)throw Error('WAVE_BUDGET');
+ const done=new Set(verified.map(t=>t.id)),wave=[];
+ for(const task of graph.tasks.slice(verified.length)){
+  if(wave.length>=budget||!task.dependsOn.every(id=>done.has(id)))break;
+  wave.push(task);
+ }
+ return wave;
+}
+function workforceMode(env){
+ if(env.STAGING_PARALLEL===undefined)return env.STAGING_CHECKPOINTS==='1'?'sequential':env.STAGING_CHECKPOINTS===undefined?'legacy':'locked';
+ return env.STAGING_PARALLEL==='1'&&env.STAGING_CHECKPOINTS==='1'?'concurrent':'locked';
+}
+async function advanceWave(row,saved,budget,mode){
+ const graph=manifest(row).graph;
+ const wave=selectReadyWave(graph,saved,mode==='concurrent'?budget:1);
+ if(!wave.length)throw Error('WAVE_BLOCKED');
+ // Pure JS arithmetic is synchronous; async digest operations can overlap.
+ // allSettled waits for the entire cohort; no partial publication on failure.
+ const outcomes=await Promise.allSettled(wave.map(task=>executeReceipt(task,saved)));
+ if(outcomes.some(x=>x.status!=='fulfilled'))throw Error('WAVE_FAILED');
+ return [...saved,...outcomes.map(x=>x.value)];
 }
 // Checkpoints contain only deterministic receipt prefixes, not credentials or new grants.
 async function checkedPrefix(row){
@@ -211,11 +239,13 @@ async function checkedPrefix(row){
  if(JSON.stringify(verified)!==row.checkpoint)throw Error('CHECKPOINT_INTEGRITY');
  return saved;
 }
-async function checkpointProgress(row){
- const saved=await checkedPrefix(row);
- return {completed:saved.length,total:manifest(row).graph.tasks.length,deadline:row.claimed_at+windowMs};
+async function checkpointProgress(row,env){
+ const saved=await checkedPrefix(row),graph=manifest(row).graph,mode=workforceMode(env);
+ return {completed:saved.length,total:graph.tasks.length,deadline:row.claimed_at+windowMs,
+  mode,concurrencyLimit:mode==='concurrent'?2:mode==='sequential'?1:0,
+  nextWave:mode==='locked'||mode==='legacy'?[]:selectReadyWave(graph,saved,mode==='concurrent'?2:1).map(t=>t.id)};
 }
-async function checkpointTick(db,env,clock,now){
+async function checkpointTick(db,env,clock,now,mode){
  // Verify migration before changing any row.
  await first(db,'SELECT checkpoint FROM agent_stage_jobs LIMIT 1');
  await run(db,"UPDATE agent_stage_jobs SET state='expired' WHERE state IN ('awaiting_review','approved') AND expires_at<=?",now);
@@ -223,20 +253,21 @@ async function checkpointTick(db,env,clock,now){
  let row=await first(db,"SELECT * FROM agent_stage_jobs WHERE state='running' AND checkpoint IS NOT NULL AND claimed_at>? ORDER BY claimed_at,id LIMIT 1",now-windowMs);
  if(!row)row=await first(db,"UPDATE agent_stage_jobs SET state='running',claimed_at=?1,checkpoint='[]' WHERE id=(SELECT id FROM agent_stage_jobs WHERE state='approved' AND expires_at>?1 ORDER BY created_at,id LIMIT 1) AND state='approved' AND expires_at>?1 RETURNING *",now);
  if(!row)return;
- for(let step=0;step<2;step++){
+ for(let budget=2;budget>0;){
   let saved,next,result;
   try{
    saved=await checkedPrefix(row);
    const total=manifest(row).graph.tasks.length;
-   next=await taskReceipts(row,saved.length+1);
-   if(next.length===total)result=await results(row);
+   next=await advanceWave(row,saved,budget,mode);
+   budget-=next.length-saved.length;
+   if(next.length===total)result=await assembleResult(row,next);
   }catch{
    // Integrity failure is terminal. Never silently reset or reapprove.
    await run(db,"UPDATE agent_stage_jobs SET state='interrupted' WHERE id=? AND owner=? AND state='running' AND claimed_at=? AND review_hash=? AND checkpoint=?",row.id,row.owner,row.claimed_at,row.review_hash,row.checkpoint);
    return;
   }
   const time=clock();
-  if(!settings(env,time)?.active||time>=row.claimed_at+windowMs)return;
+  if(!settings(env,time)?.active||workforceMode(env)!==mode||time>=row.claimed_at+windowMs)return;
   // One durable transition wins per prefix; concurrent invocations can recompute pure
   // arithmetic, but cannot append duplicate receipts or overwrite a cancelled job.
   const updated=result
@@ -351,7 +382,7 @@ function draw(job){
  s.textContent=evidence?(job?'Execution is disabled. Showing your verified receipt.':'Execution is disabled. No completed receipts for this account.'):
   !enabled?'Staging is in sign-in verification mode. Execution is disabled.':
   !job?'Ready to prepare a mission.':job.state==='approved'?'Approved. Waiting for the scheduled worker.':
-  job.state==='completed'?'Completed. Inspect the verified receipts below.':job.progress?'Running: '+job.progress.completed+' / '+job.progress.total+' tasks checkpointed.':job.state.replaceAll('_',' ');
+  job.state==='completed'?'Completed. Inspect the verified receipts below.':job.progress?'Running: '+job.progress.completed+' / '+job.progress.total+' tasks checkpointed.'+(job.progress.mode==='concurrent'?' Concurrent width '+job.progress.concurrencyLimit+'; next: '+job.progress.nextWave.join(', ')+'.':''):job.state.replaceAll('_',' ');
 }
 async function refresh(id=active?.id){
  const data=await api('list',{}),target=data.jobs.find(x=>x.id===id)??data.jobs[0];
@@ -497,7 +528,7 @@ export function createStagingWorker({clock=Date.now}={}){
     if(action==='inspect'){
      if(row.state==='completed'&&JSON.stringify(await results(row))!==row.result)throw Error('RESULT_INTEGRITY');
      const view=responseJob(row,now);
-     if(row.state==='running'&&row.checkpoint!=null){view.progress=await checkpointProgress(row);view.progress.cancellable=env.STAGING_CHECKPOINTS==='1';}
+     if(row.state==='running'&&row.checkpoint!=null){view.progress=await checkpointProgress(row,env);view.progress.cancellable=['sequential','concurrent'].includes(workforceMode(env));}
      return reply(200,view);
     }
     if(action==='approve'){
@@ -505,8 +536,8 @@ export function createStagingWorker({clock=Date.now}={}){
      const updated=await first(db,"UPDATE agent_stage_jobs SET state='approved' WHERE id=? AND owner=? AND review_hash=? AND state='awaiting_review' AND expires_at>? RETURNING *",row.id,owner,row.review_hash,clock());
      return updated?reply(200,responseJob(updated,now)):deny(409,'JOB_INACTIVE');
     }
-    if(row.state==='running'&&row.checkpoint!=null&&env.STAGING_CHECKPOINTS==='1'){
-     const stopped=await first(db,"UPDATE agent_stage_jobs SET state='cancelled',claimed_at=NULL,checkpoint=NULL WHERE id=? AND owner=? AND state='running' AND claimed_at=? AND review_hash=? AND checkpoint=? RETURNING *",row.id,owner,row.claimed_at,row.review_hash,row.checkpoint);
+    if(row.state==='running'&&row.checkpoint!=null&&['sequential','concurrent'].includes(workforceMode(env))){
+     const stopped=await first(db,"UPDATE agent_stage_jobs SET state='cancelled',claimed_at=NULL,checkpoint=NULL WHERE id=? AND owner=? AND state='running' AND claimed_at=? AND review_hash=? AND checkpoint=? AND claimed_at>? RETURNING *",row.id,owner,row.claimed_at,row.review_hash,row.checkpoint,clock()-windowMs);
      return stopped?reply(200,responseJob(stopped,now)):deny(409,'JOB_INACTIVE');
     }
     const cancelled=await first(db,"UPDATE agent_stage_jobs SET state='cancelled' WHERE id=? AND owner=? AND state IN ('awaiting_review','approved') AND expires_at>? RETURNING *",row.id,owner,clock());
@@ -517,8 +548,9 @@ export function createStagingWorker({clock=Date.now}={}){
    const now=clock(),conf=settings(env,now);
    if(!conf?.active||controller?.cron!=='* * * * *')return;
    const db=env.STAGE_DB;
-   if(env.STAGING_CHECKPOINTS==='1')return checkpointTick(db,env,clock,now);
-   if(env.STAGING_CHECKPOINTS!==undefined)return;
+   const mode=workforceMode(env);
+   if(mode==='sequential'||mode==='concurrent')return checkpointTick(db,env,clock,now,mode);
+   if(mode==='locked')return;
    await run(db,"UPDATE agent_stage_jobs SET state='expired' WHERE state IN ('awaiting_review','approved') AND expires_at<=?",now);
    await run(db,"UPDATE agent_stage_jobs SET state='interrupted' WHERE state='running' AND claimed_at<=?",now-windowMs);
    const row=await first(db,"UPDATE agent_stage_jobs SET state='running',claimed_at=?1 WHERE id=(SELECT id FROM agent_stage_jobs WHERE state='approved' AND expires_at>?1 ORDER BY created_at,id LIMIT 1) AND state='approved' AND expires_at>?1 RETURNING *",now);

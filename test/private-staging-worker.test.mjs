@@ -10,7 +10,7 @@ import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {Script} from 'node:vm';
-import {createStagingWorker} from '../staging/worker.mjs';
+import {createStagingWorker,selectReadyWave} from '../staging/worker.mjs';
 
 const schema=readFileSync(new URL('../staging/001-sample-jobs.sql',import.meta.url),'utf8');
 const host='eternyx-agent-private-staging.example.workers.dev',origin='https://'+host,aud='0'.repeat(64);
@@ -40,6 +40,73 @@ function fixture(t){
  return {env,request,worker,tick:ms=>now+=ms,db:()=>db,reopen:()=>{db.close();env.STAGE_DB=open();}};
 }
 const review=job=>({id:job.id,reviewHash:job.reviewHash,confirmation:job.approvalCommand});
+test('operator reconciles all five exported mission types as one owner-scoped batch',async t=>{
+ const f=fixture(t);
+ for(const file of ['002-reconcile-totals','003-text-analysis','004-combined-mission','005-composed-mission'])
+  f.db().exec(readFileSync(new URL('../staging/'+file+'.sql',import.meta.url),'utf8'));
+ const refs=[], receipts=[];
+ for(const input of [{},{values:[12,-4],expected:9},{text:'alpha beta',expectedWords:2},
+  {values:[0],expected:0,text:'alpha',expectedWords:2},
+  {objective:'Batch example',tasks:[{id:'compute',tool:'math.sum',input:{values:[4]},dependsOn:[]}]}]){
+  const prepared=await f.request('prepare',input);
+  assert.equal(prepared.status,201);
+  const job=await prepared.json();
+  refs.push(JSON.stringify({schema:'eternyx-review-reference-v1',jobId:job.id,reviewHash:job.reviewHash,ownerBinding:job.manifest.ownerBinding}));
+  assert.equal((await f.request('approve',review(job))).status,200);
+  await f.worker().scheduled(cron,f.env);
+  receipts.push(await (await f.request('inspect',{id:job.id})).text());
+ }
+ const report=reconcileReceipts(refs,receipts);
+ assert.equal(report.complete,true);assert.equal(report.verifiedTasks,12);assert.equal(report.failedComparisons,2);
+ assert.deepEqual(report,reconcileReceipts(refs.toReversed(),receipts.toReversed()));
+ const {reportHash,...body}=report;
+ assert.equal(reportHash,createHash('sha256').update(JSON.stringify(body)).digest('hex'));
+ assert.ok(!JSON.stringify(report).includes('alpha'));
+ assert.equal(reconcileReceipts(refs,[]).rows.filter(x=>x.status==='missing').length,5);
+ const mixed=reconcileReceipts(refs.slice(0,2),[receipts[0],receipts[0],receipts[2],'invalid']);
+ assert.equal(mixed.complete,false);assert.equal(mixed.unexpected,1);assert.equal(mixed.unreadable,1);
+ assert.deepEqual(mixed.rows.map(x=>x.status).sort(),['duplicate','missing']);
+ const altered=JSON.parse(receipts[0]);altered.result.tasks[0].receipt.output.sum++;
+ assert.equal(reconcileReceipts([refs[0]],[JSON.stringify(altered)]).rows[0].status,'invalid');
+ const foreign={...JSON.parse(refs[0]),ownerBinding:'f'.repeat(64)};
+ assert.throws(()=>reconcileReceipts([JSON.stringify(foreign),refs[1]],[]),/MIXED_REVIEW_OWNERS/);
+ assert.equal(reconcileReceipts([JSON.stringify(foreign)],[receipts[0]]).rows[0].status,'invalid');
+ assert.throws(()=>reconcileReceipts([refs[0],refs[0]],[]),/DUPLICATE_REVIEW/);
+
+ const dir=mkdtempSync(join(tmpdir(),'receipt-batch-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const write=(name,content)=>{const p=join(dir,name);writeFileSync(p,content);return p;};
+ const ref=write('review.json',refs[0]), receipt=write('receipt.json',receipts[0]);
+ const cli=(...args)=>spawnSync(process.execPath,['src/staging-receipt-batch-cli.mjs',...args],{encoding:'utf8'});
+ const ok=cli('--reviews',ref,'--receipts',receipt);
+ assert.equal(ok.status,0,ok.stderr);assert.deepEqual(JSON.parse(ok.stdout),reconcileReceipts([refs[0]],[receipts[0]]));
+ assert.equal(cli('--reviews',ref,'--receipts').status,1);
+ assert.equal(cli('--reviews',ref,'--receipts',write('bad.json',Buffer.from([255]))).status,2);
+ assert.equal(cli('--reviews',ref,'--receipts',write('large.json',' '.repeat(32769))).status,2);
+});
+
+test('served review-reference action saves only the selected pending job and does not approve it',async t=>{
+ const f=fixture(t), first=await (await f.request('prepare')).json(), second=await (await f.request('prepare')).json();
+ const nodes=new Map(),downloads=[];
+ function node(){return {options:[],value:'',replaceChildren(){},append(){},remove(){},click(){downloads.push(this.download);}};}
+ const document={getElementById(id){if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);},
+  createElement:node,addEventListener(){},body:node()};
+ const script=await (await f.worker().fetch(new Request(origin+'/stage.js'),f.env,actor(owner))).text();
+ let blob;
+ const ctx={document,Blob,URL:{createObjectURL(value){blob=value;return 'blob:test';},revokeObjectURL(){}},
+  fetch:async()=>({ok:true,json:async()=>({executionEnabled:true,jobs:[]})}),setTimeout:()=>0,clearTimeout(){},
+  first,second};
+ const run=new Script(script+"\n;({draw,save:()=>document.getElementById('save-review').onclick()})");
+ const controls=run.runInNewContext(ctx);
+ await new Promise(r=>setImmediate(r));
+ controls.draw(first);controls.draw(second);controls.save();
+ assert.deepEqual(downloads,['eternyx-review-'+second.id+'.json']);
+ const saved=JSON.parse(await blob.text());
+ assert.deepEqual(saved,{schema:'eternyx-review-reference-v1',jobId:second.id,reviewHash:second.reviewHash,ownerBinding:second.manifest.ownerBinding});
+ assert.equal((await (await f.request('inspect',{id:second.id})).json()).state,'awaiting_review');
+ controls.draw(null);controls.save();assert.equal(downloads.length,1);
+});
+
 test('staging is locked unless exact origin, Access audience, native identity and activation window match',async t=>{
  const f=fixture(t);
  const request=new Request(origin);
@@ -502,69 +569,75 @@ test('checkpoint flag with absent migration fails before any job mutation',async
  assert.equal((await (await f.request('inspect',{id:job.id})).json()).state,'approved');
 });
 
-test('operator reconciles all five exported mission types as one owner-scoped batch',async t=>{
- const f=fixture(t);
- for(const file of ['002-reconcile-totals','003-text-analysis','004-combined-mission','005-composed-mission'])
-  f.db().exec(readFileSync(new URL('../staging/'+file+'.sql',import.meta.url),'utf8'));
- const refs=[], receipts=[];
- for(const input of [{},{values:[12,-4],expected:9},{text:'alpha beta',expectedWords:2},
-  {values:[0],expected:0,text:'alpha',expectedWords:2},
-  {objective:'Batch example',tasks:[{id:'compute',tool:'math.sum',input:{values:[4]},dependsOn:[]}]}]){
-  const prepared=await f.request('prepare',input);
-  assert.equal(prepared.status,201);
-  const job=await prepared.json();
-  refs.push(JSON.stringify({schema:'eternyx-review-reference-v1',jobId:job.id,reviewHash:job.reviewHash,ownerBinding:job.manifest.ownerBinding}));
-  assert.equal((await f.request('approve',review(job))).status,200);
-  await f.worker().scheduled(cron,f.env);
-  receipts.push(await (await f.request('inspect',{id:job.id})).text());
- }
- const report=reconcileReceipts(refs,receipts);
- assert.equal(report.complete,true);assert.equal(report.verifiedTasks,12);assert.equal(report.failedComparisons,2);
- assert.deepEqual(report,reconcileReceipts(refs.toReversed(),receipts.toReversed()));
- const {reportHash,...body}=report;
- assert.equal(reportHash,createHash('sha256').update(JSON.stringify(body)).digest('hex'));
- assert.ok(!JSON.stringify(report).includes('alpha'));
- assert.equal(reconcileReceipts(refs,[]).rows.filter(x=>x.status==='missing').length,5);
- const mixed=reconcileReceipts(refs.slice(0,2),[receipts[0],receipts[0],receipts[2],'invalid']);
- assert.equal(mixed.complete,false);assert.equal(mixed.unexpected,1);assert.equal(mixed.unreadable,1);
- assert.deepEqual(mixed.rows.map(x=>x.status).sort(),['duplicate','missing']);
- const altered=JSON.parse(receipts[0]);altered.result.tasks[0].receipt.output.sum++;
- assert.equal(reconcileReceipts([refs[0]],[JSON.stringify(altered)]).rows[0].status,'invalid');
- const foreign={...JSON.parse(refs[0]),ownerBinding:'f'.repeat(64)};
- assert.throws(()=>reconcileReceipts([JSON.stringify(foreign),refs[1]],[]),/MIXED_REVIEW_OWNERS/);
- assert.equal(reconcileReceipts([JSON.stringify(foreign)],[receipts[0]]).rows[0].status,'invalid');
- assert.throws(()=>reconcileReceipts([refs[0],refs[0]],[]),/DUPLICATE_REVIEW/);
-
- const dir=mkdtempSync(join(tmpdir(),'receipt-batch-'));
- t.after(()=>rmSync(dir,{recursive:true,force:true}));
- const write=(name,content)=>{const p=join(dir,name);writeFileSync(p,content);return p;};
- const ref=write('review.json',refs[0]), receipt=write('receipt.json',receipts[0]);
- const cli=(...args)=>spawnSync(process.execPath,['src/staging-receipt-batch-cli.mjs',...args],{encoding:'utf8'});
- const ok=cli('--reviews',ref,'--receipts',receipt);
- assert.equal(ok.status,0,ok.stderr);assert.deepEqual(JSON.parse(ok.stdout),reconcileReceipts([refs[0]],[receipts[0]]));
- assert.equal(cli('--reviews',ref,'--receipts').status,1);
- assert.equal(cli('--reviews',ref,'--receipts',write('bad.json',Buffer.from([255]))).status,2);
- assert.equal(cli('--reviews',ref,'--receipts',write('large.json',' '.repeat(32769))).status,2);
+test('ready waves are bounded, dependency gated, contiguous and deterministically ordered',()=>{
+ const graph={tasks:[
+  {id:'a',dependsOn:[]},{id:'b',dependsOn:[]},{id:'c',dependsOn:['a']},{id:'d',dependsOn:['b']},{id:'e',dependsOn:['c','d']}
+ ]};
+ const ids=x=>x.map(t=>t.id);
+ assert.deepEqual(ids(selectReadyWave(graph,[])),['a','b']);
+ assert.deepEqual(ids(selectReadyWave(graph,[],1)),['a']);
+ assert.deepEqual(ids(selectReadyWave(graph,graph.tasks.slice(0,2))),['c','d']);
+ assert.deepEqual(ids(selectReadyWave(graph,graph.tasks.slice(0,4))),['e']);
+ assert.deepEqual(ids(selectReadyWave(graph,graph.tasks)),[]);
+ const mixed={tasks:[{id:'a',dependsOn:[]},{id:'b',dependsOn:['a']},{id:'c',dependsOn:[]}]};
+ assert.deepEqual(ids(selectReadyWave(mixed,[])),['a']);
+ assert.deepEqual(ids(selectReadyWave(mixed,mixed.tasks.slice(0,1))),['b','c']);
+ assert.throws(()=>selectReadyWave(graph,[],3));
 });
-
-test('served review-reference action saves only the selected pending job and does not approve it',async t=>{
- const f=fixture(t), first=await (await f.request('prepare')).json(), second=await (await f.request('prepare')).json();
- const nodes=new Map(),downloads=[];
- function node(){return {options:[],value:'',replaceChildren(){},append(){},remove(){},click(){downloads.push(this.download);}};}
- const document={getElementById(id){if(!nodes.has(id))nodes.set(id,node());return nodes.get(id);},
-  createElement:node,addEventListener(){},body:node()};
- const script=await (await f.worker().fetch(new Request(origin+'/stage.js'),f.env,actor(owner))).text();
- let blob;
- const ctx={document,Blob,URL:{createObjectURL(value){blob=value;return 'blob:test';},revokeObjectURL(){}},
-  fetch:async()=>({ok:true,json:async()=>({executionEnabled:true,jobs:[]})}),setTimeout:()=>0,clearTimeout(){},
-  first,second};
- const run=new Script(script+"\n;({draw,save:()=>document.getElementById('save-review').onclick()})");
- const controls=run.runInNewContext(ctx);
- await new Promise(r=>setImmediate(r));
- controls.draw(first);controls.draw(second);controls.save();
- assert.deepEqual(downloads,['eternyx-review-'+second.id+'.json']);
- const saved=JSON.parse(await blob.text());
- assert.deepEqual(saved,{schema:'eternyx-review-reference-v1',jobId:second.id,reviewHash:second.reviewHash,ownerBinding:second.manifest.ownerBinding});
- assert.equal((await (await f.request('inspect',{id:second.id})).json()).state,'awaiting_review');
- controls.draw(null);controls.save();assert.equal(downloads.length,1);
+test('opt-in concurrent cohorts survive restart, preserve receipt order and offline verification',async t=>{
+ const f=fixture(t);installCheckpoints(f);f.env.STAGING_PARALLEL='1';
+ const job=await approvedCheckpoint(f),inspect=async()=>(await f.request('inspect',{id:job.id})).json();
+ await f.worker().scheduled(cron,f.env);
+ let view=await inspect();
+ assert.equal(view.progress.mode,'concurrent');assert.equal(view.progress.concurrencyLimit,2);
+ assert.equal(view.progress.completed,2);assert.deepEqual(view.progress.nextWave,['reconcile','check-words']);
+ assert.equal((await f.request('inspect',{id:job.id},actor(neighbor))).status,404);
+ f.reopen();await f.worker().scheduled(cron,f.env);
+ view=await inspect();assert.equal(view.progress.completed,4);assert.deepEqual(view.progress.nextWave,['summary']);
+ await Promise.all([f.worker().scheduled(cron,f.env),f.worker().scheduled(cron,f.env)]);
+ view=await inspect();assert.equal(view.state,'completed');
+ assert.deepEqual(view.result.tasks.map(x=>x.id),['total','stats','reconcile','check-words','summary']);
+ assert.equal(verifyStagingReceipt(JSON.stringify(view),job.id,job.reviewHash).verifiedTasks,5);
+ assert.equal(f.db().prepare('SELECT checkpoint FROM agent_stage_jobs WHERE id=?').get(job.id).checkpoint,null);
+});
+test('dependent chain falls back to serial and concurrent mode fails closed without both gates',async t=>{
+ const f=fixture(t);installCheckpoints(f);f.env.STAGING_PARALLEL='1';
+ const plan=(await (await f.request('plan',{objective:'Verify total 1, 2 equals 3; verify word count of "alpha beta" equals 2'})).json()).graph;
+ const prepared=await f.request('prepare',plan);assert.equal(prepared.status,201);
+ const job=await prepared.json();assert.equal((await f.request('approve',review(job))).status,200);
+ delete f.env.STAGING_CHECKPOINTS;
+ await f.worker().scheduled(cron,f.env);
+ assert.equal((await (await f.request('inspect',{id:job.id})).json()).state,'approved');
+ f.env.STAGING_CHECKPOINTS='1';f.env.STAGING_PARALLEL='invalid';
+ await f.worker().scheduled(cron,f.env);
+ assert.equal((await (await f.request('inspect',{id:job.id})).json()).state,'approved');
+ f.env.STAGING_PARALLEL='1';await f.worker().scheduled(cron,f.env);
+ let view=await (await f.request('inspect',{id:job.id})).json();
+ assert.equal(view.progress.completed,2);assert.deepEqual(view.progress.nextWave,['stats-2']);
+ f.env.STAGING_PARALLEL='invalid';await f.worker().scheduled(cron,f.env);
+ view=await (await f.request('inspect',{id:job.id})).json();
+ assert.equal(view.progress.mode,'locked');assert.equal(view.progress.completed,2);assert.equal(view.progress.cancellable,false);
+ delete f.env.STAGING_PARALLEL;
+ await f.worker().scheduled(cron,f.env);
+ view=await (await f.request('inspect',{id:job.id})).json();
+ assert.equal(view.progress.mode,'sequential');assert.equal(view.progress.completed,4);
+ await f.worker().scheduled(cron,f.env);
+ view=await (await f.request('inspect',{id:job.id})).json();
+ assert.equal(view.state,'completed');assert.equal(verifyStagingReceipt(JSON.stringify(view),job.id,job.reviewHash).verifiedTasks,5);
+});
+test('concurrent checkpoint cancellation and corruption retain fail-closed behavior',async t=>{
+ const f=fixture(t);installCheckpoints(f);f.env.STAGING_PARALLEL='1';
+ const a=await approvedCheckpoint(f);await f.worker().scheduled(cron,f.env);
+ assert.equal((await f.request('cancel',{id:a.id},actor(neighbor))).status,404);
+ assert.equal((await f.request('cancel',{id:a.id})).status,200);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal((await (await f.request('inspect',{id:a.id})).json()).state,'cancelled');
+ const b=await approvedCheckpoint(f);await f.worker().scheduled(cron,f.env);
+ f.db().prepare("UPDATE agent_stage_jobs SET checkpoint='[{}]' WHERE id=?").run(b.id);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal(f.db().prepare('SELECT state FROM agent_stage_jobs WHERE id=?').get(b.id).state,'interrupted');
+ const c=await approvedCheckpoint(f);await f.worker().scheduled(cron,f.env);f.tick(300000);
+ assert.equal((await f.request('cancel',{id:c.id})).status,409);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal((await (await f.request('inspect',{id:c.id})).json()).state,'interrupted');
 });

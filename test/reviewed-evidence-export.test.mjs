@@ -1,0 +1,21 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync,readFileSync,writeFileSync,statSync,readdirSync,symlinkSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createReviewedIntake} from '../src/reviewed-mission-intake.mjs';
+import {exportReviewedEvidence} from '../src/reviewed-evidence-export.mjs';
+import {readBoundedRecord} from '../src/reviewed-evidence-operator.mjs';
+import {verifyReviewedIntakeRecord,parseReviewedIntakeRecord} from '../src/reviewed-intake-verifier.mjs';
+const owner={actor:'actor',tenant:'tenant',resource:'local-compute'};
+async function fixture(fn){const dir=mkdtempSync(join(tmpdir(),'eternyx-export-'));try{const s=createReviewedIntake({context:owner,adapter:{generate:async()=>JSON.stringify({status:'planned',tasks:[{id:'sum',tool:'math.sum',input:{values:[2,3]}}]})}});const r=await s.prepare({objective:'sum 2 and 3',evidenceIds:[]});s.approve(r.review.reviewHash);await fn({record:s.execute(),expectedHash:r.review.reviewHash,owner,destination:join(dir,'record.json')},dir)}finally{rmSync(dir,{recursive:true,force:true})}}
+test('export round trip through actual verifier',()=>fixture(a=>{const result=exportReviewedEvidence(a);assert.equal(result.exported,true);assert.equal(verifyReviewedIntakeRecord(parseReviewedIntakeRecord(readBoundedRecord(a.destination)),a.expectedHash,owner).consistent,true)}));
+test('private file permissions',()=>fixture(a=>{exportReviewedEvidence(a);assert.equal(statSync(a.destination).mode&0o777,0o600)}));
+test('byte count matches exported content',()=>fixture(a=>{assert.equal(exportReviewedEvidence(a).bytes,readFileSync(a.destination).length)}));
+test('existing file preserved',()=>fixture(a=>{writeFileSync(a.destination,'original');assert.throws(()=>exportReviewedEvidence(a));assert.equal(readFileSync(a.destination,'utf8'),'original')}));
+test('symlink destination not followed',()=>fixture((a,d)=>{const target=join(d,'target');writeFileSync(target,'original');symlinkSync(target,a.destination);assert.throws(()=>exportReviewedEvidence(a));assert.equal(readFileSync(target,'utf8'),'original')}));
+test('wrong anchor leaves no file',()=>fixture((a,d)=>{assert.throws(()=>exportReviewedEvidence({...a,expectedHash:'0'.repeat(64)}));assert.deepEqual(readdirSync(d),[])}));
+test('wrong scope leaves no file',()=>fixture((a,d)=>{assert.throws(()=>exportReviewedEvidence({...a,owner:{...owner,tenant:'other'}}));assert.deepEqual(readdirSync(d),[])}));
+test('tampered output denied before writing',()=>fixture((a,d)=>{a.record.result.execution.receipts[0].output.sum=99;assert.throws(()=>exportReviewedEvidence(a));assert.deepEqual(readdirSync(d),[])}));
+test('invalid destination denied',()=>fixture((a,d)=>{assert.throws(()=>exportReviewedEvidence({...a,destination:join(d,'record.txt')}),/INVALID_DESTINATION/);assert.deepEqual(readdirSync(d),[])}));
+test('temporary files cleaned after publication and collision',()=>fixture((a,d)=>{exportReviewedEvidence(a);assert.throws(()=>exportReviewedEvidence(a));assert.deepEqual(readdirSync(d),['record.json'])}));

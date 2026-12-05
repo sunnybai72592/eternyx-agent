@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {startLocalWeb} from '../src/local-web.mjs';
+import {openEngineeringRegistry} from '../src/engineering-registry.mjs';
+import {mkdtempSync,rmSync,realpathSync} from 'node:fs';
+import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 const sample=eventId=>({eventId,spec:{title:'Synthetic stock',items:[{id:'old',label:'Pipe',quantity:3}]},operations:[{operation:'create',id:'new',label:'Valve',quantity:5},{operation:'update',id:'new',label:'Valve',quantity:8,expectedRevision:1},{operation:'delete',id:'old',expectedRevision:1}]});
 const approve=r=>({id:r.id,reviewHash:r.reviewHash,confirmation:'APPROVE '+r.reviewHash});
-async function fixture(t,engineeringEnabled=false){
- const web=await startLocalWeb({port:0,engineeringEnabled});t.after(()=>web.close());
+async function fixture(t,engineeringEnabled=false,engineeringRegistry=null){
+ const web=await startLocalWeb({port:0,engineeringEnabled,engineeringRegistry});t.after(()=>web.close());
  const session=await(await fetch(web.origin+'/api/session')).json();
  const post=(path,body,headers={})=>fetch(web.origin+'/api/engineering/'+path,{method:'POST',headers:{Origin:web.origin,'X-Eternyx-Token':session.token,'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
  return {web,post,session};
@@ -105,4 +109,85 @@ test('versioned upgrade uses shared review, actual rollback and commit, and pack
  const pkg=await(await post('export',{id:r.id,reviewHash:r.reviewHash,confirmation:'EXPORT '+r.reviewHash})).json();
  assert.equal(pkg.schema,'eternyx-application-upgrade-package-v1');assert.equal(pkg.receipt.resultHash,done.result.resultHash);
  assert.equal((await post('execute',approve(r))).status,400);
+});
+
+const projectSample=eventId=>({eventId,projectId:'sample',revision:1,objective:'Update count',files:[{path:'src/app.mjs',content:"import './count.mjs';\n"},{path:'src/count.mjs',content:'export const count = 1;\n'}],changes:[{path:'src/count.mjs',content:'export const count = 2;\n'}],assertions:[{id:'count',path:'src/count.mjs',kind:'contains',value:'count = 2'}]});
+test('project workbench reviews, validates and exports exact source with scoped history',async t=>{
+ const {post}=await fixture(t,true);
+ const r=await(await post('prepare-project',projectSample('first'))).json();
+ assert.equal(r.manifest.schema,'eternyx-project-release-review-v1');assert.equal(r.result,null);
+ assert.deepEqual(r.manifest.plan.impact,['src/app.mjs','src/count.mjs']);
+ assert.equal((await post('prepare',sample('blocked'))).status,400);
+ assert.equal((await post('select-project',{id:r.id})).status,400);
+ assert.equal((await post('execute',{...approve(r),confirmation:'wrong'})).status,400);
+ const done=await(await post('execute',approve(r))).json();assert.equal(done.state,'completed',done.error);
+ assert.equal(done.result.release.releaseGate,'passed');assert.equal(done.result.projectCodeExecuted,false);
+ const pkg=await(await post('export',{id:r.id,reviewHash:r.reviewHash,confirmation:'EXPORT '+r.reviewHash})).json();
+ assert.equal(pkg.schema,'eternyx-project-release-package-v1');
+ const h=await(await post('project-history',{})).json();assert.equal(h.records[0].releaseGate,'passed');assert.equal(h.records[0].manifest,undefined);
+ const next=await(await post('prepare',sample('next'))).json();assert.equal((await post('select-project',{id:r.id})).status,400);
+ await post('cancel',{id:next.id});
+ const selected=await(await post('select-project',{id:r.id})).json();assert.equal(selected.result.resultHash,done.result.resultHash);
+ assert.equal((await post('execute',approve(r))).status,400);
+});
+test('blocked project cannot export and history never bypasses local authorization',async t=>{
+ const locked=await fixture(t);assert.equal((await locked.post('project-history',{})).status,400);
+ const {post}=await fixture(t,true);
+ const bad=projectSample('bad');bad.changes[0].content='export const count = ;';
+ const r=await(await post('prepare-project',bad)).json();
+ const done=await(await post('execute',approve(r))).json();assert.equal(done.result.release.releaseGate,'blocked');
+ assert.equal((await post('export',{id:r.id,reviewHash:r.reviewHash,confirmation:'EXPORT '+r.reviewHash})).status,400);
+ assert.equal((await post('project-history',{}, {Origin:'https://invalid.test'})).status,403);
+ assert.equal((await post('select-project',{id:'missing'})).status,400);
+ const h=await(await post('project-history',{})).json();assert.equal(h.records[0].releaseGate,'blocked');
+});
+
+const registryScope={actor:'local-operator',tenant:'local'};
+function registryFixture(t){
+ const d=realpathSync(mkdtempSync(join(tmpdir(),'engineering-web-registry-')));
+ const store=openEngineeringRegistry({mode:'local-rehearsal',directory:d,scope:registryScope});
+ t.after(()=>{store.close();rmSync(d,{recursive:true,force:true});});return store;
+}
+async function passingProject(post,eventId){
+ const r=await(await post('prepare-project',projectSample(eventId))).json();
+ const done=await(await post('execute',approve(r))).json();assert.equal(done.result.release.releaseGate,'passed');return r;
+}
+test('registry web publication binds selected review, expected head and exact hash',async t=>{
+ const registry=registryFixture(t),{post}=await fixture(t,true,registry);
+ const r=await passingProject(post,'persistent');
+ const draft=await(await post('registry-publish-preview',{id:r.id,reviewHash:r.reviewHash})).json();
+ assert.equal(draft.expectedHead,null);
+ const request={id:r.id,reviewHash:r.reviewHash,packageHash:draft.packageHash,expectedHead:null,confirmation:'PUBLISH '+draft.packageHash};
+ assert.equal((await post('registry-publish',{...request,confirmation:'wrong'})).status,400);
+ assert.equal((await post('registry-publish',{...request,packageHash:'0'.repeat(64)})).status,400);
+ assert.equal((await post('registry-publish',request,{Origin:'https://invalid.test'})).status,403);
+ const result=await(await post('registry-publish',request)).json();assert.equal(result.state,'published');assert.equal(result.revision,2);
+ assert.equal((await post('registry-publish',request)).status,400);
+ const history=await(await post('registry-history',{projectId:draft.projectId})).json();assert.equal(history.records.length,1);
+ const inspected=await(await post('registry-inspect',{projectId:draft.projectId,revision:2})).json();assert.equal(inspected.packageHash,draft.packageHash);
+ const comparison=await(await post('registry-compare',{projectId:draft.projectId,from:2,to:2})).json();assert.deepEqual(comparison.changes,[]);
+ const next=await(await post('prepare',sample('pending'))).json();assert.equal(next.state,'awaiting_review');
+ assert.equal((await post('registry-checkpoint',{projectId:draft.projectId,expectedHead:draft.packageHash,confirmation:'CHECKPOINT '+draft.packageHash})).status,400);
+});
+test('registry checkpoint and absent-project restore through bounded local HTTP',async t=>{
+ const {post}=await fixture(t,true,registryFixture(t));
+ const r=await passingProject(post,'checkpoint-web');
+ const p=await(await post('registry-publish-preview',{id:r.id,reviewHash:r.reviewHash})).json();
+ await post('registry-publish',{id:r.id,reviewHash:r.reviewHash,packageHash:p.packageHash,expectedHead:null,confirmation:'PUBLISH '+p.packageHash});
+ const c=await(await post('registry-checkpoint',{projectId:p.projectId,expectedHead:p.packageHash,confirmation:'CHECKPOINT '+p.packageHash})).json();
+ assert.equal(c.headHash,p.packageHash);
+ assert.equal((await post('registry-restore-preview',{checkpoint:c})).status,400);
+ const target=await fixture(t,true,registryFixture(t));
+ const preview=await(await target.post('registry-restore-preview',{checkpoint:c})).json();assert.equal(preview.checkpointHash,c.checkpointHash);
+ assert.equal((await target.post('registry-restore',{checkpoint:c,confirmation:'wrong'})).status,400);
+ const done=await(await target.post('registry-restore',{checkpoint:c,confirmation:'RESTORE '+c.checkpointHash})).json();assert.equal(done.state,'restored');
+ assert.equal((await target.post('registry-restore',{checkpoint:c,confirmation:'RESTORE '+c.checkpointHash})).status,400);
+ assert.equal((await(await target.post('registry-list',{})).json()).projects[0].packageHash,p.packageHash);
+});
+test('registry is separately opt-in and blocked projects cannot prepare publication',async t=>{
+ const disabled=await fixture(t,true);assert.deepEqual(await(await disabled.post('registry-list',{})).json(),{enabled:false,projects:[]});
+ assert.equal((await disabled.post('registry-history',{projectId:'sample'})).status,400);
+ const {post}=await fixture(t,true,registryFixture(t)),q=projectSample('blocked-registry');q.changes[0].content='export const count = ;';
+ const r=await(await post('prepare-project',q)).json();await post('execute',approve(r));
+ assert.equal((await post('registry-publish-preview',{id:r.id,reviewHash:r.reviewHash})).status,400);
 });
