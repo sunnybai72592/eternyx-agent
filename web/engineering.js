@@ -249,10 +249,10 @@ $('registry-restore').addEventListener('click',()=>{
 });
 
 
-let pipelineEnabled=false,pipelineRecord=null,pipelinePending=false;
+let pipelineEnabled=false,pipelineRecord=null,pipelinePending=false,pipelineDurable=false;
 const pipelineTerminal=new Set(['completed','blocked','failed','cancelled','expired']);
 const pipelineActive=()=>pipelinePending||!!pipelineRecord&&!pipelineTerminal.has(pipelineRecord.state);
-const pipelineVerb={awaiting_plan:'START',awaiting_inference:'INFER',awaiting_validation:'VALIDATE',awaiting_final:'FINALIZE'};
+const pipelineVerb={awaiting_recovery:'RECOVER',awaiting_plan:'START',awaiting_inference:'INFER',awaiting_validation:'VALIDATE',awaiting_final:'FINALIZE'};
 function pipelineExample(){
  $('pipeline-request').value=JSON.stringify({projectId:'pipeline-sample',revision:1,objective:'Update count',files:[{path:'src/count.mjs',content:'export const count = 1;\n'}],stages:[{id:'count',objective:'Update count to 2',paths:['src/count.mjs'],dependsOn:[],assertions:[{id:'new-count',path:'src/count.mjs',kind:'contains',value:'count = 2'}]}]},null,2);
 }
@@ -270,12 +270,13 @@ function renderPipeline(r){
  controls();
 }
 async function refreshPipeline(){
- const s=await post('pipeline-status',{});pipelineEnabled=s.enabled;pipelinePending=s.pending;
+ const s=await post('pipeline-status',{});pipelineEnabled=s.enabled;pipelinePending=s.pending;pipelineDurable=s.durable;
  const h=$('pipeline-history'),previous=h.value;h.replaceChildren(element('option',{value:''},'Select mission'));
  for(const row of s.history.filter(x=>pipelineTerminal.has(x.state)))h.append(element('option',{value:row.id},row.projectId+' · '+row.state));
  if([...h.options].some(o=>o.value===previous))h.value=previous;
  renderPipeline(s.record);
- show('pipeline-status',pipelineEnabled?'Local model pipeline enabled. No automatic inference.':'Pipeline locked. Enable explicit local model and pipeline configuration.');
+ show('pipeline-journal-view',pipelineDurable&&s.record? (await post('pipeline-journal',{id:s.record.id})).entries:'No durable journal selected.');
+ show('pipeline-status',pipelineEnabled?(pipelineDurable?'Durable local pipeline enabled. Restart requires fresh recovery approval.':'Local model pipeline enabled. No automatic inference.'):'Pipeline locked. Enable explicit local model and pipeline configuration.');
 }
 function pipelineControls(normalPending){
  const editable=enabled&&pipelineEnabled&&!busy&&!uncertain&&!normalPending&&!pipelineActive();
@@ -310,7 +311,7 @@ $('pipeline-recover').addEventListener('click',()=>{
 $('pipeline-step').addEventListener('click',()=>{
  if($('pipeline-step').disabled)return;
  const r=pipelineRecord,verb=pipelineVerb[r.state],confirmation=$('pipeline-confirm').value;
- const path={START:'start',INFER:'infer',VALIDATE:'validate',FINALIZE:'finalize'}[verb];
+ const path={RECOVER:'recover',START:'start',INFER:'infer',VALIDATE:'validate',FINALIZE:'finalize'}[verb];
  action(async()=>{
   show('pipeline-status','Running approved '+verb+' step.');
   renderPipeline(await post('pipeline-'+path,{id:r.id,reviewHash:r.review.reviewHash,confirmation}));
