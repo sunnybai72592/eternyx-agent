@@ -91,3 +91,18 @@ test('relational routes remain locked by default and reject invalid relationship
  assert.equal((await post('prepare-relational',relationalSample('origin'),{Origin:'https://invalid.test'})).status,403);
  assert.equal((await(await post('status',{})).json()).record,null);
 });
+
+test('versioned upgrade uses shared review, actual rollback and commit, and package export',async t=>{
+ const {post}=await fixture(t,true);
+ const schema={title:'Project',entities:[{name:'projects',fields:[{name:'title',type:'text',maxBytes:80}]}]};
+ const next=structuredClone(schema);next.entities[0].fields.push({name:'active',type:'boolean'});
+ const request={eventId:'upgrade',applicationId:'project',baseVersion:1,before:{schema,records:[{entity:'projects',id:'p1',values:{title:'Test'}}]},steps:[{fromVersion:1,toVersion:2,afterSchema:next,defaults:[{entity:'projects',field:'active',value:true}]}]};
+ const r=await(await post('prepare-upgrade',request)).json();assert.equal(r.state,'awaiting_review');
+ assert.equal((await post('prepare',sample('blocked-by-upgrade'))).status,400);
+ assert.equal((await post('execute',{...approve(r),confirmation:'wrong'})).status,400);
+ const done=await(await post('execute',approve(r))).json();assert.equal(done.state,'completed',done.error);
+ assert.equal(done.result.reopened.version,2);assert.equal(done.result.rollbackVerified,true);
+ const pkg=await(await post('export',{id:r.id,reviewHash:r.reviewHash,confirmation:'EXPORT '+r.reviewHash})).json();
+ assert.equal(pkg.schema,'eternyx-application-upgrade-package-v1');assert.equal(pkg.receipt.resultHash,done.result.resultHash);
+ assert.equal((await post('execute',approve(r))).status,400);
+});
