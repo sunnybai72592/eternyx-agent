@@ -158,7 +158,14 @@ export function createProjectReleaseEngine({mode='locked',scope,clock=Date.now,m
   const body={schema:'eternyx-project-release-package-v1',manifest:r.manifest,reviewHash:r.reviewHash,receipt:r.result,patch:r.manifest.plan.patch};
   const pkg=copy({...body,packageHash:hash(body)});verifyProjectReleasePackage(pkg);return pkg;
  }
- return Object.freeze({prepare,execute,cancel,verify,exportRelease,inspect:(ctx,id)=>copy(get(ctx,id))});
+ function history(ctx){
+  guard(ctx);
+  return [...runs.keys()].reverse().map(id=>{
+   const r=get(ctx,id),p=r.manifest.plan;
+   return {id,projectId:p.projectId,revision:p.revision,targetRevision:p.targetRevision,state:r.state,reviewHash:r.reviewHash,releaseGate:r.result?.release.releaseGate??null};
+  });
+ }
+ return Object.freeze({prepare,execute,cancel,verify,exportRelease,exportPackage:exportRelease,history,inspect:(ctx,id)=>copy(get(ctx,id)),status:ctx=>{guard(ctx);return {active:false,retained:runs.size};}});
 }
 export const PROJECT_PACKAGE_MAX_BYTES=1048576;
 function requestFrom(plan){

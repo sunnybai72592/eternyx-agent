@@ -191,6 +191,18 @@ test('Chrome operator reviews, authorizes and cancels at desktop and phone width
     await wait("return document.querySelector('#app-status').textContent === 'Application acceptance: completed.'");
     assert.equal(await script("return JSON.parse(document.querySelector('#app-receipt').textContent).foreignKeyViolations"),0);
     assert.equal(await script("return document.querySelector('#export-app').disabled"),false);
+    // Project workbench keeps source inert and renders its distinct release evidence.
+    await activate('#prepare-project',true);
+    await wait("return document.querySelector('#app-status').textContent === 'Project review prepared. No execution yet.'");
+    assert.ok((await script("return document.querySelector('#project-impact').textContent")).includes('src/app.mjs'));
+    assert.equal(await script("return document.querySelector('#project-before').textContent"),'export const count = 1;\n');
+    assert.equal(await script("return document.querySelector('#project-after').textContent"),'export const count = 2;\n');
+    await activate('#confirm-app');await activate('#execute-app',true);
+    await wait("return document.querySelector('#app-status').textContent === 'Application acceptance: completed.' && !document.querySelector('#advance-project').disabled");
+    assert.ok((await script("return document.querySelector('#evidence-summary').textContent")).includes('Release gate: passed'));
+    await activate('#advance-project',true);
+    assert.equal(await script("return document.querySelector('#project-revision').value"),'2');
+    assert.deepEqual(await script("return JSON.parse(document.querySelector('#project-changes').value)"),[]);
     // Mobile-only shell: real pins, searchable groups and existing controls.
     await command(session+'/window/rect','POST',{width:390,height:850});
     await command(session+'/url','POST',{url:web.origin});
