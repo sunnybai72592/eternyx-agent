@@ -103,13 +103,19 @@ function openDurableMissions(path,{mode='locked',memoryStore,cognitiveMemory,sco
  }
  const publicView=({input,claimId,ownerPid,...r})=>structuredClone(r);
  function outcome(fn){const r=tx(fn);if(r.error)deny(r.error);return r.record;}
- function prepare(input){
+ function prepare(input,expectedMissionHash=null){
+  if(expectedMissionHash!==null&&(!cognitive||typeof expectedMissionHash!=='string'||! /^[a-f0-9]{64}$/.test(expectedMissionHash)))deny('DURABLE_COGNITIVE_PREVIEW_INVALID');
   const copy=structuredClone(input),serialized=encode(copy,65536);
   return outcome(()=>{
    const t=now(),rows=refresh(t),existing=rows.find(r=>r.eventId===copy?.eventId);
-   if(existing)return same(existing.input,copy)?{record:publicView(existing)}:{error:'DURABLE_KNOWLEDGE_EVENT_CONFLICT'};
+   if(existing){
+    if(expectedMissionHash!==null&&hash(existing.manifest.mission)!==expectedMissionHash)return {error:'DURABLE_COGNITIVE_PREVIEW_CHANGED'};
+    return same(existing.input,copy)?{record:publicView(existing)}:{error:'DURABLE_KNOWLEDGE_EVENT_CONFLICT'};
+   }
    if(rows.length>=MAX)return {error:'DURABLE_KNOWLEDGE_CAPACITY'};
-   const mission=compile(copy),manifest={schema:reviewSchema,scope:owner,eventId:copy.eventId,requestHash:hash(copy),createdAt:t,expiresAt:t+TTL,mission};
+   const mission=compile(copy);
+   if(expectedMissionHash!==null&&hash(mission)!==expectedMissionHash)return {error:'DURABLE_COGNITIVE_PREVIEW_CHANGED'};
+   const manifest={schema:reviewSchema,scope:owner,eventId:copy.eventId,requestHash:hash(copy),createdAt:t,expiresAt:t+TTL,mission};
    db.prepare("INSERT INTO mission_runs VALUES(?,?,?,?,'awaiting_review',NULL,NULL,NULL)").run(copy.eventId,serialized,encode(manifest,adaptive||cognitive?262144:131072),hash(manifest));
    return {record:publicView(checked().find(r=>r.eventId===copy.eventId))};
   });
