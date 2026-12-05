@@ -11,3 +11,11 @@ export function taskSummary(task){
 export function receiptSummary(receipt){
  return {title:receipt.taskId+' · '+receipt.tool,detail:JSON.stringify(receipt.output,null,2),verified:receipt.status==='verified'};
 }
+
+// Presentation only: an ordered receipt list must match the reviewed task identities.
+export function reportsAllVerified(mission,response){
+ const tasks=mission?.tasks, result=response?.result, receipts=result?.receipts;
+ return response?.state==='completed'&&result?.status==='completed'&&result?.objective===mission?.objective&&
+  Array.isArray(tasks)&&tasks.length>0&&Array.isArray(receipts)&&receipts.length===tasks.length&&
+  tasks.every((task,i)=>receipts[i]?.taskId===task.id&&receipts[i]?.tool===task.tool&&receipts[i]?.status==='verified');
+}
