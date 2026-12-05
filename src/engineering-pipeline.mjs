@@ -162,5 +162,12 @@ export function createEngineeringPipeline({mode='locked',scope,adapter,clock=Dat
   if(request.resultHash!==v.result.resultHash||request.confirmation!=='EXPORT '+v.result.resultHash)deny('PIPELINE_APPROVAL_REQUIRED');
   return copy({receipt:v.result,package:r.package});
  }
- return Object.freeze({prepare,start,propose,validate,finalize,cancel,verify,exportRelease,inspect:(ctx,id)=>view(get(ctx,id))});
+ function history(ctx){
+  guard(ctx);
+  return [...runs.keys()].reverse().map(id=>{
+   const v=get(ctx,id).record;
+   return {id,projectId:v.plan.projectId,revision:v.plan.revision,state:v.state,stageIndex:v.stageIndex,stages:v.plan.stages.length,attempt:v.attempt,planHash:v.planHash,resultHash:v.result?.resultHash??null};
+  });
+ }
+ return Object.freeze({prepare,start,propose,validate,finalize,cancel,verify,exportRelease,history,inspect:(ctx,id)=>view(get(ctx,id))});
 }

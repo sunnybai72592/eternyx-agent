@@ -19,13 +19,16 @@ function privatePath(value){
  return path;
 }
 try {
+ const pipelineEnabled=process.env.ETERNYX_ENGINEERING_PIPELINE==='1';
  const local=process.env.ETERNYX_LOCAL_MODEL==='1'?createOllamaAdapter({enabled:true,model:process.env.ETERNYX_MODEL}):null;
- if(local)router=createModelRouter({mode:'local-rehearsal',providers:[{id:'local-model',adapter:local,maxActive:1}],routes:{chat:'local-model',planning:'local-model'},maxCalls:256,maxActive:1,maxInputBytes:2097152});
+ if(local)router=createModelRouter({mode:'local-rehearsal',providers:[{id:'local-model',adapter:local,maxActive:1}],routes:{chat:'local-model',planning:'local-model',...(pipelineEnabled?{engineering:'local-model'}:{})},maxCalls:256,maxActive:1,maxInputBytes:2097152});
  const memoryPath=process.env.ETERNYX_MEMORY_PATH;
  if(memoryPath)memoryStore=openMemoryStore(privatePath(memoryPath));
  if(process.env.ETERNYX_QUEUE_PATH)queueStore=openObjectiveQueue(privatePath(process.env.ETERNYX_QUEUE_PATH),{mode:'local-rehearsal'});
  if(process.env.ETERNYX_CYCLES_PATH)cycleStore=openOperatingCycles(privatePath(process.env.ETERNYX_CYCLES_PATH),{mode:'offline-review',scope:operatingCycleScope()});
  const engineeringEnabled=process.env.ETERNYX_ENGINEERING_REHEARSAL==='1';
+ if(pipelineEnabled&&(!engineeringEnabled||!router))throw Error('PIPELINE_LOCKED');
+ const engineeringPipelineAdapter=pipelineEnabled?router.adapter('engineering'):null;
  const registryDir=process.env.ETERNYX_ENGINEERING_REGISTRY_DIR;
  if(registryDir){
   if(!engineeringEnabled||process.env.ETERNYX_ENGINEERING_REGISTRY!=='1')throw Error('REGISTRY_LOCKED');
@@ -36,7 +39,7 @@ try {
  const missionDemoEnabled=process.env.ETERNYX_MISSION_DEMO==='1';
  const missionDemoPath=missionDemoEnabled?process.env.ETERNYX_RUNTIME_QUEUE_PATH:null;
  if(missionDemoEnabled&&!missionDemoPath)throw Error('MISSION_DEMO_PRIVATE_QUEUE_REQUIRED');
- const web=await startLocalWeb({modelRouter:router,memoryStore,queueStore,cycleStore,engineeringEnabled,engineeringRegistry,missionDemoPath});
+ const web=await startLocalWeb({modelRouter:router,memoryStore,queueStore,cycleStore,engineeringEnabled,engineeringRegistry,engineeringPipelineAdapter,missionDemoPath});
  if(missionDemoEnabled)console.log('Mission Control background demo enabled. Start a separate demo worker to run approved samples.');
  console.log(engineeringEnabled?'Explicit local application engineering enabled. Synthetic fixtures only.':'Local application engineering disabled.');
  console.log(cycleStore?'Explicit local operating cycles enabled. Keep the database private.':'Local operating cycles disabled.');
