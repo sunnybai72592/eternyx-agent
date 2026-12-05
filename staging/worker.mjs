@@ -220,29 +220,74 @@ async function readBody(request){
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buf.subarray(0,size)));
  }finally{reader.releaseLock();}
 }
-const browserHtml=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Eternyx Agent · Private Staging</title><link rel="stylesheet" href="/stage.css"><script type="module" src="/stage.js"></script></head><body><main><header><p>ETERNYX AGENT · PRIVATE STAGING</p><h1>Mission Control</h1><p>Review and approve a bounded mission. The hosted worker can finish it after you close this tab.</p></header><section aria-label="Sample jobs"><p id="status" role="status">Checking staging.</p><div><button id="prepare" disabled>Prepare sample</button><button id="refresh">Refresh</button></div><details id="totals-form" hidden><summary>Reconcile your own numbers</summary><label for="input-values">Comma-separated whole numbers (up to 24)</label><input id="input-values" placeholder="120, -35, 40" maxlength="240" autocomplete="off"><label for="input-expected">Expected total</label><input id="input-expected" placeholder="125" maxlength="9" autocomplete="off"><button id="prepare-totals" disabled>Review totals mission</button><p>Private staging: use test numbers, not financial or personal data.</p></details><details id="text-form" hidden><summary>Analyze synthetic text</summary><label for="input-text">Test text (up to 240 ASCII characters)</label><textarea id="input-text" maxlength="240" rows="4" autocomplete="off"></textarea><label for="input-words">Expected word count</label><input id="input-words" maxlength="3" inputmode="numeric" autocomplete="off"><button id="prepare-text" disabled>Review text mission</button><p>Use synthetic text only. Do not enter confidential or personal information.</p></details><div id="combined-form" hidden><p>Fill in both the totals and text forms above to run a single combined mission.</p><button id="prepare-combined" disabled>Review combined mission</button></div><details id="composer-form" hidden><summary>Compose a custom mission</summary><label for="composer-json">Synthetic mission JSON (maximum 1024 bytes per request)</label><textarea id="composer-json" rows="9" maxlength="1024" spellcheck="false"></textarea><button id="load-composer" disabled>Load editable example</button><button id="prepare-composed" disabled>Review custom mission</button><p>Up to six ordered tasks. Use only built-in sum, text statistics, comparisons and summary tools. No personal data or executable code.</p></details><details id="objective-form" hidden><summary>Plan from an objective</summary><label for="objective-input">Synthetic English objective (supported commands only)</label><textarea id="objective-input" maxlength="600" rows="3" placeholder="Verify total 12, -5, 8 equals 15"></textarea><button id="objective-example" disabled>Load combined example</button><button id="plan-objective" disabled>Preview plan</button><button id="use-objective-plan" disabled>Send plan to composer</button><pre id="objective-preview" aria-live="polite"></pre><p>Preview does not create a job or run tools. Review the generated JSON in the composer, prepare it, and type its exact approval. No model or external service is called.</p></details><label for="jobs">Your saved jobs</label><select id="jobs"></select><div id="receipt-summary" aria-label="Verified results"></div><details open><summary>Exact review and verified receipts</summary><pre id="record"></pre></details><button id="download-receipt" hidden>Download mission receipt</button><label for="command">Type the exact approval command</label><code id="approval-command"></code><input id="command" maxlength="72" autocomplete="off" spellcheck="false" disabled><button id="approve" disabled>Approve for background</button><button id="cancel" disabled>Cancel pending job</button></section><footer>Built-in calculations and text analysis only. No model, external tools, or production data.</footer></main></body></html>`;
+const browserHtml=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Eternyx Agent · Private Staging</title><link rel="stylesheet" href="/stage.css"><script type="module" src="/stage.js"></script></head><body><main><header><p>ETERNYX AGENT · PRIVATE STAGING</p><h1>Mission Control</h1><p>Review and approve a bounded mission. The hosted worker can finish it after you close this tab.</p></header><section aria-label="Sample jobs"><p id="stage-mode">Checking access</p><p id="status" role="status">Checking staging.</p><p id="last-check"></p><p id="failure" role="alert" hidden></p><div><button id="prepare" disabled>Prepare sample</button><button id="refresh">Refresh</button></div><details id="totals-form" hidden><summary>Reconcile your own numbers</summary><label for="input-values">Comma-separated whole numbers (up to 24)</label><input id="input-values" placeholder="120, -35, 40" maxlength="240" autocomplete="off"><label for="input-expected">Expected total</label><input id="input-expected" placeholder="125" maxlength="9" autocomplete="off"><button id="prepare-totals" disabled>Review totals mission</button><p>Private staging: use test numbers, not financial or personal data.</p></details><details id="text-form" hidden><summary>Analyze synthetic text</summary><label for="input-text">Test text (up to 240 ASCII characters)</label><textarea id="input-text" maxlength="240" rows="4" autocomplete="off"></textarea><label for="input-words">Expected word count</label><input id="input-words" maxlength="3" inputmode="numeric" autocomplete="off"><button id="prepare-text" disabled>Review text mission</button><p>Use synthetic text only. Do not enter confidential or personal information.</p></details><div id="combined-form" hidden><p>Fill in both the totals and text forms above to run a single combined mission.</p><button id="prepare-combined" disabled>Review combined mission</button></div><details id="objective-form" hidden><summary>Plan from an objective</summary><label for="objective-input">Synthetic English objective (supported commands only)</label><textarea id="objective-input" maxlength="600" rows="3" placeholder="Verify total 12, -5, 8 equals 15"></textarea><button id="objective-example" disabled>Load combined example</button><button id="plan-objective" disabled>Preview plan</button><button id="use-objective-plan" disabled>Send plan to composer</button><pre id="objective-preview" aria-live="polite"></pre><p>Preview does not create a job or run tools. Review the generated JSON in the composer, prepare it, and type its exact approval. No model or external service is called.</p></details><details id="composer-form" hidden><summary>Compose a custom mission</summary><label for="composer-json">Synthetic mission JSON (maximum 1024 bytes per request)</label><textarea id="composer-json" rows="9" maxlength="1024" spellcheck="false"></textarea><button id="load-composer" disabled>Load editable example</button><button id="prepare-composed" disabled>Review custom mission</button><p>Up to six ordered tasks. Use only built-in sum, text statistics, comparisons and summary tools. No personal data or executable code.</p></details><label for="jobs">Your saved jobs</label><select id="jobs"></select><p id="milestone"></p><details id="review-summary" hidden><summary>Mission steps and inputs</summary><ol id="mission-steps"></ol></details><div id="receipt-summary" aria-label="Verified results"></div><details open><summary>Exact review and verified receipts</summary><pre id="record"></pre></details><button id="download-receipt" hidden>Download mission receipt</button><label for="command">Type the exact approval command</label><code id="approval-command"></code><button type="button" id="copy-approval" hidden>Copy command</button><p id="approval-time" hidden></p><p id="approval-help" hidden></p><input id="command" aria-describedby="approval-time approval-help" maxlength="72" autocomplete="off" spellcheck="false" disabled><button id="approve" disabled>Approve for background</button><button id="cancel" disabled>Cancel pending job</button><fieldset id="confirm-cancel" hidden><legend>Cancel this job?</legend><button type="button" id="cancel-yes">Confirm cancellation</button><button type="button" id="cancel-no">Keep job</button></fieldset></section><footer>Built-in calculations and text analysis only. No model, external tools, or production data.</footer></main></body></html>`;
 const browserCss=`:root{color-scheme:dark;background:#111521;color:#f0f1ff;font:1rem system-ui}main{max-width:54rem;padding:1.5rem;margin:auto}header,section,footer{margin-bottom:1rem}section{padding:1rem;border:1px solid #444969;border-radius:1rem;background:#1a2031}h1{margin:.25em 0}label{display:block;margin-top:.8rem}button,input,select,textarea{font:inherit;padding:.55rem;margin:.25rem .25rem .25rem 0;max-width:100%;border-radius:.4rem}input,textarea{box-sizing:border-box;width:100%}button:not(:disabled){background:#cbc3ff;color:#16132c}code{overflow-wrap:anywhere}pre{padding:.75rem;overflow:auto;max-height:23rem;background:#111521}details{margin:1rem 0}footer{font-size:.9rem}`;
 const browserJs=`
 const $=id=>document.getElementById(id), s=$('status'), list=$('jobs'), input=$('command');
 let active=null, busy=false, enabled=false, evidence=false, timer, objectivePlan=null;
+let connected=false, cancelTarget=null, pollDelay=5000, countdown, checkedAt=null, serverClock=null;
+const labels={awaiting_review:'Awaiting your review',approved:'Approved and queued',running:'Worker is running',completed:'Verified and completed',cancelled:'Cancelled',expired:'Approval expired',interrupted:'Interrupted; not retried'};
+const errors={ORIGIN_DENIED:'Reload Mission Control from its original address.',INVALID_BODY:'Check the input size and format.',INVALID_REQUEST:'Check the mission values and their limits.',EXACT_APPROVAL_REQUIRED:'The command did not match this review.',JOB_INACTIVE:'This job is no longer waiting for that action. Refresh its status.',STAGING_CAPACITY:'This private rehearsal reached its job limit.',STAGING_LOCKED:'The staging window is closed or execution is locked.',EXECUTION_LOCKED:'Execution is locked.',STAGING_UNAVAILABLE:'The worker could not verify the current job. Refresh before trying again.',ACCESS_REQUIRED:'Your session ended. Reload this page and sign in.',NOT_FOUND:'This job is not available to this account.'};
+const needsRefresh=new Set(['ACCESS_REQUIRED','STAGING_LOCKED','EXECUTION_LOCKED','STAGING_UNAVAILABLE','JOB_INACTIVE','NOT_FOUND','ORIGIN_DENIED','NETWORK','RESPONSE']);
+function failure(code){const e=Error(errors[code]??'Could not refresh Mission Control. Check your connection and try Refresh.');e.code=code;return e;}
+function now(){return serverClock?serverClock.wall+performance.now()-serverClock.mono:Date.now();}
+function remaining(){return Number.isSafeInteger(active?.manifest?.expiresAt)?Math.max(0,active.manifest.expiresAt-now()):0;}
+function dismissCancel(){cancelTarget=null;$('confirm-cancel').hidden=true;}
+function updateExpiry(){
+ const left=remaining(),t=$('approval-time'),review=active?.state==='awaiting_review'&&enabled;
+ t.hidden=!review;if(!review)return;
+ const secs=Math.ceil(left/1000);
+ t.textContent=left?'Approval expires in '+Math.floor(secs/60)+':'+String(secs%60).padStart(2,'0'):'Approval expired. Refresh, then prepare a fresh review.';
+}
+function armCountdown(){
+ clearTimeout(countdown);
+ if(active?.state==='awaiting_review'&&enabled&&remaining()>0&&!document.hidden)countdown=setTimeout(()=>{controls();armCountdown();},1000);
+}
+function clearUnverified(){
+ connected=false;enabled=false;evidence=false;checkedAt=null;cancelTarget=null;list.replaceChildren();input.value='';objectivePlan=null;$('objective-preview').textContent='';
+ draw(null);$('stage-mode').textContent='Status unverified';s.textContent='Refresh is required before actions can resume.';
+}
 async function api(action,data){
- const r=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Eternyx-Staging':'1'},body:JSON.stringify(data)});
- const body=await r.json();if(!r.ok)throw Error(body.error);return body;
+ let r,body;
+ try{r=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Eternyx-Staging':'1'},body:JSON.stringify(data)});}
+ catch{throw failure('NETWORK');}
+ if(r.redirected||r.status===401)throw failure('ACCESS_REQUIRED');
+ try{body=await r.json();}catch{throw failure('RESPONSE');}
+ if(!r.ok)throw failure(typeof body?.error==='string'&&Object.hasOwn(errors,body.error)?body.error:'RESPONSE');
+ const providerTime=Date.parse(r.headers.get('date')??'');
+ if(Number.isFinite(providerTime))serverClock={wall:providerTime,mono:performance.now()};
+ return body;
 }
 function controls(){
- const review=active?.state==='awaiting_review';
+ const review=active?.state==='awaiting_review', current=connected&&enabled;
  $('objective-form').hidden=!enabled;$('objective-input').disabled=!enabled||busy;$('objective-example').disabled=!enabled||busy;$('plan-objective').disabled=!enabled||busy;$('use-objective-plan').disabled=!enabled||busy||!objectivePlan;
  $('composer-form').hidden=!enabled;$('load-composer').disabled=!enabled||busy;$('prepare-composed').disabled=!enabled||busy;$('combined-form').hidden=!enabled;$('prepare-combined').disabled=!enabled||busy;$('text-form').hidden=!enabled;$('prepare-text').disabled=!enabled||busy;$('totals-form').hidden=!enabled;$('prepare-totals').disabled=!enabled||busy;$('prepare').disabled=!enabled||busy;$('refresh').disabled=busy;list.disabled=busy||!list.options.length;
- input.disabled=busy||!review||!enabled;$('approve').disabled=input.disabled||input.value!==active?.approvalCommand;
- $('cancel').disabled=busy||!enabled||!['awaiting_review','approved'].includes(active?.state);
+ updateExpiry();
+ input.disabled=busy||!review||!current||remaining()===0;$('approve').disabled=input.disabled||input.value!==active?.approvalCommand;
+ $('copy-approval').hidden=!review||!current;$('copy-approval').disabled=input.disabled;
+ $('approval-help').hidden=!review;
+ $('cancel').disabled=busy||!current||!['awaiting_review','approved'].includes(active?.state)||remaining()===0;
+ $('cancel-yes').disabled=$('cancel').disabled||cancelTarget!==active?.id;
+ if($('cancel-yes').disabled)$('confirm-cancel').hidden=true;
 }
 function draw(job){
- if(active?.id!==job?.id||active?.state!==job?.state)input.value='';
+ if(active?.id!==job?.id||active?.state!==job?.state){input.value='';dismissCancel();$('approval-help').textContent='Copy or type the exact command, then approve this job explicitly.';}
+ $('stage-mode').textContent=evidence?'Read-only receipts':enabled?'Execution window open':'Sign-in only';
+ $('milestone').textContent=job?(Object.hasOwn(labels,job.state)?labels[job.state]:'Unknown job state'):'No mission selected';
+ $('last-check').textContent=checkedAt===null?'No verified refresh yet.':'Last verified update: '+new Date(checkedAt).toLocaleTimeString();
  active=job;
  $('download-receipt').hidden=job?.state!=='completed'||!['sample','totals','text','combined','composed'].some(kind=>job?.manifest?.schema==='eternyx-stage-'+kind+'-v1');
  if(job)list.value=job.id;
  $('record').textContent=job?JSON.stringify(job,null,2):'No job selected.';
  $('approval-command').textContent=job?.approvalCommand??'';
+ const steps=$('mission-steps');steps.replaceChildren();
+ $('review-summary').hidden=!job?.manifest?.graph?.tasks?.length;
+ for(const task of job?.manifest?.graph?.tasks??[]){
+  const step=document.createElement('li');
+  step.textContent=task.id+' · '+task.tool+(task.dependsOn.length?' · after '+task.dependsOn.join(', '):' · starts independently');
+  const values=document.createElement('pre');
+  values.textContent=JSON.stringify(task.input,null,2);step.append(values);steps.append(step);
+ }
  $('receipt-summary').replaceChildren();
  for(const task of job?.result?.tasks??[]){
   const receipt=document.createElement('p');
@@ -258,15 +303,22 @@ function draw(job){
   job.state==='completed'?'Completed. Inspect the verified receipts below.':job.state.replaceAll('_',' ');
 }
 async function refresh(id=active?.id){
- const data=await api('list',{});enabled=data.executionEnabled;evidence=data.receiptsReadOnly===true;list.replaceChildren();
+ const data=await api('list',{}),target=data.jobs.find(x=>x.id===id)??data.jobs[0];
+ const job=target?await api('inspect',{id:target.id}):null;
+ enabled=data.executionEnabled===true;evidence=data.receiptsReadOnly===true;connected=true;checkedAt=Date.now();list.replaceChildren();
  for(const j of data.jobs){const option=document.createElement('option');option.value=j.id;option.textContent=j.id;list.append(option);}
- const target=data.jobs.find(x=>x.id===id)??data.jobs[0];draw(target?await api('inspect',{id:target.id}):null);
+ draw(job);
 }
 async function act(f){
- if(busy)return;busy=true;clearTimeout(timer);controls();
- try{await f();}catch(e){s.textContent='Staging could not update the job: '+e.message;return;}
- finally{busy=false;controls();}
- if(['approved','running'].includes(active?.state)&&!document.hidden)timer=setTimeout(()=>act(()=>refresh()),5000);
+ if(busy)return;busy=true;clearTimeout(timer);$('failure').hidden=true;controls();
+ try{await f();}catch(e){
+  if(needsRefresh.has(e.code))clearUnverified();
+  $('failure').textContent=e.code?e.message:e.message.startsWith('Enter ')||e.message.startsWith('Complete ')?e.message:'Could not refresh Mission Control. Try Refresh.';
+  $('failure').hidden=false;pollDelay=5000;return;
+ }finally{busy=false;controls();armCountdown();}
+ if(['approved','running'].includes(active?.state)&&!document.hidden){
+  timer=setTimeout(()=>act(()=>refresh()),pollDelay);pollDelay=Math.min(15000,pollDelay+5000);
+ }else pollDelay=5000;
 }
 $('prepare').onclick=()=>act(async()=>refresh((await api('prepare',{})).id));
 $('prepare-totals').onclick=()=>act(async()=>{
@@ -296,7 +348,7 @@ $('load-composer').onclick=()=>{$('composer-json').value=JSON.stringify({objecti
  {id:'report',tool:'mission.summarize-checks',input:{},dependsOn:['verify-first','verify-second']}
 ]},null,2);};
 $('prepare-composed').onclick=()=>act(async()=>{
- const mission=JSON.parse($('composer-json').value);
+ let mission;try{mission=JSON.parse($('composer-json').value);}catch{throw Error('Enter valid mission JSON.');}
  await refresh((await api('prepare',mission)).id);
 });
 $('download-receipt').onclick=()=>{
@@ -319,10 +371,24 @@ $('use-objective-plan').onclick=()=>{
  $('composer-json').value=JSON.stringify(objectivePlan);
  $('composer-form').open=true;$('composer-json').focus();
 };
-$('refresh').onclick=()=>act(()=>refresh());list.onchange=()=>act(()=>refresh(list.value));input.oninput=controls;
-$('approve').onclick=()=>{if(!$('approve').disabled){const {id,reviewHash}=active,confirmation=input.value;input.value='';act(async()=>draw(await api('approve',{id,reviewHash,confirmation})));}};
-$('cancel').onclick=()=>act(async()=>draw(await api('cancel',{id:active.id})));
-document.addEventListener('visibilitychange',()=>{if(!document.hidden)act(()=>refresh());else clearTimeout(timer);});
+$('refresh').onclick=()=>{pollDelay=5000;return act(()=>refresh());};list.onchange=()=>{dismissCancel();return act(()=>refresh(list.value));};input.oninput=controls;
+$('approve').onclick=()=>{if(!$('approve').disabled){const {id,reviewHash}=active,confirmation=input.value;input.value='';return act(async()=>draw(await api('approve',{id,reviewHash,confirmation})));}};
+$('copy-approval').onclick=async()=>{
+ if($('copy-approval').disabled)return;
+ const selected=active.id,command=active.approvalCommand;
+ try{await navigator.clipboard.writeText(command);if(active?.id===selected)$('approval-help').textContent='Command copied. Paste it into the field, then approve explicitly.';}
+ catch{if(active?.id===selected)$('approval-help').textContent='Could not copy. Select and copy the command manually.';}
+};
+$('cancel').onclick=()=>{
+ if($('cancel').disabled)return;
+ cancelTarget=active.id;$('confirm-cancel').hidden=false;controls();$('cancel-no').focus();
+};
+$('cancel-no').onclick=()=>{dismissCancel();$('cancel').focus();};
+$('cancel-yes').onclick=()=>{
+ if($('cancel-yes').disabled||cancelTarget!==active?.id)return;
+ const id=cancelTarget;dismissCancel();return act(async()=>draw(await api('cancel',{id})));
+};
+document.addEventListener('visibilitychange',()=>{if(!document.hidden){pollDelay=5000;return act(()=>refresh());}else{clearTimeout(timer);clearTimeout(countdown);}});
 act(()=>refresh());
 `;
 const assets=new Map([['/',[browserHtml,'text/html']],['/stage.css',[browserCss,'text/css']],['/stage.js',[browserJs,'text/javascript']]]);
