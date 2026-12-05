@@ -1,0 +1,55 @@
+{
+  "objective": "Combine verified numerical and text results",
+  "tasks": [
+    {
+      "id": "numbers",
+      "kind": "literal",
+      "tool": "math.sum",
+      "input": {
+        "values": [
+          12,
+          25,
+          8
+        ]
+      }
+    },
+    {
+      "id": "words",
+      "kind": "literal",
+      "tool": "text.stats",
+      "input": {
+        "text": "alpha beta gamma"
+      }
+    },
+    {
+      "id": "combined",
+      "kind": "derived",
+      "tool": "math.sum",
+      "refs": [
+        {
+          "taskId": "numbers",
+          "field": "sum"
+        },
+        {
+          "taskId": "words",
+          "field": "words"
+        }
+      ]
+    },
+    {
+      "id": "summary",
+      "kind": "derived",
+      "tool": "math.summary",
+      "refs": [
+        {
+          "taskId": "combined",
+          "field": "sum"
+        },
+        {
+          "taskId": "numbers",
+          "field": "sum"
+        }
+      ]
+    }
+  ]
+}
