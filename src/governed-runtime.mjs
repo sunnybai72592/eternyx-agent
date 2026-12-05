@@ -5,6 +5,7 @@ import {openAuditChain} from './audit-chain.mjs';
 import {createMissionRuntime,validateMission,estimateMissionCost} from './core.mjs';
 import {createConnectorTransport} from './connector-transport.mjs';
 import {createAutonomyRuntime} from './autonomy-runtime.mjs';
+import {createExecutionRuntime} from './execution-runtime.mjs';
 
 const deny=code=>{throw Error(code);};
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
@@ -17,7 +18,7 @@ const integer=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
 //
 // Nothing here grants authority: the principal only carries what an operator
 // signed into it, and the contract can never exceed the principal's limits.
-export function createGovernedRuntime({key,clock=Date.now,ledgerPath,auditPath,estimator,origins,fetchImpl}={}){
+export function createGovernedRuntime({key,clock=Date.now,ledgerPath,auditPath,estimator,origins,fetchImpl,commands,root,binDirs,executionTimeoutMs,executionMaxBytes}={}){
  if(!Buffer.isBuffer(key)||key.length<32)deny('INVALID_PRINCIPAL_KEY');
  if(typeof clock!=='function')deny('INVALID_CLOCK');
  if(ledgerPath!==undefined&&typeof ledgerPath!=='string')deny('INVALID_LEDGER_CONFIG');
@@ -34,6 +35,10 @@ export function createGovernedRuntime({key,clock=Date.now,ledgerPath,auditPath,e
  // Delegation shares this runtime's identity plane and audit chain, so a
  // delegated worker is scoped and recorded like any other execution.
  const autonomy=createAutonomyRuntime({key,authority,clock,audit,ledger});
+ // The local execution runtime shares the identity plane, the ledger and the
+ // audit chain. A command therefore runs with the same authority, the same
+ // money and the same trail as any other governed action.
+ const execution=commands!==undefined?createExecutionRuntime({mode:'local-rehearsal',authority,clock,audit,ledger,commands,root,binDirs,timeoutMs:executionTimeoutMs,maxBytes:executionMaxBytes}):null;
  const scopeOf=principal=>Object.freeze({actor:principal.subject,tenant:principal.tenant,resource:'local-compute'});
  // The ledger and the audit chain are keyed by tenant and actor only. The
  // execution resource is a local constant, not an authority dimension.
@@ -109,11 +114,12 @@ export function createGovernedRuntime({key,clock=Date.now,ledgerPath,auditPath,e
  }
  function auditState(){return audit?audit.verify():null;}
  function auditEntries(scope,limit){return audit?audit.entries(scope,limit):[];}
- function close(){
-  autonomy.close();
-  authority.close();governor.close();
-  if(ledger)ledger.close();
-  if(audit)audit.close();
- }
- return Object.freeze({issue,principal,authorize,reserve,settle,execute,auditState,auditEntries,scopeOf,connectors,autonomy,close});
+  function close(){
+   execution?.close();
+   autonomy.close();
+   authority.close();governor.close();
+   if(ledger)ledger.close();
+   if(audit)audit.close();
+  }
+  return Object.freeze({issue,principal,authorize,reserve,settle,execute,auditState,auditEntries,scopeOf,connectors,autonomy,execution,close});
 }

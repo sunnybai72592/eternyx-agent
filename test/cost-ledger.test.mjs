@@ -70,6 +70,45 @@ test('charges are recorded with kind and amount',t=>{
  assert.deepEqual(c.map(x=>x.kind),['reserved','settled']);
  assert.equal(l.totals(scope).spentMicro,3*MICRO);
 });
+test('a charge spends money that was already reserved',t=>{
+ const f=fixture(t),l=f.open();
+ l.openMission(scope,'m1',10*MICRO);
+ l.reserve(scope,'m1',4*MICRO);
+ const r=l.charge(scope,'m1',3*MICRO);
+ assert.equal(r.chargedMicro,3*MICRO);
+ assert.equal(r.remainingMicro,1*MICRO);
+ assert.equal(l.state(scope,'m1').settledMicro,3*MICRO);
+ assert.equal(l.state(scope,'m1').reservedMicro,1*MICRO);
+ assert.deepEqual(l.charges(scope,'m1').map(c=>c.kind),['reserved','settled']);
+});
+test('a charge above the reserved amount is refused',t=>{
+ const f=fixture(t),l=f.open();
+ l.openMission(scope,'m1',10*MICRO);
+ l.reserve(scope,'m1',4*MICRO);
+ assert.throws(()=>l.charge(scope,'m1',5*MICRO),/SETTLEMENT_EXCEEDS_RESERVATION/);
+ assert.equal(l.state(scope,'m1').settledMicro,0);
+ assert.equal(l.state(scope,'m1').reservedMicro,4*MICRO);
+});
+test('a charge without a reservation is refused',t=>{
+ const f=fixture(t),l=f.open();
+ l.openMission(scope,'m1',10*MICRO);
+ assert.throws(()=>l.charge(scope,'m1',1*MICRO),/SETTLEMENT_EXCEEDS_RESERVATION/);
+ assert.equal(l.state(scope,'m1').settledMicro,0);
+});
+test('a charge against an unknown or closed mission is refused',t=>{
+ const f=fixture(t),l=f.open();
+ assert.throws(()=>l.charge(scope,'m1',1*MICRO),/MISSION_NOT_OPEN/);
+ l.openMission(scope,'m1',10*MICRO);
+ l.reserve(scope,'m1',2*MICRO);
+ l.release(scope,'m1');
+ assert.throws(()=>l.charge(scope,'m1',1*MICRO),/MISSION_NOT_OPEN/);
+});
+test('a charge is tenant isolated',t=>{
+ const f=fixture(t),l=f.open();
+ l.openMission(scope,'m1',10*MICRO);
+ l.reserve(scope,'m1',2*MICRO);
+ assert.throws(()=>l.charge(other,'m1',1*MICRO),/MISSION_NOT_OPEN/);
+});
 test('invalid scope and amounts are denied',t=>{
  const f=fixture(t),l=f.open();
  l.openMission(scope,'m1',10*MICRO);

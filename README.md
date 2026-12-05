@@ -126,3 +126,6 @@ Real outbound calls to operator-registered loopback origins, under a verified pr
 
 ## Delegation runtime (L3)
 Real multi-worker delegation under a reviewed plan, with a verified principal, a reserved budget and parent-side re-verification of every worker receipt. See [autonomy runtime](docs/autonomy-runtime.md). L4 and L5 remain limits rather than behaviour.
+
+## Governed local execution
+Operator-registered programs run under the same principal, ledger and audit chain, with an argument vector instead of a shell, a constructed environment, an anchored sandbox root, byte and time ceilings and process-group termination. See [execution runtime](docs/execution-runtime.md). No pseudo-terminal, no OS sandbox and no CPU or memory limit on the child.

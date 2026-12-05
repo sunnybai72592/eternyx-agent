@@ -14,6 +14,10 @@ A separate control plane sits between a caller and the tool registry. `src/princ
 
 The control plane is deliberately outside model control. No module reads a limit, a capability or an identity from model output; the mission contract is the only artifact that states an intent to be authorized.
 
+## Local execution
+
+`src/execution-runtime.mjs` extends the control plane to local processes. The programs, arguments, working directories, limits and costs are operator declarations, registered once and immutable for the life of the runtime. A caller selects an identifier and supplies bounded values, and the process is spawned with an argument vector rather than a command string, so a value can never become syntax. The child environment is constructed rather than inherited and the sandbox root is anchored by device and inode. Time and output ceilings terminate the process group, the reservation is taken before the spawn and the charge after it, and the receipt can be verified independently of the runtime that produced it. See `docs/execution-runtime.md`.
+
 ## Future work and gates
 - Model gateway: explicit providers, validated outputs, limits and actual inference tests.
 - Persistent runtime: durable state, ownership, authorization, restart recovery and concurrency tests.

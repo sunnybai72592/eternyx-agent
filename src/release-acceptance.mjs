@@ -12,6 +12,7 @@ import {acceptCognitiveLifecycle} from './cognitive-acceptance.mjs';
 import {acceptSpecialistLifecycle} from './specialist-acceptance.mjs';
 import {createGovernedRuntime} from './governed-runtime.mjs';
 import {createAutonomyRuntime} from './autonomy-runtime.mjs';
+import {defineCommand} from './execution-runtime.mjs';
 import {randomBytes} from 'node:crypto';
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
@@ -108,7 +109,33 @@ export async function acceptLocalRelease(){
      assert.throws(()=>autonomy.submit(token,{...contract,autonomy_level:2,execution_mode:'bounded'},plan),/AUTONOMY_DENIED/);
     }finally{autonomy.close();}
    }pass('delegated-l3-workforce',t);
-  t=start();if(process.platform==='linux'){const specialist=await acceptSpecialistLifecycle(dir);assert.equal(specialist.state,'passed');assert.equal(specialist.checks.length,10);pass('persistent-specialist-operator-lifecycle',t);}else checks.push({id:'persistent-specialist-operator-lifecycle',state:'skipped',reason:'Linux local acceptance required'});
+    t=start();{
+     // Governed local execution: a signed principal runs an allowlisted
+     // command inside a sandbox, the money is committed before the process
+     // starts, the receipt verifies afterwards and the audit chain holds.
+     const key=randomBytes(32),root=join(dir,'execution-root');
+     mkdirSync(root,{mode:0o700});writeFileSync(join(root,'marker.txt'),'alpha\n');
+     const commands=[defineCommand({id:'count',program:process.execPath,args:['-e','const fs=require("node:fs");process.stdout.write(String(fs.readFileSync(process.argv[1],"utf8").split("\\n").filter(Boolean).length))',''],inputs:[{name:'file',at:2,pattern:'^[A-Za-z0-9_.-]{1,64}$',path:true}],cost_micro:100,micro_per_kib:10,max_output_bytes:8192,timeout_ms:5000})];
+     const governed=createGovernedRuntime({key,ledgerPath:join(dir,'execution-ledger.sqlite'),auditPath:join(dir,'execution-audit.sqlite'),commands,root});
+     try{
+      const contract={mission_id:'33333333-4444-4555-8666-777777777777',objective:'Count the marker lines',owner_id:'release-operator',autonomy_level:2,execution_mode:'bounded',authorized_tools:['shell.count'],authorized_resources:['local-compute'],constraints:{maximum_cost_usd:0.01,maximum_parallel_workers:1,production_access:false,external_transactions:false},approval_required:true,verification_required:true,checkpointing_enabled:false,status:'planned'};
+      const token=governed.issue({sub:'release-operator',tenant:'local',role:'manager',ttlMs:60000}).token;
+      const prepared=governed.execution.prepare({token,contract,commandId:'count',inputs:{file:'marker.txt'}});
+      assert.equal(prepared.state,'awaiting_review');
+      await assert.rejects(()=>governed.execution.execute({token,id:prepared.id,reviewHash:prepared.reviewHash,confirmation:'not-approved'}),/EXECUTION_APPROVAL_REQUIRED/);
+      assert.throws(()=>governed.execution.prepare({token,contract,commandId:'count',inputs:{file:'..'}}),/EXECUTION_PATH_DENIED/);
+      const done=await governed.execution.execute({token,id:prepared.id,reviewHash:prepared.reviewHash,confirmation:'APPROVE '+prepared.reviewHash});
+      assert.equal(done.state,'completed');
+      assert.equal(done.receipt.stdout,'1');
+      assert.equal(governed.execution.verify({token,id:prepared.id,receipt:done.receipt}),true);
+      const state=governed.auditState();
+      assert.equal(state.valid,true);
+      const events=governed.auditEntries({actor:'release-operator',tenant:'local'}).map(e=>e.event);
+      assert.ok(events.includes('execution.requested'));
+      assert.ok(events.includes('execution.completed'));
+     }finally{governed.close();}
+    }pass('governed-local-execution',t);
+   t=start();if(process.platform==='linux'){const specialist=await acceptSpecialistLifecycle(dir);assert.equal(specialist.state,'passed');assert.equal(specialist.checks.length,10);pass('persistent-specialist-operator-lifecycle',t);}else checks.push({id:'persistent-specialist-operator-lifecycle',state:'skipped',reason:'Linux local acceptance required'});
   return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:false,hostedExecutionVerified:false,productionReady:false,externalActions:false};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}
 }

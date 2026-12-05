@@ -86,6 +86,25 @@ export function openCostLedger(path,{clock=Date.now}={}){
    return {missionId,settledMicro:amountMicro,reservedMicro:0};
   });
  }
+  // Spend money that was already committed for this mission. The charge can
+  // never exceed the committed amount, so the ledger cannot be used to spend
+  // money that was never reserved. A mission is accounted as one pool: the
+  // reservation it holds belongs to the mission, not to an individual caller,
+  // because a mission is owned by exactly one actor and one tenant.
+  function charge(scope,missionId,amountMicro){
+   if(!scopeOK(scope))deny('INVALID_LEDGER_SCOPE');
+   if(!integer(amountMicro,0,Number.MAX_SAFE_INTEGER))deny('INVALID_COST_AMOUNT');
+   return tx(()=>{
+    const t=now(),r=row(scope,missionId);
+    if(!r)deny('MISSION_NOT_OPEN');
+    if(r.state!=='open')deny('MISSION_NOT_OPEN');
+    if(amountMicro>r.reserved_micro)deny('SETTLEMENT_EXCEEDS_RESERVATION');
+    if(r.settled_micro+amountMicro>r.ceiling_micro)deny('COST_LIMIT_EXCEEDED');
+    db.prepare('UPDATE missions SET reserved_micro=reserved_micro-?,settled_micro=settled_micro+?,updated_at=? WHERE mission_id=? AND actor=? AND tenant=?').run(amountMicro,amountMicro,t,missionId,scope.actor,scope.tenant);
+    if(amountMicro>0)db.prepare("INSERT INTO charges(mission_id,actor,tenant,amount_micro,kind,at) VALUES(?,?,?,?,'settled',?)").run(missionId,scope.actor,scope.tenant,amountMicro,t);
+    return {missionId,chargedMicro:amountMicro,remainingMicro:r.reserved_micro-amountMicro};
+   });
+  }
   // Close a mission: settle the actual cost and return the unused part of the
   // reservation. The returned amount is recorded, so the money trail always
   // accounts for the whole reservation.
@@ -134,6 +153,6 @@ export function openCostLedger(path,{clock=Date.now}={}){
   return {spentMicro:r.spent,reservedMicro:r.reserved,missions:r.n};
  }
  function close(){if(closed)return;db.close();closed=true;}
- return Object.freeze({openMission,reserve,settle,closeMission,release,state,charges,totals,close});
+  return Object.freeze({openMission,reserve,settle,charge,closeMission,release,state,charges,totals,close});
 }
 export {MICRO};
