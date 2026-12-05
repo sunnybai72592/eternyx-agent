@@ -1,6 +1,6 @@
 # Eternyx Agent private staging rehearsal
 
-This is a standalone, restricted Mission Control sample for Cloudflare Workers. It is not the Node development server, a production replacement, or a general hosted runtime. It deliberately offers only the two fixed sample calculations. Its Worker is a single module, and serves its own small UI; do not bind Static Assets, a custom domain, or the loopback app. Keep `eternyx-agent` (public preview), `eternyx-staging` (existing workload), and all Universe resources unchanged.
+This is a standalone, restricted Mission Control sample for Cloudflare Workers. It is not the Node development server, a production replacement, or a general hosted runtime. Its original rehearsal uses two fixed calculations. The gated totals pilot below adds bounded user-entered numbers without changing the deployment boundary. Its Worker is a single module, and serves its own small UI; do not bind Static Assets, a custom domain, or the loopback app. Keep `eternyx-agent` (public preview), `eternyx-staging` (existing workload), and all Universe resources unchanged.
 
 ## Admission prerequisites
 
@@ -20,4 +20,12 @@ Scheduler invocations atomically claim no more than one eligible job each, compu
 
 ## Optional read-only evidence review
 
-Admission remains the default and exposes no saved jobs. After a successful rehearsal, a separately reviewed deployment may select `STAGING_PHASE=evidence` with **no** `STAGING_EXPIRES_AT` and **no** cron trigger. This only lists and re-verifies the signed-in owner's completed fixed-sample receipts; other accounts and unfinished jobs are hidden. Preparation, approval, cancellation, and scheduled execution remain disabled. Keep the same exact Access policy and separate D1 binding. Return to admission if the account-isolation or receipt-integrity checks fail. This mode is not required for shutting down a rehearsal and does not replace the admission rollback.
+Admission remains the default and exposes no saved jobs. After a successful rehearsal, a separately reviewed deployment may select `STAGING_PHASE=evidence` with **no** `STAGING_EXPIRES_AT` and **no** cron trigger. This only lists and re-verifies the signed-in owner's completed calculation receipts; other accounts and unfinished jobs are hidden. Preparation, approval, cancellation, and scheduled execution remain disabled. Keep the same exact Access policy and separate D1 binding. Return to admission if the account-isolation or receipt-integrity checks fail. This mode is not required for shutting down a rehearsal and does not replace the admission rollback.
+
+## User-entered totals pilot
+
+The next active staging rehearsal may expose **Reconcile your own numbers**: up to 24 signed whole numbers, each within ±1,000,000, and an expected total within ±24,000,000. Use synthetic data only. The review binds each value and the expected total to the owner, mission and expiry. After approval, the worker computes an integer sum, compares it to the expected value and records whether it matched and by how much. A verified mismatch is a correct result, not a failed run. There are no models, external calls, expression parsing, file uploads, or arbitrary tool selection.
+
+Before enabling an active rehearsal with the new Worker, apply `staging/002-reconcile-totals.sql` **once** to the existing dedicated staging D1 while it is locked. Confirm one nullable `totals_input` column and preserve preexisting rows. The migration leaves legacy fixed-sample inputs and digests unchanged. No migration or feature activation is implied by merging the code.
+
+For the hosted test, enter `120,-35,40` and expect `130`; the owner should see verified sum `125`, difference `-5`, and a mismatch after closing and reopening the tab. The second sign-in must not see the job. Given the correct expected total `125`, the comparison should report a verified match. Disable the scheduler after the test. Roll back to admission if needed; do not return to an older active or evidence version after accepting user-entered jobs, because it does not recognize their manifests. The new evidence mode supports both legacy and new receipts without allowing writes.
