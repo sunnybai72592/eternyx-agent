@@ -61,7 +61,13 @@ test('Chrome operator reviews, authorizes and cancels at desktop and phone width
     for (const width of [1280,390]) {
       await command(session+'/window/rect','POST',{width,height:850});
       await command(session+'/url','POST',{url:web.origin});
-      await activate('a[href="/operations"]');
+      if (width === 390) {
+        await activate('#open-workspace-drawer');
+        await wait("return document.querySelector('#workspace-drawer')?.open === true");
+        await activate('#workspace-drawer[open] a[href="/operations"]');
+      } else {
+        await activate('aside nav[aria-label="Workspace"] a[href="/operations"]');
+      }
       await wait("return document.querySelector('#status')?.textContent === 'Local runtime ready.'");
       assert.equal(await script("return document.querySelector('#approve').disabled"),true);
       await activate('#prepare-button',true);
