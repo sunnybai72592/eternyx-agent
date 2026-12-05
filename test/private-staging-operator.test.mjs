@@ -47,7 +47,7 @@ async function consoleFixture(t){
  const advance=(ms)=>{clock+=ms;};
  const fire=async ms=>{const match=[...timers].find(([,x])=>x.ms===ms);assert.ok(match,'missing timer '+ms);timers.delete(match[0]);await match[1].fn();await settle();};
  await settle();
- return {el,click,advance,fire,env,timers,events,document,requests,getCopied:()=>copied,getDownload:()=>downloaded,migrate:()=>{for(const name of ['002-reconcile-totals.sql','003-text-analysis.sql','004-combined-mission.sql','005-composed-mission.sql'])db.exec(readFileSync(new URL('../staging/'+name,import.meta.url),'utf8'));},setFailure:value=>failure=value,settle,worker};
+ return {el,click,advance,fire,env,timers,events,document,requests,getCopied:()=>copied,getDownload:()=>downloaded,migrate:()=>{for(const name of ['002-reconcile-totals.sql','003-text-analysis.sql','004-combined-mission.sql','005-composed-mission.sql'])db.exec(readFileSync(new URL('../staging/'+name,import.meta.url),'utf8'));},enableCheckpoints:()=>{db.exec(readFileSync(new URL('../staging/006-durable-checkpoints.sql',import.meta.url),'utf8'));env.STAGING_CHECKPOINTS='1';},setFailure:value=>failure=value,settle,worker};
 }
 test('operator review shows mode, fresh status and exact dependent tasks; copy is inert and expiry locks approval',async t=>{
  const b=await consoleFixture(t);
@@ -145,4 +145,27 @@ test('merged composer and receipt download work with the operator milestone on t
  b.setFailure('session');await b.click('refresh');
  assert.ok(b.el('download-receipt').hidden);
  assert.equal(b.el('objective-preview').textContent,'');
+});
+
+test('checkpoint progress and confirmed running cancellation coexist with the operator controls',async t=>{
+ const b=await consoleFixture(t);b.migrate();b.enableCheckpoints();
+ await b.click('load-composer');await b.click('prepare-composed');
+ b.el('command').value=b.el('approval-command').textContent;b.el('command').oninput();
+ await b.click('approve');
+ b.advance(60000);
+ await b.worker.scheduled({cron:'* * * * *'},b.env);
+ await b.click('refresh');
+ assert.equal(b.el('milestone').textContent,'Worker is running');
+ assert.match(b.el('status').textContent,/2 \/ 5 tasks checkpointed/);
+ b.advance(240000);await b.click('refresh');
+ assert.equal(b.el('cancel').disabled,false);
+ await b.click('cancel');
+ assert.equal(b.el('confirm-cancel').hidden,false);
+ assert.equal(b.requests.includes('/api/cancel'),false);
+ await b.click('cancel-yes');
+ assert.equal(b.el('milestone').textContent,'Cancelled');
+ await b.worker.scheduled({cron:'* * * * *'},b.env);
+ await b.click('refresh');
+ assert.equal(b.el('milestone').textContent,'Cancelled');
+ assert.equal(b.el('download-receipt').hidden,true);
 });
