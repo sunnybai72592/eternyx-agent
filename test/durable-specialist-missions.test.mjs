@@ -78,5 +78,8 @@ test('report publication survives restart with explicit renewed preparation and 
 test('create-only report preserves file appearing after review',{skip:typeof process.getuid!=='function'},async t=>{
  const f=fixture(t),h=f.report(),p=h.prepareMission(scope,f.input),r=await h.executeMission(scope,approve(p));assert.equal(r.state,'completed');
  const v=h.preparePublication(scope,{missionEventId:r.eventId,eventId:'publish',file:'report.json'});writeFileSync(join(f.root,'report.json'),'preserve');
- const d=h.publish(scope,publish(v.record));assert.equal(d.record.state,'failed');assert.equal(readFileSync(join(f.root,'report.json'),'utf8'),'preserve');
+ const d=h.publish(scope,publish(v.record));assert.equal(d.record.state,'uncertain');assert.equal(d.record.result,null);assert.equal(readFileSync(join(f.root,'report.json'),'utf8'),'preserve');
+ assert.equal(h.verifyPublication(scope,v.record.id,d.record.result),false);
+ assert.deepEqual(h.observe(scope,v.record.id,'OBSERVE_WITHOUT_RETRY'),{id:v.record.id,ledgerState:'uncertain',observation:'different-bytes',provesPublication:false,retried:false});
+ assert.throws(()=>h.publish(scope,publish(v.record)),/INACTIVE/);assert.equal(readFileSync(join(f.root,'report.json'),'utf8'),'preserve');
 });

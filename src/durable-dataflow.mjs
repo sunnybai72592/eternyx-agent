@@ -4,7 +4,8 @@ import {constants,openSync,closeSync,lstatSync,realpathSync} from 'node:fs';
 import {dirname,isAbsolute,resolve} from 'node:path';
 import {isDeepStrictEqual as equal} from 'node:util';
 import {createNativeDataflow,verifyDataflowResult} from './native-dataflow.mjs';
-const APP=1163152281,TTL=300000,MAX=16;
+import {createConditionalMission,verifyConditionalResult} from './conditional-mission.mjs';
+const TTL=300000,MAX=16;
 const deny=c=>{throw Error(c);};
 const exact=(v,k)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const label=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(v);
@@ -25,10 +26,18 @@ function privateFile(path){
  return p;
 }
 function absent(pid){try{process.kill(pid,0);return false;}catch(e){if(e.code==='ESRCH')return true;deny('DURABLE_DATAFLOW_OWNER_UNCERTAIN');}}
-function receipt(m,v){const b={schema:'eternyx-durable-dataflow-result-v1',reviewHash:hash(m),dataflowResult:v,externalActions:false};return {...b,resultHash:hash(b)};}
+
 // Single trusted POSIX host, one scope per private database. No automatic
 // retry: a committed running claim survives a crash until explicit recovery.
-export function openDurableDataflow(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}){
+export function openDurableDataflow(path,options){return openJournal(path,options,false);}
+export function openDurableConditionalMissions(path,options){return openJournal(path,options,true);}
+function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={},conditional){
+ const APP=conditional?1163152381:1163152281;
+ const engine=conditional?createConditionalMission:createNativeDataflow;
+ const verify=conditional?verifyConditionalResult:verifyDataflowResult;
+ const reviewSchema=conditional?'eternyx-durable-conditional-v1':'eternyx-durable-dataflow-v1';
+ const resultSchema=conditional?'eternyx-durable-conditional-result-v1':'eternyx-durable-dataflow-result-v1';
+ const receipt=(m,v)=>{const b={schema:resultSchema,reviewHash:hash(m),dataflowResult:v,externalActions:false};return {...b,resultHash:hash(b)};};
  if(mode!=='local-rehearsal')deny('DURABLE_DATAFLOW_LOCKED');
  if(!exact(scope,['actor','tenant'])||!label(scope.actor)||!label(scope.tenant)||typeof clock!=='function'||!int(timeoutMs,1,30000))deny('DURABLE_DATAFLOW_CONFIG');
  const owner={actor:scope.actor,tenant:scope.tenant},config=JSON.stringify({scope:owner,timeoutMs});
@@ -40,7 +49,7 @@ export function openDurableDataflow(path,{mode='locked',scope,clock=Date.now,tim
    const app=db.prepare('PRAGMA application_id').get().application_id,v=db.prepare('PRAGMA user_version').get().user_version;
    if(app===0&&v===0){
     if(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get().n!==0)deny('DURABLE_DATAFLOW_FOREIGN_DB');
-    db.exec("CREATE TABLE dataflow_meta(id INTEGER PRIMARY KEY CHECK(id=1),config TEXT NOT NULL,last_ms INTEGER NOT NULL) STRICT; CREATE TABLE dataflow_runs(event_id TEXT PRIMARY KEY,manifest TEXT NOT NULL,review_hash TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('awaiting_review','running','completed','failed','cancelled','expired','interrupted')),claim_id TEXT,owner_pid INTEGER,result TEXT) STRICT; PRAGMA user_version=1; PRAGMA application_id=1163152281;");
+    db.exec("CREATE TABLE dataflow_meta(id INTEGER PRIMARY KEY CHECK(id=1),config TEXT NOT NULL,last_ms INTEGER NOT NULL) STRICT; CREATE TABLE dataflow_runs(event_id TEXT PRIMARY KEY,manifest TEXT NOT NULL,review_hash TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('awaiting_review','running','completed','failed','cancelled','expired','interrupted')),claim_id TEXT,owner_pid INTEGER,result TEXT) STRICT; PRAGMA user_version=1; PRAGMA application_id="+APP+";");
     db.prepare('INSERT INTO dataflow_meta VALUES(1,?,0)').run(config);
    }else if(app!==APP||![1,2].includes(v))deny('DURABLE_DATAFLOW_FOREIGN_DB');
    if(db.prepare('SELECT config FROM dataflow_meta WHERE id=1').get()?.config!==config)deny('DURABLE_DATAFLOW_SCOPE_OR_CONFIG');
@@ -55,7 +64,7 @@ export function openDurableDataflow(path,{mode='locked',scope,clock=Date.now,tim
   db.prepare('UPDATE dataflow_meta SET last_ms=? WHERE id=1').run(t);return t;
  }
  function compile(input){
-  const h=createNativeDataflow({mode,scope:owner,timeoutMs,clock:()=>0});
+  const h=engine({mode,scope:owner,timeoutMs,clock:()=>0});
   try{return h.prepare(owner,input).manifest;}finally{h.close();}
  }
  function checked(t){
@@ -64,11 +73,11 @@ export function openDurableDataflow(path,{mode='locked',scope,clock=Date.now,tim
   let running=0;
   return rows.map(r=>{
    const m=parse(r.manifest,131072),result=r.result===null?null:parse(r.result,262144);
-   if(!exact(m,['schema','scope','eventId','createdAt','expiresAt','dataflow'])||m.schema!=='eternyx-durable-dataflow-v1'||!equal(m.scope,owner)||m.eventId!==r.event_id||!label(m.eventId)||!int(m.createdAt,0,t)||m.expiresAt!==m.createdAt+TTL||hash(m)!==r.review_hash||!states.includes(r.state)||(r.state==='completed')!==(result!==null))deny('DURABLE_DATAFLOW_INTEGRITY');
+   if(!exact(m,['schema','scope','eventId','createdAt','expiresAt','dataflow'])||m.schema!==reviewSchema||!equal(m.scope,owner)||m.eventId!==r.event_id||!label(m.eventId)||!int(m.createdAt,0,t)||m.expiresAt!==m.createdAt+TTL||hash(m)!==r.review_hash||!states.includes(r.state)||(r.state==='completed')!==(result!==null))deny('DURABLE_DATAFLOW_INTEGRITY');
    if(!equal(m.dataflow,compile({eventId:m.eventId,plan:m.dataflow?.plan})))deny('DURABLE_DATAFLOW_INTEGRITY');
    if(r.state==='running'){if(++running>1||!uuid(r.claim_id)||!int(r.owner_pid,1,2147483647))deny('DURABLE_DATAFLOW_INTEGRITY');}
    else if(r.claim_id!==null||r.owner_pid!==null)deny('DURABLE_DATAFLOW_INTEGRITY');
-   if(result&&(!verifyDataflowResult(m.dataflow,result.dataflowResult,owner)||!equal(result,receipt(m,result.dataflowResult))))deny('DURABLE_DATAFLOW_RESULT');
+   if(result&&(!verify(m.dataflow,result.dataflowResult,owner)||!equal(result,receipt(m,result.dataflowResult))))deny('DURABLE_DATAFLOW_RESULT');
    const queued=r.approved_hash!==null;
    if(queued&&(r.state!=='awaiting_review'||r.approved_hash!==r.review_hash||!int(r.approved_at,m.createdAt,Math.min(t,m.expiresAt-1))))deny('DURABLE_DATAFLOW_APPROVAL_INTEGRITY');
    if(!queued&&r.approved_at!==null)deny('DURABLE_DATAFLOW_APPROVAL_INTEGRITY');
@@ -91,7 +100,7 @@ export function openDurableDataflow(path,{mode='locked',scope,clock=Date.now,tim
    const t=now(),rows=refresh(t),old=rows.find(r=>r.eventId===candidate.eventId);
    if(old)return equal(old.manifest.dataflow,candidate)?{record:view(old)}:{error:'DURABLE_DATAFLOW_EVENT_CONFLICT'};
    if(rows.length>=MAX)return {error:'DURABLE_DATAFLOW_CAPACITY'};
-   const m={schema:'eternyx-durable-dataflow-v1',scope:owner,eventId:candidate.eventId,createdAt:t,expiresAt:t+TTL,dataflow:candidate};
+   const m={schema:reviewSchema,scope:owner,eventId:candidate.eventId,createdAt:t,expiresAt:t+TTL,dataflow:candidate};
    db.prepare("INSERT INTO dataflow_runs VALUES(?,?,?,'awaiting_review',NULL,NULL,NULL)").run(m.eventId,encode(m,131072),hash(m));
    return {record:view(checked(t).find(r=>r.eventId===m.eventId))};
   });
@@ -142,7 +151,7 @@ export function openDurableDataflow(path,{mode='locked',scope,clock=Date.now,tim
    let observed=claim.started;
    const deadlineClock=()=>{const t=clock();if(!int(t,observed,claim.manifest.expiresAt-1))deny('DURABLE_DATAFLOW_DEADLINE');observed=t;return t;};
    try{
-    child=createNativeDataflow({mode,scope:owner,timeoutMs,clock:deadlineClock});
+    child=engine({mode,scope:owner,timeoutMs,clock:deadlineClock});
     const p=child.prepare(owner,{eventId,plan:claim.manifest.dataflow.plan});
     if(!equal(p.manifest,claim.manifest.dataflow))deny('DURABLE_DATAFLOW_REVIEW_MISMATCH');
     done=await child.execute(owner,{id:p.id,reviewHash:p.reviewHash,confirmation:'APPROVE '+p.reviewHash});
@@ -152,7 +161,7 @@ export function openDurableDataflow(path,{mode='locked',scope,clock=Date.now,tim
     if(!r||r.state!=='running'||r.claimId!==claim.id||r.ownerPid!==process.pid)deny('DURABLE_DATAFLOW_CLAIM_LOST');
     let state='failed',result=null;
     if(t>=r.manifest.expiresAt)state='expired';
-    else if(done.state==='completed'&&verifyDataflowResult(r.manifest.dataflow,done.result,owner)){state='completed';result=receipt(r.manifest,done.result);}
+    else if(done.state==='completed'&&verify(r.manifest.dataflow,done.result,owner)){state='completed';result=receipt(r.manifest,done.result);}
     db.prepare('UPDATE dataflow_runs SET state=?,claim_id=NULL,owner_pid=NULL,result=? WHERE event_id=?').run(state,result===null?null:encode(result,262144),r.eventId);
     return view(checked(t).find(x=>x.eventId===r.eventId));
    });
@@ -175,6 +184,6 @@ export function openDurableDataflow(path,{mode='locked',scope,clock=Date.now,tim
   });
  }
  function close(){if(active)deny('DURABLE_DATAFLOW_BUSY');if(!closed){db.close();closed=true;}}
- function summaries(){return tx(()=>refresh(now()).map(r=>({eventId:r.eventId,state:r.state,reviewHash:r.reviewHash,createdAt:r.manifest.createdAt,expiresAt:r.manifest.expiresAt,approvedAt:r.approvedAt,verifiedTasks:r.result?.dataflowResult.tasks.length??0,resultHash:r.result?.resultHash??null})));}
+ function summaries(){return tx(()=>refresh(now()).map(r=>({eventId:r.eventId,state:r.state,reviewHash:r.reviewHash,createdAt:r.manifest.createdAt,expiresAt:r.manifest.expiresAt,approvedAt:r.approvedAt,verifiedTasks:r.result?.dataflowResult.tasks.filter(t=>!conditional||t.state==='verified').length??0,...(conditional?{skippedTasks:r.result?.dataflowResult.skippedCount??0}:{}),resultHash:r.result?.resultHash??null})));}
  return Object.freeze({prepare,approve,execute,dispatchNext,inspect,list:()=>tx(()=>refresh(now()).map(view)),summaries,cancel,recover,close});
 }

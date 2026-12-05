@@ -1,0 +1,17 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createReviewedIntake} from '../src/reviewed-mission-intake.mjs';
+const context={actor:'operator',tenant:'local',resource:'local-compute'};
+const task={id:'sum',tool:'math.sum',input:{values:[2,3]}};
+const make=(opts={})=>createReviewedIntake({context,adapter:{generate:async()=>JSON.stringify({status:'planned',tasks:[task]})},...opts});
+const request={objective:'sum 2 and 3',evidenceIds:['source-1']};
+test('catalog exposes only fixed zero cost tools',()=>{assert.equal(make().capabilities().length,5);assert.ok(make().capabilities().every(x=>x.costUsd===0))});
+test('invalid scope and budget denied',()=>{assert.throws(()=>make({context:{...context,resource:'remote'}}),/INVALID_SCOPE/);assert.throws(()=>make({maxTasks:9}),/INVALID_BUDGET/)});
+test('strict intake rejects extra fields and duplicate evidence',async()=>{await assert.rejects(make().prepare({...request,execute:true}),/INVALID_REQUEST/);await assert.rejects(make().prepare({...request,evidenceIds:['a','a']}),/INVALID_REQUEST/)});
+test('review binds evidence, scope and allocations; snapshots detached',async()=>{const s=make();const r=await s.prepare(request);assert.equal(r.state,'awaiting_review');assert.deepEqual(r.review.evidenceIds,['source-1']);assert.equal(r.review.allocations[0].worker,'local-deterministic');r.review.mission.tasks[0].input.values[0]=99;assert.equal(s.snapshot().review.mission.tasks[0].input.values[0],2)});
+test('budget enforced on model proposal',async()=>{const s=make({maxTasks:1,adapter:{generate:async()=>JSON.stringify({status:'planned',tasks:[task,{...task,id:'other'}]})}});await assert.rejects(s.prepare(request),/BUDGET_EXCEEDED/);assert.equal(s.snapshot().state,'failed')});
+test('unknown model tool denied',async()=>{await assert.rejects(make({adapter:{generate:async()=>JSON.stringify({status:'planned',tasks:[{...task,tool:'shell'}]})}}).prepare(request),/TOOL_DENIED/)});
+test('approval mandatory and exact; execution one use',async()=>{const s=make();const r=await s.prepare(request);assert.throws(()=>s.execute(),/INVALID_STATE/);assert.throws(()=>s.approve('wrong'),/REVIEW_MISMATCH/);s.approve(r.review.reviewHash);const done=s.execute();assert.equal(done.result.execution.receipts[0].output.sum,5);assert.equal(done.result.reviewHash,r.review.reviewHash);assert.throws(()=>s.execute(),/INVALID_STATE/)});
+test('cancel approved mission prevents execution',async()=>{const s=make();const r=await s.prepare(request);s.approve(r.review.reviewHash);s.cancel();assert.throws(()=>s.execute(),/INVALID_STATE/)});
+test('late model response cannot revive cancellation',async()=>{let resolve;const s=make({adapter:{generate:()=>new Promise(r=>{resolve=r})}});const pending=s.prepare(request);s.cancel();resolve(JSON.stringify({status:'planned',tasks:[task]}));assert.equal((await pending).state,'cancelled')});
+test('unsupported objective stays locked',async()=>{const s=make({adapter:{generate:async()=>JSON.stringify({status:'unsupported',reason:'not supported'})}});assert.equal((await s.prepare(request)).state,'unsupported');assert.throws(()=>s.execute(),/INVALID_STATE/)});
