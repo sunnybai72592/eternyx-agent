@@ -1,0 +1,176 @@
+// Standalone Worker module. Do not attach the Static Assets router: it omits ctx.access.
+const windowMs=300_000;
+const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const digest=/^[0-9a-f]{64}$/;
+const email=/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9.-]+\.[a-z]{2,}$/;
+const hostname=/^eternyx-agent-private-staging\.[a-z0-9-]+\.workers\.dev$/;
+const baseHeaders={
+ 'Cache-Control':'no-store','Content-Security-Policy':"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+ 'X-Content-Type-Options':'nosniff','X-Frame-Options':'DENY','Referrer-Policy':'no-referrer','X-Robots-Tag':'noindex, nofollow',
+ 'Permissions-Policy':'camera=(), microphone=(), geolocation=(), payment=()'
+};
+const encode=s=>new TextEncoder().encode(s);
+const hash=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',encode(JSON.stringify(value)))),b=>b.toString(16).padStart(2,'0')).join('');
+const reply=(status,value,type='application/json; charset=utf-8')=>new Response(type.startsWith('application/json')?JSON.stringify(value):value,{status,headers:{...baseHeaders,'Content-Type':type}});
+const deny=(status,error)=>reply(status,{error});
+const exact=(x,k)=>x!==null&&typeof x==='object'&&Object.getPrototypeOf(x)===Object.prototype&&Object.keys(x).length===k.length&&k.every(key=>Object.hasOwn(x,key));
+const sample=()=>({objective:'Verify two sample calculations in dependency order',tasks:[
+ {id:'total',tool:'math.sum',input:{values:[12,25,8]},dependsOn:[]},
+ {id:'check',tool:'math.sum',input:{values:[40,5]},dependsOn:['total']}
+]});
+function settings(env,now){
+ if(!['admission','active'].includes(env.STAGING_PHASE)||!hostname.test(env.STAGING_HOST??'')||!digest.test(env.ACCESS_AUD??'')||!env.STAGE_DB)return null;
+ if(typeof env.STAGING_ALLOW_EMAILS!=='string'||env.STAGING_ALLOW_EMAILS.length>512)return null;
+ const allow=env.STAGING_ALLOW_EMAILS.split(',').map(x=>x.trim().toLowerCase());
+ if(allow.length>2||new Set(allow).size!==allow.length||!allow.every(x=>email.test(x)))return null;
+ if(env.STAGING_PHASE==='admission')return {url:'https://'+env.STAGING_HOST,active:false,allow};
+ const end=Number(env.STAGING_EXPIRES_AT);
+ if(!Number.isSafeInteger(end)||end<=now||end>now+86_400_000)return null;
+ return {url:'https://'+env.STAGING_HOST,active:true,allow};
+}
+const manifest=r=>({schema:'eternyx-stage-sample-v1',id:r.id,ownerBinding:r.owner,expiresAt:r.expires_at,graph:sample()});
+const first=(db,s,...params)=>db.prepare(s).bind(...params).first();
+const all=async(db,s,...params)=>(await db.prepare(s).bind(...params).all()).results;
+const run=(db,s,...params)=>db.prepare(s).bind(...params).run();
+async function results(row){
+ const m=manifest(row);
+ if(await hash(m)!==row.review_hash)throw Error('REVIEW_INTEGRITY');
+ const finished=new Set();
+ const tasks=[];
+ for(const task of m.graph.tasks){
+  if(task.tool!=='math.sum'||!task.dependsOn.every(id=>finished.has(id)))throw Error('INVALID_FIXED_SAMPLE');
+  const output={sum:task.input.values.reduce((sum,x)=>sum+x,0)};
+  tasks.push({id:task.id,state:'verified',receipt:{tool:task.tool,inputHash:await hash(task.input),output,outputHash:await hash(output)}});
+  finished.add(task.id);
+ }
+ const core={schema:'eternyx-stage-sample-result-v1',jobId:row.id,reviewHash:row.review_hash,tasks,externalActions:false};
+ return {...core,resultHash:await hash(core)};
+}
+function responseJob(row,now){
+ const state=['awaiting_review','approved'].includes(row.state)&&row.expires_at<=now?'expired':row.state;
+ return {id:row.id,state,manifest:manifest(row),reviewHash:row.review_hash,
+  ...(state==='awaiting_review'?{approvalCommand:'APPROVE '+row.review_hash}:{}),
+  result:row.result?JSON.parse(row.result):null};
+}
+async function principal(ctx,aud,allow){
+ // An HTTP header is never accepted as identity, even if it looks like an Access token.
+ if(ctx?.access?.aud!==aud||typeof ctx.access.getIdentity!=='function')return null;
+ const i=await ctx.access.getIdentity();
+ if(!uuid.test(i?.user_uuid??'')||typeof i?.email!=='string'||!allow.includes(i.email.toLowerCase()))return null;
+ return hash(['eternyx-stage-owner-v1',aud,i.user_uuid.toLowerCase()]);
+}
+async function readBody(request){
+ if(request.headers.get('content-type')!=='application/json'||!request.body)throw Error('INVALID_BODY');
+ const reader=request.body.getReader(),buf=new Uint8Array(1024);
+ let size=0;
+ try{
+  while(true){const {done,value}=await reader.read();if(done)break;if(size+value.byteLength>buf.byteLength){await reader.cancel();throw Error('INVALID_BODY');}buf.set(value,size);size+=value.byteLength;}
+  return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buf.subarray(0,size)));
+ }finally{reader.releaseLock();}
+}
+const browserHtml=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Eternyx Agent · Private Staging</title><link rel="stylesheet" href="/stage.css"><script type="module" src="/stage.js"></script></head><body><main><header><p>ETERNYX AGENT · PRIVATE STAGING</p><h1>Mission Control</h1><p>Approve two fixed calculations. The hosted worker can finish them after you close this tab.</p></header><section aria-label="Sample jobs"><p id="status" role="status">Checking staging.</p><div><button id="prepare" disabled>Prepare sample</button><button id="refresh">Refresh</button></div><label for="jobs">Your saved jobs</label><select id="jobs"></select><div id="receipt-summary" aria-label="Verified results"></div><details open><summary>Exact review and verified receipts</summary><pre id="record"></pre></details><label for="command">Type the exact approval command</label><code id="approval-command"></code><input id="command" maxlength="72" autocomplete="off" spellcheck="false" disabled><button id="approve" disabled>Approve for background</button><button id="cancel" disabled>Cancel pending job</button></section><footer>Fixed sample only. No model, external tools, or production data.</footer></main></body></html>`;
+const browserCss=`:root{color-scheme:dark;background:#111521;color:#f0f1ff;font:1rem system-ui}main{max-width:54rem;padding:1.5rem;margin:auto}header,section,footer{margin-bottom:1rem}section{padding:1rem;border:1px solid #444969;border-radius:1rem;background:#1a2031}h1{margin:.25em 0}label{display:block;margin-top:.8rem}button,input,select{font:inherit;padding:.55rem;margin:.25rem .25rem .25rem 0;max-width:100%;border-radius:.4rem}input{box-sizing:border-box;width:100%}button:not(:disabled){background:#cbc3ff;color:#16132c}code{overflow-wrap:anywhere}pre{padding:.75rem;overflow:auto;max-height:23rem;background:#111521}details{margin:1rem 0}footer{font-size:.9rem}`;
+const browserJs=`
+const $=id=>document.getElementById(id), s=$('status'), list=$('jobs'), input=$('command');
+let active=null, busy=false, enabled=false, timer;
+async function api(action,data){
+ const r=await fetch('/api/'+action,{method:'POST',headers:{'Content-Type':'application/json','X-Eternyx-Staging':'1'},body:JSON.stringify(data)});
+ const body=await r.json();if(!r.ok)throw Error(body.error);return body;
+}
+function controls(){
+ const review=active?.state==='awaiting_review';
+ $('prepare').disabled=!enabled||busy;$('refresh').disabled=busy;list.disabled=busy||!list.options.length;
+ input.disabled=busy||!review||!enabled;$('approve').disabled=input.disabled||input.value!==active?.approvalCommand;
+ $('cancel').disabled=busy||!enabled||!['awaiting_review','approved'].includes(active?.state);
+}
+function draw(job){
+ if(active?.id!==job?.id||active?.state!==job?.state)input.value='';
+ active=job;
+ if(job)list.value=job.id;
+ $('record').textContent=job?JSON.stringify(job,null,2):'No job selected.';
+ $('approval-command').textContent=job?.approvalCommand??'';
+ $('receipt-summary').replaceChildren();
+ for(const task of job?.result?.tasks??[]){
+  const receipt=document.createElement('p');
+  receipt.textContent=task.id+': '+task.receipt.output.sum+' (verified)';
+  $('receipt-summary').append(receipt);
+ }
+ s.textContent=!enabled?'Staging is in sign-in verification mode. Execution is disabled.':
+  !job?'Ready to prepare a sample.':job.state==='approved'?'Approved. Waiting for the scheduled worker.':
+  job.state==='completed'?'Completed. Inspect the verified receipts below.':job.state.replaceAll('_',' ');
+}
+async function refresh(id=active?.id){
+ const data=await api('list',{});enabled=data.executionEnabled;list.replaceChildren();
+ for(const j of data.jobs){const option=document.createElement('option');option.value=j.id;option.textContent=j.id;list.append(option);}
+ const target=data.jobs.find(x=>x.id===id)??data.jobs[0];draw(target?await api('inspect',{id:target.id}):null);
+}
+async function act(f){
+ if(busy)return;busy=true;clearTimeout(timer);controls();
+ try{await f();}catch(e){s.textContent='Staging could not update the job: '+e.message;return;}
+ finally{busy=false;controls();}
+ if(['approved','running'].includes(active?.state)&&!document.hidden)timer=setTimeout(()=>act(()=>refresh()),5000);
+}
+$('prepare').onclick=()=>act(async()=>refresh((await api('prepare',{})).id));
+$('refresh').onclick=()=>act(()=>refresh());list.onchange=()=>act(()=>refresh(list.value));input.oninput=controls;
+$('approve').onclick=()=>{if(!$('approve').disabled){const {id,reviewHash}=active,confirmation=input.value;input.value='';act(async()=>draw(await api('approve',{id,reviewHash,confirmation})));}};
+$('cancel').onclick=()=>act(async()=>draw(await api('cancel',{id:active.id})));
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)act(()=>refresh());else clearTimeout(timer);});
+act(()=>refresh());
+`;
+const assets=new Map([['/',[browserHtml,'text/html']],['/stage.css',[browserCss,'text/css']],['/stage.js',[browserJs,'text/javascript']]]);
+const routes={prepare:[],list:[],inspect:['id'],approve:['id','reviewHash','confirmation'],cancel:['id']};
+export function createStagingWorker({clock=Date.now}={}){
+ return {
+  async fetch(request,env,ctx){
+   const now=clock(), conf=settings(env,now);
+   if(!conf)return deny(503,'STAGING_LOCKED');
+   const url=new URL(request.url);
+   if(url.origin!==conf.url||url.search||url.username||url.password)return deny(404,'NOT_FOUND');
+   try{
+    const owner=await principal(ctx,env.ACCESS_AUD,conf.allow);
+    if(!owner)return deny(403,'ACCESS_REQUIRED');
+    if(request.method==='GET'&&assets.has(url.pathname)){const [v,type]=assets.get(url.pathname);return reply(200,v,type+'; charset=utf-8');}
+    const action=url.pathname.match(/^\/api\/([a-z]+)$/)?.[1];
+    if(request.method!=='POST'||!Object.hasOwn(routes,action))return deny(404,'NOT_FOUND');
+    if(request.headers.get('origin')!==conf.url||request.headers.get('x-eternyx-staging')!=='1')return deny(403,'ORIGIN_DENIED');
+    let body;try{body=await readBody(request);}catch{return deny(400,'INVALID_BODY');}
+    if(!exact(body,routes[action])||(Object.hasOwn(body,'id')&&(typeof body.id!=='string'||!uuid.test(body.id))))return deny(400,'INVALID_REQUEST');
+    if(!conf.active)return action==='list'?reply(200,{executionEnabled:false,jobs:[]}):deny(503,'EXECUTION_LOCKED');
+    const db=env.STAGE_DB;
+    if(action==='list')return reply(200,{executionEnabled:true,jobs:await all(db,'SELECT id FROM agent_stage_jobs WHERE owner=? ORDER BY created_at DESC,id LIMIT 8',owner)});
+    if(action==='prepare'){
+     const row={id:crypto.randomUUID(),owner,created_at:now,expires_at:now+windowMs,state:'awaiting_review',result:null};
+     row.review_hash=await hash(manifest(row));
+     const insert=await run(db,"INSERT INTO agent_stage_jobs(id,owner,created_at,expires_at,review_hash,state) SELECT ?,?,?,?,?,'awaiting_review' WHERE (SELECT count(*) FROM agent_stage_jobs WHERE owner=?)<8 AND (SELECT count(*) FROM agent_stage_jobs)<40",row.id,owner,now,row.expires_at,row.review_hash,owner);
+     return insert.meta.changes===1?reply(201,responseJob(row,now)):deny(409,'STAGING_CAPACITY');
+    }
+    const row=await first(db,'SELECT * FROM agent_stage_jobs WHERE id=? AND owner=?',body.id,owner);
+    if(!row)return deny(404,'NOT_FOUND');
+    if(await hash(manifest(row))!==row.review_hash)throw Error('REVIEW_INTEGRITY');
+    if(action==='inspect'){
+     if(row.state==='completed'&&JSON.stringify(await results(row))!==row.result)throw Error('RESULT_INTEGRITY');
+     return reply(200,responseJob(row,now));
+    }
+    if(action==='approve'){
+     if(body.reviewHash!==row.review_hash||body.confirmation!=='APPROVE '+row.review_hash)return deny(403,'EXACT_APPROVAL_REQUIRED');
+     const updated=await first(db,"UPDATE agent_stage_jobs SET state='approved' WHERE id=? AND owner=? AND review_hash=? AND state='awaiting_review' AND expires_at>? RETURNING *",row.id,owner,row.review_hash,clock());
+     return updated?reply(200,responseJob(updated,now)):deny(409,'JOB_INACTIVE');
+    }
+    const cancelled=await first(db,"UPDATE agent_stage_jobs SET state='cancelled' WHERE id=? AND owner=? AND state IN ('awaiting_review','approved') AND expires_at>? RETURNING *",row.id,owner,clock());
+    return cancelled?reply(200,responseJob(cancelled,now)):deny(409,'JOB_INACTIVE');
+   }catch{return deny(503,'STAGING_UNAVAILABLE');}
+  },
+  async scheduled(controller,env){
+   const now=clock(),conf=settings(env,now);
+   if(!conf?.active||controller?.cron!=='* * * * *')return;
+   const db=env.STAGE_DB;
+   await run(db,"UPDATE agent_stage_jobs SET state='expired' WHERE state IN ('awaiting_review','approved') AND expires_at<=?",now);
+   await run(db,"UPDATE agent_stage_jobs SET state='interrupted' WHERE state='running' AND claimed_at<=?",now-windowMs);
+   const row=await first(db,"UPDATE agent_stage_jobs SET state='running',claimed_at=?1 WHERE id=(SELECT id FROM agent_stage_jobs WHERE state='approved' AND expires_at>?1 ORDER BY created_at,id LIMIT 1) AND state='approved' AND expires_at>?1 RETURNING *",now);
+   if(!row)return;
+   const result=await results(row);
+   await run(db,"UPDATE agent_stage_jobs SET state='completed',result=? WHERE id=? AND owner=? AND state='running' AND claimed_at=?",JSON.stringify(result),row.id,row.owner,now);
+  }
+ };
+}
+export default createStagingWorker();
