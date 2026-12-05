@@ -32,7 +32,19 @@ function settings(env,now){
 const boundedInteger=(value,max)=>Number.isSafeInteger(value)&&Math.abs(value)<=max;
 const validTotals=x=>exact(x,['values','expected'])&&Array.isArray(x.values)&&x.values.length>=1&&x.values.length<=24&&
  x.values.every(v=>boundedInteger(v,1_000_000))&&boundedInteger(x.expected,24_000_000);
+const validText=x=>exact(x,['text','expectedWords'])&&typeof x.text==='string'&&x.text.length>=1&&x.text.length<=240&&
+ /^[\x20-\x7e\t\n\r]+$/.test(x.text)&&x.text.trim().length>0&&boundedInteger(x.expectedWords,240)&&x.expectedWords>=0;
+const jobKind=row=>row.text_input!=null?'text':row.totals_input!=null?'totals':'sample';
 function jobGraph(row){
+ if(row.text_input!=null){
+  if(row.totals_input!=null)throw Error('AMBIGUOUS_MISSION');
+  const input=JSON.parse(row.text_input);
+  if(!validText(input))throw Error('INVALID_TEXT');
+  return {objective:'Analyze synthetic text and verify its expected word count',tasks:[
+   {id:'stats',tool:'text.stats',input:{text:input.text},dependsOn:[]},
+   {id:'check-words',tool:'text.compare-words',input:{expectedWords:input.expectedWords},dependsOn:['stats']}
+  ]};
+ }
  if(row.totals_input==null)return sample();
  const input=JSON.parse(row.totals_input);
  if(!validTotals(input))throw Error('INVALID_TOTALS');
@@ -41,7 +53,7 @@ function jobGraph(row){
   {id:'reconcile',tool:'math.compare-total',input:{expected:input.expected},dependsOn:['total']}
  ]};
 }
-const manifest=r=>({schema:r.totals_input==null?'eternyx-stage-sample-v1':'eternyx-stage-totals-v1',id:r.id,ownerBinding:r.owner,expiresAt:r.expires_at,graph:jobGraph(r)});
+const manifest=r=>({schema:'eternyx-stage-'+jobKind(r)+'-v1',id:r.id,ownerBinding:r.owner,expiresAt:r.expires_at,graph:jobGraph(r)});
 const first=(db,s,...params)=>db.prepare(s).bind(...params).first();
 const all=async(db,s,...params)=>(await db.prepare(s).bind(...params).all()).results;
 const run=(db,s,...params)=>db.prepare(s).bind(...params).run();
@@ -61,11 +73,21 @@ async function results(row){
    const {expected}=task.input;
    approvedInput={expected,dependency:tasks[0].receipt.outputHash};
    output={actual,expected,difference:actual-expected,matches:actual===expected};
+  }else if(task.tool==='text.stats'){
+   const text=task.input.text;
+   output={characters:text.length,words:text.trim().split(/\s+/).length,lines:text.split(/\r\n|\r|\n/).length};
+  }else if(task.tool==='text.compare-words'){
+   const previous=tasks.find(t=>t.id==='stats');
+   const actual=previous?.receipt.output.words;
+   if(!boundedInteger(actual,240)||actual<1)throw Error('INVALID_WORD_COUNT');
+   const expected=task.input.expectedWords;
+   approvedInput={expectedWords:expected,dependency:previous.receipt.outputHash};
+   output={actual,expected,difference:actual-expected,matches:actual===expected};
   }else throw Error('INVALID_TOOL');
   tasks.push({id:task.id,state:'verified',receipt:{tool:task.tool,inputHash:await hash(approvedInput),output,outputHash:await hash(output)}});
   finished.add(task.id);
  }
- const core={schema:row.totals_input==null?'eternyx-stage-sample-result-v1':'eternyx-stage-totals-result-v1',jobId:row.id,reviewHash:row.review_hash,tasks,externalActions:false};
+ const core={schema:'eternyx-stage-'+jobKind(row)+'-result-v1',jobId:row.id,reviewHash:row.review_hash,tasks,externalActions:false};
  return {...core,resultHash:await hash(core)};
 }
 function responseJob(row,now){
@@ -90,8 +112,8 @@ async function readBody(request){
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buf.subarray(0,size)));
  }finally{reader.releaseLock();}
 }
-const browserHtml=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Eternyx Agent · Private Staging</title><link rel="stylesheet" href="/stage.css"><script type="module" src="/stage.js"></script></head><body><main><header><p>ETERNYX AGENT · PRIVATE STAGING</p><h1>Mission Control</h1><p>Review and approve a calculation. The hosted worker can finish it after you close this tab.</p></header><section aria-label="Sample jobs"><p id="status" role="status">Checking staging.</p><div><button id="prepare" disabled>Prepare sample</button><button id="refresh">Refresh</button></div><details id="totals-form" hidden><summary>Reconcile your own numbers</summary><label for="input-values">Comma-separated whole numbers (up to 24)</label><input id="input-values" placeholder="120, -35, 40" maxlength="240" autocomplete="off"><label for="input-expected">Expected total</label><input id="input-expected" placeholder="125" maxlength="9" autocomplete="off"><button id="prepare-totals" disabled>Review totals mission</button><p>Private staging: use test numbers, not financial or personal data.</p></details><label for="jobs">Your saved jobs</label><select id="jobs"></select><div id="receipt-summary" aria-label="Verified results"></div><details open><summary>Exact review and verified receipts</summary><pre id="record"></pre></details><label for="command">Type the exact approval command</label><code id="approval-command"></code><input id="command" maxlength="72" autocomplete="off" spellcheck="false" disabled><button id="approve" disabled>Approve for background</button><button id="cancel" disabled>Cancel pending job</button></section><footer>Built-in calculations only. No model, external tools, or production data.</footer></main></body></html>`;
-const browserCss=`:root{color-scheme:dark;background:#111521;color:#f0f1ff;font:1rem system-ui}main{max-width:54rem;padding:1.5rem;margin:auto}header,section,footer{margin-bottom:1rem}section{padding:1rem;border:1px solid #444969;border-radius:1rem;background:#1a2031}h1{margin:.25em 0}label{display:block;margin-top:.8rem}button,input,select{font:inherit;padding:.55rem;margin:.25rem .25rem .25rem 0;max-width:100%;border-radius:.4rem}input{box-sizing:border-box;width:100%}button:not(:disabled){background:#cbc3ff;color:#16132c}code{overflow-wrap:anywhere}pre{padding:.75rem;overflow:auto;max-height:23rem;background:#111521}details{margin:1rem 0}footer{font-size:.9rem}`;
+const browserHtml=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Eternyx Agent · Private Staging</title><link rel="stylesheet" href="/stage.css"><script type="module" src="/stage.js"></script></head><body><main><header><p>ETERNYX AGENT · PRIVATE STAGING</p><h1>Mission Control</h1><p>Review and approve a calculation. The hosted worker can finish it after you close this tab.</p></header><section aria-label="Sample jobs"><p id="status" role="status">Checking staging.</p><div><button id="prepare" disabled>Prepare sample</button><button id="refresh">Refresh</button></div><details id="totals-form" hidden><summary>Reconcile your own numbers</summary><label for="input-values">Comma-separated whole numbers (up to 24)</label><input id="input-values" placeholder="120, -35, 40" maxlength="240" autocomplete="off"><label for="input-expected">Expected total</label><input id="input-expected" placeholder="125" maxlength="9" autocomplete="off"><button id="prepare-totals" disabled>Review totals mission</button><p>Private staging: use test numbers, not financial or personal data.</p></details><details id="text-form" hidden><summary>Analyze synthetic text</summary><label for="input-text">Test text (up to 240 ASCII characters)</label><textarea id="input-text" maxlength="240" rows="4" autocomplete="off"></textarea><label for="input-words">Expected word count</label><input id="input-words" maxlength="3" inputmode="numeric" autocomplete="off"><button id="prepare-text" disabled>Review text mission</button><p>Use synthetic text only. Do not enter confidential or personal information.</p></details><label for="jobs">Your saved jobs</label><select id="jobs"></select><div id="receipt-summary" aria-label="Verified results"></div><details open><summary>Exact review and verified receipts</summary><pre id="record"></pre></details><label for="command">Type the exact approval command</label><code id="approval-command"></code><input id="command" maxlength="72" autocomplete="off" spellcheck="false" disabled><button id="approve" disabled>Approve for background</button><button id="cancel" disabled>Cancel pending job</button></section><footer>Built-in calculations and text analysis only. No model, external tools, or production data.</footer></main></body></html>`;
+const browserCss=`:root{color-scheme:dark;background:#111521;color:#f0f1ff;font:1rem system-ui}main{max-width:54rem;padding:1.5rem;margin:auto}header,section,footer{margin-bottom:1rem}section{padding:1rem;border:1px solid #444969;border-radius:1rem;background:#1a2031}h1{margin:.25em 0}label{display:block;margin-top:.8rem}button,input,select,textarea{font:inherit;padding:.55rem;margin:.25rem .25rem .25rem 0;max-width:100%;border-radius:.4rem}input,textarea{box-sizing:border-box;width:100%}button:not(:disabled){background:#cbc3ff;color:#16132c}code{overflow-wrap:anywhere}pre{padding:.75rem;overflow:auto;max-height:23rem;background:#111521}details{margin:1rem 0}footer{font-size:.9rem}`;
 const browserJs=`
 const $=id=>document.getElementById(id), s=$('status'), list=$('jobs'), input=$('command');
 let active=null, busy=false, enabled=false, evidence=false, timer;
@@ -101,7 +123,7 @@ async function api(action,data){
 }
 function controls(){
  const review=active?.state==='awaiting_review';
- $('totals-form').hidden=!enabled;$('prepare-totals').disabled=!enabled||busy;$('prepare').disabled=!enabled||busy;$('refresh').disabled=busy;list.disabled=busy||!list.options.length;
+ $('text-form').hidden=!enabled;$('prepare-text').disabled=!enabled||busy;$('totals-form').hidden=!enabled;$('prepare-totals').disabled=!enabled||busy;$('prepare').disabled=!enabled||busy;$('refresh').disabled=busy;list.disabled=busy||!list.options.length;
  input.disabled=busy||!review||!enabled;$('approve').disabled=input.disabled||input.value!==active?.approvalCommand;
  $('cancel').disabled=busy||!enabled||!['awaiting_review','approved'].includes(active?.state);
 }
@@ -115,7 +137,7 @@ function draw(job){
  for(const task of job?.result?.tasks??[]){
   const receipt=document.createElement('p');
   const v=task.receipt.output;
-  receipt.textContent=task.id==='reconcile'
+  receipt.textContent=task.id==='stats'?'Characters '+v.characters+'; words '+v.words+'; lines '+v.lines+' (verified)':task.id==='reconcile'||task.id==='check-words'
    ?'Expected '+v.expected+'; actual '+v.actual+'; difference '+v.difference+' ('+(v.matches?'match':'mismatch')+', verified)'
    :task.id+': '+v.sum+' (verified)';
   $('receipt-summary').append(receipt);
@@ -144,6 +166,11 @@ $('prepare-totals').onclick=()=>act(async()=>{
  if(!integers.every(whole)||!whole(target))throw Error('Enter comma-separated whole numbers and an expected whole number.');
  await refresh((await api('prepare',{values:integers.map(Number),expected:Number(target)})).id);
 });
+$('prepare-text').onclick=()=>act(async()=>{
+ const text=$('input-text').value,expected=$('input-words').value.trim();
+ if(!/^[0-9]+$/.test(expected))throw Error('Enter an expected whole word count.');
+ await refresh((await api('prepare',{text,expectedWords:Number(expected)})).id);
+});
 $('refresh').onclick=()=>act(()=>refresh());list.onchange=()=>act(()=>refresh(list.value));input.oninput=controls;
 $('approve').onclick=()=>{if(!$('approve').disabled){const {id,reviewHash}=active,confirmation=input.value;input.value='';act(async()=>draw(await api('approve',{id,reviewHash,confirmation})));}};
 $('cancel').onclick=()=>act(async()=>draw(await api('cancel',{id:active.id})));
@@ -167,8 +194,8 @@ export function createStagingWorker({clock=Date.now}={}){
     if(request.method!=='POST'||!Object.hasOwn(routes,action))return deny(404,'NOT_FOUND');
     if(request.headers.get('origin')!==conf.url||request.headers.get('x-eternyx-staging')!=='1')return deny(403,'ORIGIN_DENIED');
     let body;try{body=await readBody(request);}catch{return deny(400,'INVALID_BODY');}
-    const custom=action==='prepare'&&validTotals(body);
-    if((!custom&&!exact(body,routes[action]))||(Object.hasOwn(body,'id')&&(typeof body.id!=='string'||!uuid.test(body.id))))return deny(400,'INVALID_REQUEST');
+    const custom=action==='prepare'&&validTotals(body),textMission=action==='prepare'&&validText(body);
+    if((!custom&&!textMission&&!exact(body,routes[action]))||(Object.hasOwn(body,'id')&&(typeof body.id!=='string'||!uuid.test(body.id))))return deny(400,'INVALID_REQUEST');
     if(!conf.active&&!conf.evidence)return action==='list'?reply(200,{executionEnabled:false,jobs:[]}):deny(503,'EXECUTION_LOCKED');
     const db=env.STAGE_DB;
     if(conf.evidence){
@@ -184,8 +211,9 @@ export function createStagingWorker({clock=Date.now}={}){
     if(action==='prepare'){
      const row={id:crypto.randomUUID(),owner,created_at:now,expires_at:now+windowMs,state:'awaiting_review',result:null};
      if(custom)row.totals_input=JSON.stringify({values:body.values,expected:body.expected});
+     if(textMission)row.text_input=JSON.stringify({text:body.text,expectedWords:body.expectedWords});
      row.review_hash=await hash(manifest(row));
-     const insert=custom?await run(db,"INSERT INTO agent_stage_jobs(id,owner,created_at,expires_at,review_hash,state,totals_input) SELECT ?,?,?,?,?,'awaiting_review',? WHERE (SELECT count(*) FROM agent_stage_jobs WHERE owner=?)<8 AND (SELECT count(*) FROM agent_stage_jobs)<40",row.id,owner,now,row.expires_at,row.review_hash,row.totals_input,owner):await run(db,"INSERT INTO agent_stage_jobs(id,owner,created_at,expires_at,review_hash,state) SELECT ?,?,?,?,?,'awaiting_review' WHERE (SELECT count(*) FROM agent_stage_jobs WHERE owner=?)<8 AND (SELECT count(*) FROM agent_stage_jobs)<40",row.id,owner,now,row.expires_at,row.review_hash,owner);
+     const insert=textMission?await run(db,"INSERT INTO agent_stage_jobs(id,owner,created_at,expires_at,review_hash,state,text_input) SELECT ?,?,?,?,?,'awaiting_review',? WHERE (SELECT count(*) FROM agent_stage_jobs WHERE owner=?)<8 AND (SELECT count(*) FROM agent_stage_jobs)<40",row.id,owner,now,row.expires_at,row.review_hash,row.text_input,owner):custom?await run(db,"INSERT INTO agent_stage_jobs(id,owner,created_at,expires_at,review_hash,state,totals_input) SELECT ?,?,?,?,?,'awaiting_review',? WHERE (SELECT count(*) FROM agent_stage_jobs WHERE owner=?)<8 AND (SELECT count(*) FROM agent_stage_jobs)<40",row.id,owner,now,row.expires_at,row.review_hash,row.totals_input,owner):await run(db,"INSERT INTO agent_stage_jobs(id,owner,created_at,expires_at,review_hash,state) SELECT ?,?,?,?,?,'awaiting_review' WHERE (SELECT count(*) FROM agent_stage_jobs WHERE owner=?)<8 AND (SELECT count(*) FROM agent_stage_jobs)<40",row.id,owner,now,row.expires_at,row.review_hash,owner);
      return insert.meta.changes===1?reply(201,responseJob(row,now)):deny(409,'STAGING_CAPACITY');
     }
     const row=await first(db,'SELECT * FROM agent_stage_jobs WHERE id=? AND owner=?',body.id,owner);

@@ -195,3 +195,48 @@ test('hosted totals mission binds input and expected count to approval and verif
  assert.equal((await f.request('inspect',{id:job.id},actor(neighbor))).status,404);
  assert.equal((await f.request('prepare',input)).status,503);
 });
+
+test('text mission is bounded, approval-bound, owner-isolated and independently rechecked after reopen',async t=>{
+ const f=fixture(t);
+ const legacy=await (await f.request('prepare')).json();
+ assert.equal((await f.request('approve',review(legacy))).status,200);
+ await f.worker().scheduled(cron,f.env);
+ const original=await (await f.request('inspect',{id:legacy.id})).json();
+ const input={text:'alpha beta\ngamma',expectedWords:4};
+ f.db().exec(readFileSync(new URL('../staging/002-reconcile-totals.sql',import.meta.url),'utf8'));
+ assert.equal((await f.request('prepare',input)).status,503);
+ f.db().exec(readFileSync(new URL('../staging/003-text-analysis.sql',import.meta.url),'utf8'));
+ assert.deepEqual(await (await f.request('inspect',{id:legacy.id})).json(),original);
+ for(const bad of [{text:'',expectedWords:0},{text:'   ',expectedWords:0},{text:'x'.repeat(241),expectedWords:1},{text:'\u00e9',expectedWords:1},{text:'ok',expectedWords:-1},{text:'ok',expectedWords:241},{text:'ok',expectedWords:1,tool:'shell'}])
+  assert.equal((await f.request('prepare',bad)).status,400);
+ const r=await f.request('prepare',input);assert.equal(r.status,201);
+ const job=await r.json();
+ assert.equal(job.manifest.schema,'eternyx-stage-text-v1');
+ assert.deepEqual(job.manifest.graph.tasks.map(x=>x.tool),['text.stats','text.compare-words']);
+ assert.equal((await f.request('approve',review(job),actor(neighbor))).status,404);
+ assert.equal((await f.request('approve',{...review(job),confirmation:'APPROVE'})).status,403);
+ const update=f.db().prepare('UPDATE agent_stage_jobs SET text_input=? WHERE id=?');
+ update.run(JSON.stringify({...input,expectedWords:3}),job.id);
+ assert.equal((await f.request('approve',review(job))).status,503);
+ update.run(JSON.stringify(input),job.id);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal((await (await f.request('inspect',{id:job.id})).json()).state,'awaiting_review');
+ assert.equal((await f.request('approve',review(job))).status,200);
+ assert.equal((await f.request('approve',review(job))).status,409);
+ await Promise.all([f.worker().scheduled(cron,f.env),f.worker().scheduled(cron,f.env)]);
+ f.reopen();
+ const done=await (await f.request('inspect',{id:job.id})).json();
+ assert.equal(done.state,'completed');
+ assert.equal(done.result.externalActions,false);
+ assert.deepEqual(done.result.tasks.map(x=>x.receipt.output),[{characters:16,words:3,lines:2},{actual:3,expected:4,difference:-1,matches:false}]);
+ const totals=await (await f.request('prepare',{values:[1,2],expected:3})).json();
+ assert.equal((await f.request('approve',review(totals))).status,200);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal((await (await f.request('inspect',{id:totals.id})).json()).result.tasks[1].receipt.output.matches,true);
+ f.env.STAGING_PHASE='evidence';delete f.env.STAGING_EXPIRES_AT;
+ assert.deepEqual(await (await f.request('inspect',{id:job.id})).json(),done);
+ assert.equal((await f.request('inspect',{id:job.id},actor(neighbor))).status,404);
+ assert.equal((await f.request('prepare',input)).status,503);
+ f.db().prepare("UPDATE agent_stage_jobs SET result='{}' WHERE id=?").run(job.id);
+ assert.equal((await f.request('inspect',{id:job.id})).status,503);
+});
