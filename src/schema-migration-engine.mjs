@@ -54,7 +54,8 @@ export function compileSchemaMigration(request){
   const next=after.records.find(r=>r.entity===row.entity&&r.id===row.id);
   if(!next||!Object.entries(row.values).every(([k,v])=>same(v,next.values[k])))deny('MIGRATION_DATA_LOSS');
  }
- return {before,after,defaults,changes};
+ const canonicalChanges=changes.map(c=>({...c,after:after.schema.entities.find(e=>e.name===c.entity).fields.find(f=>f.name===c.field)}));
+ return {before,after,defaults,changes:canonicalChanges};
 }
 function open(path,readOnly=false){
  const db=new DatabaseSync(path,{readOnly,allowExtension:false,enableDoubleQuotedStringLiterals:false});
