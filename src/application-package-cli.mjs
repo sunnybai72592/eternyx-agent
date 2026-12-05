@@ -1,6 +1,7 @@
 import {openSync,closeSync,fstatSync,readSync,constants} from 'node:fs';
 import {verifyApplicationPackage,replayApplicationPackage} from './persistent-application-acceptance.mjs';
 import {RELATIONAL_PACKAGE_MAX_BYTES,verifyRelationalApplicationPackage,replayRelationalApplicationPackage} from './relational-application-runtime.mjs';
+import {verifyApplicationUpgradePackage,replayApplicationUpgradePackage} from './schema-migration-engine.mjs';
 // A trusted operator supplies a local file path. No imported source executes.
 function readPackage(path){
  const fd=openSync(path,constants.O_RDONLY|(constants.O_NONBLOCK??0)|(constants.O_NOFOLLOW??0));
@@ -17,7 +18,8 @@ try{
  if(!path||extra.length||!['verify','replay'].includes(mode)||(mode==='verify'&&confirmation!==undefined)||(mode==='replay'&&!confirmation))throw Error('USAGE');
  const pkg=readPackage(path);
  const relational=pkg?.schema==='eternyx-relational-application-package-v1';
- const result=mode==='verify'?(relational?verifyRelationalApplicationPackage:verifyApplicationPackage)(pkg):await (relational?replayRelationalApplicationPackage:replayApplicationPackage)(pkg,confirmation);
+ const upgrade=pkg?.schema==='eternyx-application-upgrade-package-v1';
+ const result=mode==='verify'?(upgrade?verifyApplicationUpgradePackage:relational?verifyRelationalApplicationPackage:verifyApplicationPackage)(pkg):await (upgrade?replayApplicationUpgradePackage:relational?replayRelationalApplicationPackage:replayApplicationPackage)(pkg,confirmation);
  console.log(JSON.stringify(result,null,2));
 }catch(e){
  console.error(e.message==='USAGE'?'Usage: node src/application-package-cli.mjs verify <file> | replay <file> "REPLAY <packageHash>"':/^APP_PACKAGE_[A-Z_]+$/.test(e.message)?e.message:'APP_PACKAGE_REJECTED');

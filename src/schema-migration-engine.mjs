@@ -54,7 +54,8 @@ export function compileSchemaMigration(request){
   const next=after.records.find(r=>r.entity===row.entity&&r.id===row.id);
   if(!next||!Object.entries(row.values).every(([k,v])=>same(v,next.values[k])))deny('MIGRATION_DATA_LOSS');
  }
- return {before,after,defaults,changes};
+ const canonicalChanges=changes.map(c=>({...c,after:after.schema.entities.find(e=>e.name===c.entity).fields.find(f=>f.name===c.field)}));
+ return {before,after,defaults,changes:canonicalChanges};
 }
 function open(path,readOnly=false){
  const db=new DatabaseSync(path,{readOnly,allowExtension:false,enableDoubleQuotedStringLiterals:false});
@@ -81,16 +82,15 @@ function transaction(db,fn,commit){
  try{const result=fn();db.exec(commit?'COMMIT':'ROLLBACK');return result;}
  catch(e){db.exec('ROLLBACK');throw e;}
 }
-function migrate(db,plan,commit){
- return transaction(db,()=>{
+function applyMigration(db,plan){
   const original=observe(db,plan.before).rows;
   // Drop dependents before parents, recreate in compiler dependency order.
   // Source rows are read from the actual database, not substituted from target seeds.
   for(const e of [...plan.before.schema.entities].reverse())db.exec('DROP TABLE '+table(e.name));
   create(db,plan.after,expandRows(original,plan.defaults));
   return observe(db,plan.after).summary;
- },commit);
 }
+function migrate(db,plan,commit){return transaction(db,()=>applyMigration(db,plan),commit);}
 function rehearse(plan){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-migration-')),path=join(dir,'fixture.sqlite');
  let db=null;
@@ -111,7 +111,117 @@ function rehearse(plan){
   return {baseline,uncommitted,rolledBack,committed,reopened,changes:plan.changes.length,rollbackVerified:true,commitVerified:true,originalValuesPreserved:true};
  }finally{try{close();}finally{rmSync(dir,{recursive:true,force:true});}}
 }
-export function createSchemaMigrationEngine({mode='locked',scope,clock=Date.now,maxRuns=8}={}){
+
+export const UPGRADE_PACKAGE_MAX_BYTES=1048576;
+export function compileApplicationUpgrade(request){
+ if(!exact(request,['eventId','applicationId','baseVersion','before','steps'])||!id(request.eventId)||!id(request.applicationId)||!int(request.baseVersion,1,999997)||!exact(request.before,['schema','records'])||!Array.isArray(request.steps)||!int(request.steps.length,1,3))deny('INVALID_UPGRADE');
+ const baseline=compileApplicationSchema({eventId:request.eventId,schema:request.before.schema,records:request.before.records});
+ const anchor={applicationId:request.applicationId,version:request.baseVersion,schema:baseline.schema,records:baseline.records,ddl:baseline.ddl};
+ const anchorHash=hash(anchor),links=[];
+ let current=baseline,version=request.baseVersion,parentHash=anchorHash;
+ for(const step of request.steps){
+  if(!exact(step,['fromVersion','toVersion','afterSchema','defaults'])||step.fromVersion!==version||step.toVersion!==version+1)deny('UPGRADE_VERSION_GAP');
+  const migration=compileSchemaMigration({eventId:request.eventId,before:{schema:current.schema,records:current.records},afterSchema:step.afterSchema,defaults:step.defaults});
+  if(!same(migration.before,current))deny('UPGRADE_LINEAGE_MISMATCH');
+  const compatibility={classification:'additive-or-widening',addedFields:migration.changes.filter(c=>c.kind==='add').length,widenedFields:migration.changes.filter(c=>c.kind==='widen').length,preservedRecords:current.records.length};
+  const body={fromVersion:version,toVersion:step.toVersion,parentHash,migration,compatibility};
+  const link={...body,versionHash:hash(body)};links.push(link);
+  current=migration.after;version=step.toVersion;parentHash=link.versionHash;
+ }
+ return {applicationId:request.applicationId,eventId:request.eventId,baseVersion:request.baseVersion,baseline,anchorHash,links,targetVersion:version,targetHash:parentHash};
+}
+function versionedObserve(db,plan,version){
+ if(db.prepare('PRAGMA user_version').get().user_version!==version)deny('UPGRADE_VERSION_MISMATCH');
+ return {version,...observe(db,plan).summary};
+}
+function predictedVersion(plan,version){
+ const schema=plan.schema.entities.map((e,i)=>({name:'app_'+e.name,sql:plan.ddl[i]})).sort((a,b)=>order(a.name,b.name));
+ return {version,records:plan.records.length,recordsHash:hash(plan.records),schemaHash:hash(schema),foreignKeyViolations:0};
+}
+function upgradeEvidence(plan,baseline,trial,rolledBack,committed,reopened){
+ const checks=[{name:'baseline',status:200,sha256:hash(baseline)},...trial.map(v=>({name:'trial-v'+v.version,status:200,sha256:hash(v)})),{name:'full-chain-rollback',status:200,sha256:hash(rolledBack)},...committed.map(v=>({name:'committed-v'+v.version,status:200,sha256:hash(v)})),{name:'reopened-target',status:200,sha256:hash(reopened)}];
+ return {baseline,trial,rolledBack,committed,reopened,checks,versions:plan.links.map(l=>({fromVersion:l.fromVersion,toVersion:l.toVersion,parentHash:l.parentHash,versionHash:l.versionHash,compatibility:l.compatibility})),targetHash:plan.targetHash,rollbackVerified:true,atomicCommitVerified:true,originalValuesPreserved:true};
+}
+function expectedUpgradeEvidence(plan){
+ const baseline=predictedVersion(plan.baseline,plan.baseVersion);
+ const versions=plan.links.map(l=>predictedVersion(l.migration.after,l.toVersion));
+ return upgradeEvidence(plan,baseline,versions,baseline,versions,versions.at(-1));
+}
+function rehearseUpgrade(plan){
+ const dir=mkdtempSync(join(tmpdir(),'eternyx-upgrade-')),path=join(dir,'fixture.sqlite');let db=null;
+ const close=()=>{if(db){db.close();db=null;}};
+ try{
+  db=open(path);
+  transaction(db,()=>{create(db,plan.baseline,plan.baseline.records);db.exec('PRAGMA user_version='+plan.baseVersion);},true);
+  const baseline=versionedObserve(db,plan.baseline,plan.baseVersion);
+  const applyChain=commit=>transaction(db,()=>plan.links.map(l=>{
+   versionedObserve(db,l.migration.before,l.fromVersion);
+   applyMigration(db,l.migration);
+   db.exec('PRAGMA user_version='+l.toVersion);
+   return versionedObserve(db,l.migration.after,l.toVersion);
+  }),commit);
+  const trial=applyChain(false);
+  close();db=open(path,true);
+  const rolledBack=versionedObserve(db,plan.baseline,plan.baseVersion);
+  if(!same(baseline,rolledBack))deny('MIGRATION_ROLLBACK_FAILED');
+  close();db=open(path);
+  const committed=applyChain(true);
+  close();db=open(path,true);
+  const reopened=versionedObserve(db,plan.links.at(-1).migration.after,plan.targetVersion);
+  if(!same(trial,committed)||!same(committed.at(-1),reopened)||baseline.records!==reopened.records)deny('MIGRATION_INTEGRITY_FAILED');
+  const evidence=upgradeEvidence(plan,baseline,trial,rolledBack,committed,reopened);
+  if(!same(evidence,expectedUpgradeEvidence(plan)))deny('MIGRATION_INTEGRITY_FAILED');
+  return evidence;
+ }finally{try{close();}finally{rmSync(dir,{recursive:true,force:true});}}
+}
+function upgradeRequest(plan){
+ if(!exact(plan,['applicationId','eventId','baseVersion','baseline','anchorHash','links','targetVersion','targetHash'])||!Array.isArray(plan.links)||!int(plan.links.length,1,3)||!exact(plan.baseline,['eventId','schema','records','ddl']))deny('APP_PACKAGE_INVALID');
+ const request={eventId:plan.eventId,applicationId:plan.applicationId,baseVersion:plan.baseVersion,before:{schema:plan.baseline.schema,records:plan.baseline.records},steps:plan.links.map(l=>{
+  if(!l?.migration?.after)deny('APP_PACKAGE_INVALID');
+  return {fromVersion:l.fromVersion,toVersion:l.toVersion,afterSchema:l.migration.after.schema,defaults:l.migration.defaults};
+ })};
+ if(!same(compileApplicationUpgrade(request),plan))deny('APP_PACKAGE_SOURCE_MISMATCH');
+ return request;
+}
+function upgradeFiles(plan){
+ return [{name:'upgrade.json',content:JSON.stringify(upgradeRequest(plan))},{name:'versions.json',content:JSON.stringify(plan.links.map(l=>({version:l.toVersion,parentHash:l.parentHash,versionHash:l.versionHash,ddl:l.migration.after.ddl,compatibility:l.compatibility})))}];
+}
+function upgradeReceipt(manifest,reviewHash,evidence){
+ const body={schema:'eternyx-application-upgrade-receipt-v1',reviewHash,...evidence,externalActions:false};
+ return {...body,resultHash:hash(body)};
+}
+function validateUpgradePackage(pkg){
+ if(!exact(pkg,['schema','manifest','reviewHash','receipt','files','packageHash'])||pkg.schema!=='eternyx-application-upgrade-package-v1')deny('APP_PACKAGE_INVALID');
+ let encoded;try{encoded=JSON.stringify(pkg);}catch{deny('APP_PACKAGE_INVALID');}
+ if(Buffer.byteLength(encoded)>UPGRADE_PACKAGE_MAX_BYTES)deny('APP_PACKAGE_LIMIT');
+ const m=pkg.manifest;
+ if(!exact(m,['schema','scope','plan'])||m.schema!=='eternyx-application-upgrade-review-v1'||!exact(m.scope,['actor','tenant'])||!id(m.scope.actor)||!id(m.scope.tenant))deny('APP_PACKAGE_INVALID');
+ const request=upgradeRequest(m.plan);
+ if(hash(m)!==pkg.reviewHash||!same(pkg.files,upgradeFiles(m.plan)))deny('APP_PACKAGE_SOURCE_MISMATCH');
+ if(!same(pkg.receipt,upgradeReceipt(m,pkg.reviewHash,expectedUpgradeEvidence(m.plan))))deny('APP_PACKAGE_RECEIPT_INVALID');
+ const {packageHash,...body}=pkg;if(hash(body)!==packageHash)deny('APP_PACKAGE_DIGEST_MISMATCH');
+ return request;
+}
+export function verifyApplicationUpgradePackage(pkg){
+ validateUpgradePackage(pkg);
+ return {state:'evidence_consistent',packageHash:pkg.packageHash,reviewHash:pkg.reviewHash,resultHash:pkg.receipt.resultHash,targetVersion:pkg.manifest.plan.targetVersion,targetHash:pkg.manifest.plan.targetHash,historicalExecutionAuthenticated:false};
+}
+export function replayApplicationUpgradePackage(pkg,confirmation){
+ validateUpgradePackage(pkg);
+ if(confirmation!=='REPLAY '+pkg.packageHash)deny('APP_PACKAGE_APPROVAL_REQUIRED');
+ const snapshot=structuredClone(pkg),request=validateUpgradePackage(snapshot),scope=snapshot.manifest.scope;
+ const engine=createApplicationUpgradeEngine({mode:'local-rehearsal',scope});
+ const r=engine.prepare(scope,request);
+ if(r.reviewHash!==snapshot.reviewHash)deny('APP_PACKAGE_SOURCE_MISMATCH');
+ const done=engine.execute(scope,{id:r.id,reviewHash:r.reviewHash,confirmation:'APPROVE '+r.reviewHash});
+ if(done.state!=='completed'||!engine.verify(scope,done.id,done.result))deny('APP_PACKAGE_REPLAY_FAILED');
+ if(!same(done.result,snapshot.receipt))deny('APP_PACKAGE_REPLAY_MISMATCH');
+ return {state:'reproduced',packageHash:snapshot.packageHash,receipt:done.result,externalActions:false};
+}
+export function createApplicationUpgradeEngine(options={}){return createMigrationEngine(options,true);}
+
+export function createSchemaMigrationEngine(options={}){return createMigrationEngine(options,false);}
+function createMigrationEngine({mode='locked',scope,clock=Date.now,maxRuns=8}={},upgrade){
  if(mode!=='local-rehearsal')deny('MIGRATION_ENGINE_LOCKED');
  if(!exact(scope,['actor','tenant'])||!id(scope.actor)||!id(scope.tenant)||typeof clock!=='function'||!int(maxRuns,1,16))deny('INVALID_MIGRATION_CONFIG');
  const owner={actor:scope.actor,tenant:scope.tenant},runs=new Map(),events=new Map();let last=-1;
@@ -120,11 +230,12 @@ export function createSchemaMigrationEngine({mode='locked',scope,clock=Date.now,
  const get=(ctx,id)=>{guard(ctx);const r=runs.get(id);if(!r)deny('MIGRATION_RUN_DENIED');if(r.state==='awaiting_review'&&now()>=r.expiresAt)r.state='expired';return r;};
  const copy=v=>structuredClone(v);
  function prepare(ctx,request){
-  guard(ctx);const plan=compileSchemaMigration(request),manifest={schema:'eternyx-schema-migration-review-v1',scope:{...owner},plan},reviewHash=hash(manifest);
-  if(events.has(plan.before.eventId)){const r=get(ctx,events.get(plan.before.eventId));if(r.reviewHash!==reviewHash)deny('MIGRATION_EVENT_CONFLICT');return copy(r);}
+  guard(ctx);const plan=upgrade?compileApplicationUpgrade(request):compileSchemaMigration(request),manifest={schema:upgrade?'eternyx-application-upgrade-review-v1':'eternyx-schema-migration-review-v1',scope:{...owner},plan},reviewHash=hash(manifest);
+  const eventId=upgrade?plan.eventId:plan.before.eventId;
+  if(events.has(eventId)){const r=get(ctx,events.get(eventId));if(r.reviewHash!==reviewHash)deny('MIGRATION_EVENT_CONFLICT');return copy(r);}
   if(runs.size>=maxRuns)deny('MIGRATION_CAPACITY');
   const t=now(),r={id:randomUUID(),manifest,reviewHash,createdAt:t,expiresAt:t+300000,state:'awaiting_review',result:null,error:null};
-  runs.set(r.id,r);events.set(plan.before.eventId,r.id);return copy(r);
+  runs.set(r.id,r);events.set(eventId,r.id);return copy(r);
  }
  function execute(ctx,approval){
   if(!exact(approval,['id','reviewHash','confirmation']))deny('MIGRATION_APPROVAL_REQUIRED');
@@ -133,12 +244,21 @@ export function createSchemaMigrationEngine({mode='locked',scope,clock=Date.now,
   if(approval.reviewHash!==r.reviewHash||approval.confirmation!=='APPROVE '+r.reviewHash||hash(r.manifest)!==r.reviewHash)deny('MIGRATION_APPROVAL_REQUIRED');
   r.state='running';
   try{
-   const body={schema:'eternyx-schema-migration-receipt-v1',reviewHash:r.reviewHash,...rehearse(r.manifest.plan),externalActions:false};
-   r.result={...body,resultHash:hash(body)};r.state='completed';
+   if(upgrade)r.result=upgradeReceipt(r.manifest,r.reviewHash,rehearseUpgrade(r.manifest.plan));
+   else{const body={schema:'eternyx-schema-migration-receipt-v1',reviewHash:r.reviewHash,...rehearse(r.manifest.plan),externalActions:false};r.result={...body,resultHash:hash(body)};}
+   r.state='completed';
   }catch(e){r.state='failed';r.error=['MIGRATION_INTEGRITY_FAILED','MIGRATION_ROLLBACK_FAILED'].includes(e.message)?e.message:'MIGRATION_REHEARSAL_FAILED';}
   return copy(r);
  }
  function cancel(ctx,id){const r=get(ctx,id);if(r.state!=='awaiting_review')deny('MIGRATION_RUN_INACTIVE');r.state='cancelled';return copy(r);}
  function verify(ctx,id,receipt){const r=get(ctx,id);if(r.state!=='completed'||!same(r.result,receipt))return false;const {resultHash,...body}=receipt;return resultHash===hash(body)&&body.reviewHash===r.reviewHash;}
- return Object.freeze({prepare,execute,cancel,verify,inspect:(ctx,id)=>copy(get(ctx,id))});
+ function exportPackage(ctx,request){
+  if(!upgrade||!exact(request,['id','reviewHash','confirmation']))deny('APP_PACKAGE_INVALID');
+  const r=get(ctx,request.id);
+  if(r.state!=='completed'||!verify(ctx,r.id,r.result))deny('APP_PACKAGE_NOT_READY');
+  if(request.reviewHash!==r.reviewHash||request.confirmation!=='EXPORT '+r.reviewHash)deny('APP_PACKAGE_APPROVAL_REQUIRED');
+  const body={schema:'eternyx-application-upgrade-package-v1',manifest:r.manifest,reviewHash:r.reviewHash,receipt:r.result,files:upgradeFiles(r.manifest.plan)};
+  const pkg=copy({...body,packageHash:hash(body)});validateUpgradePackage(pkg);return pkg;
+ }
+ return Object.freeze({prepare,execute,cancel,verify,exportPackage,inspect:(ctx,id)=>copy(get(ctx,id)),status:ctx=>{guard(ctx);return {active:false,retained:runs.size};}});
 }

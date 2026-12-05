@@ -1,0 +1,45 @@
+{
+  "eventId": "example-total",
+  "plan": {
+    "objective": "Combine reviewed numeric outputs",
+    "tasks": [
+      {
+        "id": "first",
+        "kind": "literal",
+        "tool": "math.sum",
+        "input": {
+          "values": [
+            12,
+            18
+          ]
+        }
+      },
+      {
+        "id": "second",
+        "kind": "literal",
+        "tool": "math.sum",
+        "input": {
+          "values": [
+            5,
+            10
+          ]
+        }
+      },
+      {
+        "id": "combined",
+        "kind": "derived",
+        "tool": "math.sum",
+        "refs": [
+          {
+            "taskId": "first",
+            "field": "sum"
+          },
+          {
+            "taskId": "second",
+            "field": "sum"
+          }
+        ]
+      }
+    ]
+  }
+}

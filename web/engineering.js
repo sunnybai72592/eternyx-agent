@@ -97,6 +97,7 @@ function controls(){
  const canEdit=enabled&&!busy&&!uncertain&&!pending;
  for(const id of ['app-template','app-title','app-spec','app-operations','prepare-app','load-sample'])$(id).disabled=!canEdit;
  $('designer-controls').disabled=!canEdit;
+ $('upgrade-controls').disabled=!canEdit;
  const ready=enabled&&!busy&&!uncertain&&record?.state==='awaiting_review';
  $('confirm-app').disabled=!ready;
  $('execute-app').disabled=!ready||!$('confirm-app').checked;
@@ -149,6 +150,22 @@ $('relational-form').addEventListener('submit',e=>{
   show('app-status','Relational review prepared. No execution yet.');
  });
 });
+
+function loadUpgrade(){
+ const schema={title:'Projects',entities:[{name:'projects',fields:[{name:'title',type:'text',maxBytes:80}]}]};
+ const second=structuredClone(schema);second.entities[0].fields.push({name:'active',type:'boolean'});
+ const third=structuredClone(second);third.entities[0].fields[0].maxBytes=120;
+ $('upgrade-spec').value=JSON.stringify({applicationId:'project-tracker',baseVersion:1,before:{schema,records:[{entity:'projects',id:'p1',values:{title:'Example project'}}]},steps:[{fromVersion:1,toVersion:2,afterSchema:second,defaults:[{entity:'projects',field:'active',value:true}]},{fromVersion:2,toVersion:3,afterSchema:third,defaults:[]}]},null,2);
+}
+$('load-upgrade').addEventListener('click',loadUpgrade);loadUpgrade();
+$('upgrade-form').addEventListener('submit',e=>{
+ e.preventDefault();action(async()=>{
+  const spec=JSON.parse($('upgrade-spec').value);
+  select(await post('prepare-upgrade',{...spec,eventId:crypto.randomUUID()}));
+  show('app-status','Upgrade review prepared. No execution yet.');
+ });
+});
+
 $('execute-app').addEventListener('click',()=>{
  if(!$('confirm-app').checked||record?.state!=='awaiting_review')return;
  action(async()=>{const r=record;show('app-status','Running local application acceptance.');select(await post('execute',{id:r.id,reviewHash:r.reviewHash,confirmation:'APPROVE '+r.reviewHash}));show('app-status','Application acceptance: '+record.state+'.');});

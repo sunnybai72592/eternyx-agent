@@ -60,6 +60,10 @@ Migration 005 (after 002–004) adds an optional composed graph. The signed-in o
 
 The download is available for all five completed mission schemas (sample, totals, text, combined and composed). Use the same CLI with the separately retained job ID and review hash. The verifier separately validates the graph and recomputes each receipt and the final digest. It does not attest to live execution or identity. Composed missions remain bounded to six tasks and five deterministic tools. No migration or deployment is performed by merging this PR.
 
+## Objective planning v1 (no model)
+
+In active private staging, the authenticated same-origin `/api/plan` endpoint accepts an exact object with a printable ASCII `objective` of at most 600 characters. The strict compiler supports four English commands: Sum 12, -5, 8; Verify total 12, -5, 8 equals 15; Count words in "alpha beta"; Verify word count of "alpha beta" equals 2. Combine at most two commands using a semicolon outside quoted text. Unsupported, ambiguous, out-of-range and oversized plans are rejected; this is not a general natural-language model. No objective, job, approval or output is persisted by preview. It returns a typed graph, recognized intents, size/task limits and approval requirement. Transfer it to the composer, review the exact graph, prepare, then approve the resulting manifest. A changed graph requires its own approval. Completed receipts use the existing composed schema and offline verifier. Admission and evidence modes cannot plan. No schema migration beyond the previously reviewed 005 is required. Use synthetic data only; no production, deployment, paid provider, or activation change.
+
 ## Reconcile a batch of exported missions
 
 In Mission Control, select an awaiting-review job and choose **Save review reference** before approval. Retain the reference separately from the completed receipt. It pins the job, review hash and owner binding. Saving it never authorizes execution and does not prove an approval occurred. Download the completed receipt through the usual control.
