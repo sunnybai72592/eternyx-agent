@@ -1,0 +1,116 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {DatabaseSync} from 'node:sqlite';
+import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {Script} from 'node:vm';
+import {createStagingWorker} from '../staging/worker.mjs';
+
+const schema=readFileSync(new URL('../staging/001-sample-jobs.sql',import.meta.url),'utf8');
+const host='eternyx-agent-private-staging.example.workers.dev',origin='https://'+host,aud='0'.repeat(64);
+const owner='baea44de-405a-4ef8-bc5b-fc9b5752fc0d', neighbor='3b14d503-4155-48c3-b87d-53f364eba744';
+const actor=(user_uuid,audience=aud,email=user_uuid===neighbor?'neighbor@example.com':'fixture@example.com')=>({access:{aud:audience,getIdentity:async()=>({user_uuid,email})}});
+const cron={cron:'* * * * *'};
+function fixture(t){
+ const dir=mkdtempSync(join(tmpdir(),'private-stage-fixture-')),path=join(dir,'test.sqlite');
+ let now=Date.now(),db;
+ const open=()=>{
+  db=new DatabaseSync(path);db.exec(schema);
+  return {prepare(sql){return {bind(...args){
+   const stmt=db.prepare(sql);
+   return {
+    async first(){return stmt.get(...args)??null;},
+    async all(){return {results:stmt.all(...args)};},
+    async run(){return {meta:{changes:Number(stmt.run(...args).changes)}};}
+   };
+  }};}};
+ };
+ const env={STAGING_HOST:host,ACCESS_AUD:aud,STAGING_ALLOW_EMAILS:'fixture@example.com,neighbor@example.com',STAGE_DB:open(),STAGING_PHASE:'active',STAGING_EXPIRES_AT:String(now+3_600_000)};
+ const worker=()=>createStagingWorker({clock:()=>now});
+ const request=(action,body={},ctx=actor(owner),headers={})=>worker().fetch(new Request(origin+'/api/'+action,{
+  method:'POST',headers:{'Content-Type':'application/json',origin,'X-Eternyx-Staging':'1',...headers},body:JSON.stringify(body)
+ }),env,ctx);
+ t.after(()=>{db.close();rmSync(dir,{recursive:true,force:true});});
+ return {env,request,worker,tick:ms=>now+=ms,db:()=>db,reopen:()=>{db.close();env.STAGE_DB=open();}};
+}
+const review=job=>({id:job.id,reviewHash:job.reviewHash,confirmation:job.approvalCommand});
+test('staging is locked unless exact origin, Access audience, native identity and activation window match',async t=>{
+ const f=fixture(t);
+ const request=new Request(origin);
+ assert.equal((await f.worker().fetch(request,{},actor(owner))).status,503);
+ assert.equal((await f.worker().fetch(request,f.env,{})).status,403);
+ assert.equal((await f.worker().fetch(new Request(origin,{headers:{'cf-access-jwt-assertion':'fake'}}),f.env,{})).status,403);
+ assert.equal((await f.worker().fetch(request,f.env,actor(owner,'wrong-app'))).status,403);
+ assert.equal((await f.worker().fetch(request,f.env,actor(''))).status,403);
+ assert.equal((await f.worker().fetch(request,f.env,actor(owner,aud,'unlisted@example.com'))).status,403);
+ assert.equal((await f.worker().fetch(request,{...f.env,STAGING_ALLOW_EMAILS:undefined},actor(owner))).status,503);
+ assert.equal((await f.worker().fetch(new Request('https://another.workers.dev'),f.env,actor(owner))).status,404);
+ const ok=await f.worker().fetch(request,f.env,actor(owner));
+ assert.equal(ok.status,200);assert.equal(ok.headers.get('cache-control'),'no-store');assert.match(await ok.text(),/Private Staging/);
+ const s=await f.worker().fetch(new Request(origin+'/stage.js'),f.env,actor(owner));
+ assert.ok(new Script(await s.text()));
+ assert.equal((await f.request('prepare',{},actor(owner),{Origin:'https://example.net'})).status,403);
+ assert.equal((await f.request('prepare',{},actor(owner),{'X-Eternyx-Staging':'0'})).status,403);
+ assert.equal((await f.request('prepare',{graph:{tasks:[]}})).status,400);
+ assert.equal((await f.request('prepare',{x:'x'.repeat(2048)})).status,400);
+ assert.equal((await f.request('dispatch')).status,404);
+ f.env.STAGING_PHASE='admission';
+ assert.deepEqual(await (await f.request('list')).json(),{executionEnabled:false,jobs:[]});
+ assert.equal((await f.request('prepare')).status,503);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal(f.db().prepare('SELECT count(*) AS n FROM agent_stage_jobs').get().n,0);
+});
+test('signed-in owner approves exact graph; autonomous tick runs once and receipts survive restart',async t=>{
+ const f=fixture(t);
+ const job=await (await f.request('prepare')).json();
+ assert.equal(job.state,'awaiting_review');assert.equal(job.result,null);
+ assert.notEqual(job.manifest.ownerBinding,owner);
+ assert.equal((await f.request('approve',{...review(job),confirmation:'APPROVE'})).status,403);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal((await (await f.request('inspect',{id:job.id})).json()).state,'awaiting_review');
+ assert.deepEqual((await (await f.request('list',{},actor(neighbor))).json()).jobs,[]);
+ assert.equal((await f.request('inspect',{id:job.id},actor(neighbor))).status,404);
+ assert.equal((await f.request('approve',review(job),actor(neighbor))).status,404);
+ assert.equal((await f.request('cancel',{id:job.id},actor(neighbor))).status,404);
+ const other=await (await f.request('prepare')).json();
+ assert.equal((await f.request('approve',{...review(job),id:other.id})).status,403);
+ assert.equal((await f.request('cancel',{id:other.id})).status,200);
+ assert.equal((await f.request('approve',review(job))).status,200);
+ assert.equal((await f.request('approve',review(job))).status,409);
+ assert.equal((await (await f.request('inspect',{id:job.id})).json()).result,null);
+ // The scheduler runs without any authenticated requests or browser.
+ await f.worker().scheduled({cron:'@hourly'},f.env);
+ assert.equal((await (await f.request('inspect',{id:job.id})).json()).state,'approved');
+ await Promise.all([f.worker().scheduled(cron,f.env),f.worker().scheduled(cron,f.env)]);
+ f.reopen();
+ const done=await (await f.request('inspect',{id:job.id})).json();
+ assert.equal(done.id,job.id);assert.equal(done.state,'completed');assert.equal(done.result.externalActions,false);
+ assert.deepEqual(done.result.tasks.map(x=>[x.id,x.state,x.receipt.output.sum]),[['total','verified',45],['check','verified',45]]);
+ f.tick(60_000);await f.worker().scheduled(cron,f.env);
+ assert.deepEqual(await (await f.request('inspect',{id:job.id})).json(),done);
+ assert.equal((await f.request('inspect',{id:job.id},actor(neighbor))).status,404);
+ assert.equal((await f.request('approve',review(job))).status,409);
+ assert.equal((await f.request('cancel',{id:job.id})).status,409);
+ f.db().prepare("UPDATE agent_stage_jobs SET result='{}' WHERE id=?").run(job.id);
+ assert.equal((await f.request('inspect',{id:job.id})).status,503);
+});
+test('bounded grants expire, stale claims are never retried, and account cap fails closed',async t=>{
+ const f=fixture(t);
+ const first=await (await f.request('prepare')).json(),second=await (await f.request('prepare')).json();
+ assert.equal((await f.request('approve',review(first))).status,200);
+ // Simulate a process that died immediately after the atomic claim.
+ f.db().prepare("UPDATE agent_stage_jobs SET state='running',claimed_at=created_at WHERE id=?").run(first.id);
+ f.tick(300_000);
+ assert.equal((await f.request('approve',review(second))).status,409);
+ await f.worker().scheduled(cron,f.env);
+ const view=async job=>(await f.request('inspect',{id:job.id})).json();
+ assert.equal((await view(first)).state,'interrupted');assert.equal((await view(first)).result,null);
+ assert.equal((await view(second)).state,'expired');
+ for(let i=0;i<6;i++)assert.equal((await f.request('prepare')).status,201);
+ assert.equal((await f.request('prepare')).status,409);
+ f.tick(3_300_000);
+ assert.equal((await f.request('prepare')).status,503);
+ await f.worker().scheduled(cron,f.env);
+ assert.equal(f.db().prepare("SELECT count(*) AS n FROM agent_stage_jobs WHERE state='completed'").get().n,0);
+});
