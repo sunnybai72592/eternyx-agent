@@ -8,6 +8,8 @@
   },
   "scripts": {
     "test": "node --test",
+    "dev": "node scripts/dev-preview-server.mjs",
+    "preview:serve": "node scripts/dev-preview-server.mjs",
     "demo": "node src/cli.mjs examples/mission.json",
     "start": "node src/cli.mjs",
     "plan": "node src/plan-cli.mjs",
