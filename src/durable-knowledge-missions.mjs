@@ -6,6 +6,7 @@ import {lstatSync} from 'node:fs';
 import {createKnowledgeMissionController,verifyKnowledgeMissionResult} from './knowledge-mission.mjs';
 import {createAdaptiveMissionController,verifyAdaptiveMissionResult} from './adaptive-mission.mjs';
 import {createCognitiveMissionBridge,verifyCognitiveMissionResult} from './cognitive-mission-bridge.mjs';
+import {createSpecialistPortfolio,verifySpecialistPortfolioResult} from './specialist-portfolio.mjs';
 const TTL=300000,MAX=16;
 const deny=c=>{throw Error(c);};
 const exact=(v,k)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
@@ -28,6 +29,15 @@ export function verifyDurableCognitiveResult(manifest,result){
   return same({...body,resultHash:hash(body)},result);
  }catch{return false;}
 }
+export const SPECIALIST_RETENTION_CONSENT='RETAIN_REVIEWED_SPECIALIST_INPUTS_LOCALLY';
+export function openDurableSpecialistMissions(path,options){return openDurableMissions(path,options,false,false,true);}
+export function verifyDurableSpecialistResult(manifest,result){
+ try{
+  if(manifest.schema!=='eternyx-durable-specialist-v1'||!same(manifest.scope,manifest.mission.scope)||manifest.eventId!==manifest.mission.eventId||!verifySpecialistPortfolioResult(manifest.mission,result.missionResult))return false;
+  const body={schema:'eternyx-durable-specialist-result-v1',reviewHash:hash(manifest),missionResult:result.missionResult,externalActions:false};
+  return same({...body,resultHash:hash(body)},result);
+ }catch{return false;}
+}
 export function verifyDurableAdaptiveResult(manifest,result){
  try{
   if(manifest.schema!=='eternyx-durable-adaptive-v1'||!verifyAdaptiveMissionResult(manifest.mission,result.missionResult))return false;
@@ -35,17 +45,21 @@ export function verifyDurableAdaptiveResult(manifest,result){
   return same({...body,resultHash:hash(body)},result);
  }catch{return false;}
 }
-function openDurableMissions(path,{mode='locked',memoryStore,cognitiveMemory,scope,clock=Date.now}={},adaptive,cognitive=false){
- const APP=cognitive?0x4554434d:adaptive?1163152219:1163152205;
- const createController=cognitive?createCognitiveMissionBridge:adaptive?createAdaptiveMissionController:createKnowledgeMissionController;
- const verifyResult=cognitive?verifyCognitiveMissionResult:adaptive?verifyAdaptiveMissionResult:verifyKnowledgeMissionResult;
- const reviewSchema=cognitive?'eternyx-durable-cognitive-mission-v1':adaptive?'eternyx-durable-adaptive-v1':'eternyx-durable-knowledge-v1';
- const resultSchema=cognitive?'eternyx-durable-cognitive-mission-result-v1':adaptive?'eternyx-durable-adaptive-result-v1':'eternyx-durable-knowledge-result-v1';
+function openDurableMissions(path,{mode='locked',memoryStore,cognitiveMemory,scope,clock=Date.now}={},adaptive,cognitive=false,specialist=false){
+ const APP=specialist?0x45545350:cognitive?0x4554434d:adaptive?1163152219:1163152205;
+ const createController=specialist?createSpecialistPortfolio:cognitive?createCognitiveMissionBridge:adaptive?createAdaptiveMissionController:createKnowledgeMissionController;
+ const verifyResult=specialist?verifySpecialistPortfolioResult:cognitive?verifyCognitiveMissionResult:adaptive?verifyAdaptiveMissionResult:verifyKnowledgeMissionResult;
+ const reviewSchema=specialist?'eternyx-durable-specialist-v1':cognitive?'eternyx-durable-cognitive-mission-v1':adaptive?'eternyx-durable-adaptive-v1':'eternyx-durable-knowledge-v1';
+ const resultSchema=specialist?'eternyx-durable-specialist-result-v1':cognitive?'eternyx-durable-cognitive-mission-result-v1':adaptive?'eternyx-durable-adaptive-result-v1':'eternyx-durable-knowledge-result-v1';
  if(mode!=='offline-review')deny('DURABLE_KNOWLEDGE_LOCKED');
  if(typeof path!=='string'||!isAbsolute(path)||path.includes('\0')||!exact(scope,['actor','tenant'])||!label(scope.actor)||!label(scope.tenant)||!memoryStore||typeof memoryStore.scope!=='function'||typeof clock!=='function')deny('DURABLE_KNOWLEDGE_CONFIG');
  if(cognitive&&(!cognitiveMemory||typeof cognitiveMemory.inspect!=='function'||typeof cognitiveMemory.verifyReceipt!=='function'))deny('DURABLE_COGNITIVE_CONFIG');
  const owner={actor:scope.actor,tenant:scope.tenant};
  function childInput(input){
+  if(specialist){
+   if(!exact(input,['eventId','objective','candidates','policy','conflicts','consent','retentionConsent'])||input.retentionConsent!==SPECIALIST_RETENTION_CONSENT)deny('DURABLE_SPECIALIST_RETENTION_CONSENT_REQUIRED');
+   const {retentionConsent,...request}=input;return request;
+  }
   if(!cognitive)return input;
   if(!exact(input,['eventId','decisionEventId','objective','mappings','consent','retentionConsent'])||input.retentionConsent!==COGNITIVE_MISSION_RETENTION_CONSENT)deny('DURABLE_COGNITIVE_RETENTION_CONSENT_REQUIRED');
   const {retentionConsent,...request}=input;return request;
@@ -83,6 +97,11 @@ function openDurableMissions(path,{mode='locked',memoryStore,cognitiveMemory,sco
   return rows.map(r=>{
    const input=parse(r.request),m=parse(r.manifest),result=r.result===null?null:parse(r.result);
    if(!exact(m,['schema','scope','eventId','requestHash','createdAt','expiresAt','mission'])||m.schema!==reviewSchema||!same(m.scope,owner)||m.eventId!==r.event_id||input.eventId!==r.event_id||m.requestHash!==hash(input)||m.mission?.eventId!==r.event_id||!same(m.mission.scope,owner)||!integer(m.createdAt,0,Number.MAX_SAFE_INTEGER-TTL)||m.expiresAt!==m.createdAt+TTL||hash(m)!==r.review_hash||(r.state==='completed')!==(result!==null))deny('DURABLE_KNOWLEDGE_INTEGRITY');
+   if(specialist){
+    const request=childInput(input),p=m.mission;
+    if(p.schema!=='eternyx-specialist-portfolio-v1'||p.decision?.state!=='selected'||!same(p.policy,request.policy)||!same(p.conflicts,request.conflicts)||p.objective!==request.objective||!Array.isArray(p.candidates)||!Array.isArray(request.candidates)||p.candidates.length!==request.candidates.length||
+     !p.candidates.every((c,i)=>{const q=request.candidates[i];return c.id===q.id&&c.cost===q.cost&&c.value===q.value&&c.required===q.required&&same(c.dependsOn,q.dependsOn)&&c.knowledge.goal===q.goal&&same(c.knowledge.refs,q.refs)&&c.knowledge.query===q.query;}))deny('DURABLE_SPECIALIST_LINEAGE');
+   }
    if(cognitive){
     const request=childInput(input),decision=m.mission.decision;
     if(m.mission.schema!=='eternyx-cognitive-mission-review-v1'||!decision||decision.eventId!==request.decisionEventId||!Array.isArray(decision.selectedIds)||!Array.isArray(m.mission.mission?.plans)||!same(decision.selectedIds,m.mission.mission.plans.map(p=>p.id))||!Array.isArray(request.mappings)||!same([...decision.selectedIds].sort(),request.mappings.map(x=>x.optionId).sort()))deny('DURABLE_COGNITIVE_LINEAGE');
@@ -110,7 +129,7 @@ function openDurableMissions(path,{mode='locked',memoryStore,cognitiveMemory,sco
    if(existing)return same(existing.input,copy)?{record:publicView(existing)}:{error:'DURABLE_KNOWLEDGE_EVENT_CONFLICT'};
    if(rows.length>=MAX)return {error:'DURABLE_KNOWLEDGE_CAPACITY'};
    const mission=compile(copy),manifest={schema:reviewSchema,scope:owner,eventId:copy.eventId,requestHash:hash(copy),createdAt:t,expiresAt:t+TTL,mission};
-   db.prepare("INSERT INTO mission_runs VALUES(?,?,?,?,'awaiting_review',NULL,NULL,NULL)").run(copy.eventId,serialized,encode(manifest,adaptive||cognitive?262144:131072),hash(manifest));
+   db.prepare("INSERT INTO mission_runs VALUES(?,?,?,?,'awaiting_review',NULL,NULL,NULL)").run(copy.eventId,serialized,encode(manifest,adaptive||cognitive||specialist?262144:131072),hash(manifest));
    return {record:publicView(checked().find(r=>r.eventId===copy.eventId))};
   });
  }
@@ -151,9 +170,9 @@ function openDurableMissions(path,{mode='locked',memoryStore,cognitiveMemory,sco
     if(state==='completed'){
      if(t>=r.manifest.expiresAt)state='expired';
      else if(!verifyResult(r.manifest.mission,done.result))state='failed';
-     else if(cognitive&&!matchesCurrent(r))state='invalidated';
+     else if((cognitive||specialist)&&!matchesCurrent(r))state='invalidated';
      else result=receipt(r.manifest,done.result);
-     if(cognitive&&state==='completed'&&now()>=r.manifest.expiresAt){state='expired';result=null;}
+     if((cognitive||specialist)&&state==='completed'&&now()>=r.manifest.expiresAt){state='expired';result=null;}
     }
     db.prepare('UPDATE mission_runs SET state=?,claim_id=NULL,owner_pid=NULL,result=? WHERE event_id=?').run(state,result?encode(result,262144):null,r.eventId);
     return publicView(checked().find(x=>x.eventId===r.eventId));
@@ -194,6 +213,20 @@ function openDurableMissions(path,{mode='locked',memoryStore,cognitiveMemory,sco
    return {record:{historical:r.state==='completed'&&same(r.result,result)&&verifyDurableCognitiveResult(r.manifest,result),currentEvidence:matchesCurrent(r)?'matches_reviewed_inputs':'stale_or_unavailable',executionAuthorized:false}};
   });
  }
+ function assessSpecialist(eventId){
+  return outcome(()=>{
+   const r=refresh(now()).find(x=>x.eventId===eventId);
+   if(!r)return {error:'DURABLE_KNOWLEDGE_INACTIVE'};
+   return {record:{eventId:r.eventId,state:r.state,reviewHash:r.reviewHash,allocation:r.manifest.mission.decision.best,currentEvidence:matchesCurrent(r)?'matches_reviewed_inputs':'stale_or_unavailable',historicalVerification:r.state==='completed'?'recomputed_against_retained_manifest':'no_completed_result',resultHash:r.result?.resultHash??null,executionAuthorized:false}};
+  });
+ }
+ function verifySpecialistReceipt(eventId,result){
+  return outcome(()=>{
+   const r=refresh(now()).find(x=>x.eventId===eventId);
+   if(!r)return {error:'DURABLE_KNOWLEDGE_INACTIVE'};
+   return {record:{historical:r.state==='completed'&&same(r.result,result)&&verifyDurableSpecialistResult(r.manifest,result),currentEvidence:matchesCurrent(r)?'matches_reviewed_inputs':'stale_or_unavailable',executionAuthorized:false}};
+  });
+ }
  function close(){if(active)deny('DURABLE_KNOWLEDGE_BUSY');if(!closed){db.close();closed=true;}}
- return Object.freeze({prepare,execute,cancel,recover,list,inspect,close,...(cognitive?{assess,verifyReceipt}:{})});
+ return Object.freeze({prepare,execute,cancel,recover,list,inspect,close,...(cognitive?{assess,verifyReceipt}:specialist?{assess:assessSpecialist,verifyReceipt:verifySpecialistReceipt}:{})});
 }
