@@ -92,30 +92,97 @@ $('load-relational').addEventListener('click',relationalSample);
 designer.addEventListener('input',outline);
 relationalSample();
 
+
+const projectRecord=()=>record?.manifest?.schema==='eternyx-project-release-review-v1'?record:null;
+function projectDraft(p,next=false){
+ const draft=next?{projectId:p.projectId,revision:p.targetRevision,objective:'',files:p.after,changes:[],assertions:[]}:{projectId:p.projectId,revision:p.revision,objective:p.objective,files:p.before,changes:p.patchManifest.changes.map(c=>({path:c.path,content:c.after})),assertions:p.assertions};
+ $('project-id').value=draft.projectId;$('project-revision').value=draft.revision;$('project-objective').value=draft.objective;
+ for(const k of ['files','changes','assertions'])$('project-'+k).value=JSON.stringify(draft[k],null,2);
+}
+function loadProject(){
+ $('project-id').value='sample';$('project-revision').value=1;$('project-objective').value='Update sample count';
+ $('project-files').value=JSON.stringify([{path:'src/app.mjs',content:"import { count } from './count.mjs';\nexport const value = count;\n"},{path:'src/count.mjs',content:'export const count = 1;\n'}],null,2);
+ $('project-changes').value=JSON.stringify([{path:'src/count.mjs',content:'export const count = 2;\n'}],null,2);
+ $('project-assertions').value=JSON.stringify([{id:'new-count',path:'src/count.mjs',kind:'contains',value:'count = 2'}],null,2);
+}
+function compareProject(){
+ const p=projectRecord()?.manifest.plan,path=$('project-compare').value;
+ show('project-before',p?.before.find(f=>f.path===path)?.content??'');
+ show('project-after',p?.after.find(f=>f.path===path)?.content??'');
+}
+function renderProject(){
+ const r=projectRecord(),p=r?.manifest.plan;
+ $('project-analysis').hidden=!p;
+ $('project-compare').replaceChildren();
+ if(!p){for(const key of ['gate','inventory','impact','regression','before','after','patch'])show('project-'+key,'');return;}
+ show('project-gate',r.result?'Release gate: '+r.result.release.releaseGate+' · syntax and declarative checks only.':'Review only · no syntax checks executed.');
+ show('project-inventory',{files:p.candidate.entries,dependencyCandidates:p.candidate.references,newUnresolved:p.addedUnresolved});
+ show('project-impact',p.impact);
+ show('project-regression',p.regression);
+ show('project-patch',p.patch.patch);
+ for(const file of p.before)$('project-compare').append(element('option',{value:file.path},file.path));
+ $('project-compare').value=p.patchManifest.changes[0].path;compareProject();
+}
+async function refreshProjectHistory(){
+ const list=$('project-history'),previous=list.value;
+ list.replaceChildren(element('option',{value:''},'Select a review'));
+ if(!enabled)return;
+ const h=await post('project-history',{});
+ for(const row of h.records.filter(x=>['completed','failed','expired','cancelled'].includes(x.state)))list.append(element('option',{value:row.id},row.projectId+' · r'+row.revision+' → '+row.targetRevision+' · '+(row.releaseGate??row.state)));
+ if([...list.options].some(o=>o.value===previous))list.value=previous;
+}
+$('project-compare').addEventListener('change',compareProject);
+$('project-history').addEventListener('change',controls);
+$('load-project').addEventListener('click',loadProject);loadProject();
+$('restore-project').addEventListener('click',()=>{
+ const r=projectRecord();if(!r||$('restore-project').disabled)return;
+ projectDraft(r.manifest.plan);show('project-history-note','Reviewed draft restored. A new review is required.');
+});
+$('advance-project').addEventListener('click',()=>{
+ const r=projectRecord();if(!r||$('advance-project').disabled||r.result?.release.releaseGate!=='passed')return;
+ projectDraft(r.manifest.plan,true);show('project-history-note','Passing candidate loaded as the next draft. Add new changes and assertions before review.');
+});
+$('select-project').addEventListener('click',()=>action(async()=>{
+ select(await post('select-project',{id:$('project-history').value}));
+ show('app-status','Prior project review inspected.');
+}));
+$('project-form').addEventListener('submit',e=>{
+ e.preventDefault();action(async()=>{
+  const request={eventId:crypto.randomUUID(),projectId:$('project-id').value,revision:$('project-revision').valueAsNumber,objective:$('project-objective').value,files:JSON.parse($('project-files').value),changes:JSON.parse($('project-changes').value),assertions:JSON.parse($('project-assertions').value)};
+  select(await post('prepare-project',request));show('app-status','Project review prepared. No execution yet.');
+ });
+});
+
 function controls(){
  const pending=['awaiting_review','running','cancelling'].includes(record?.state);
  const canEdit=enabled&&!busy&&!uncertain&&!pending;
  for(const id of ['app-template','app-title','app-spec','app-operations','prepare-app','load-sample'])$(id).disabled=!canEdit;
  $('designer-controls').disabled=!canEdit;
  $('upgrade-controls').disabled=!canEdit;
+ $('project-controls').disabled=!canEdit;
+ $('project-history').disabled=!canEdit;
+ $('select-project').disabled=!canEdit||!$('project-history').value;
+ $('restore-project').disabled=!canEdit||!projectRecord();
+ $('advance-project').disabled=!canEdit||projectRecord()?.result?.release.releaseGate!=='passed';
  const ready=enabled&&!busy&&!uncertain&&record?.state==='awaiting_review';
  $('confirm-app').disabled=!ready;
  $('execute-app').disabled=!ready||!$('confirm-app').checked;
  $('cancel-app').disabled=!enabled||busy||uncertain||!['awaiting_review','running','cancelling'].includes(record?.state);
  $('refresh-app').disabled=!token||busy;
- $('export-app').disabled=!enabled||busy||uncertain||record?.state!=='completed';
+ $('export-app').disabled=!enabled||busy||uncertain||record?.state!=='completed'||(!!projectRecord()&&record.result?.release.releaseGate!=='passed');
 }
 function select(r){
  record=r;$('confirm-app').checked=false;show('app-review',r??'No review.');
  const result=r?.state==='completed'?r.result:null;
  show('app-receipt',result??'No receipt.');
  const list=$('check-list');list.replaceChildren();
- show('evidence-summary',result?result.checks.length+' verified observations · disposable application removed.':'No verified result selected.');
- for(const check of result?.checks??[]){
+ const project=!!projectRecord(),checks=project?(result?.evidence?.checks??[]):(result?.checks??[]);
+ show('evidence-summary',result?(project?'Release gate: '+result.release.releaseGate+' · '+checks.length+' syntax/JSON observations. Project code not executed.':checks.length+' verified observations · disposable application removed.'):'No verified result selected.');
+ for(const check of checks){
   const node=document.createElement('div');node.className='summary-item';
-  node.textContent=check.name+' · '+check.status;list.append(node);
+  node.textContent=project?check.path+' · '+check.kind+' · before '+(check.before?'pass':'fail')+' → after '+(check.after?'pass':'fail'):check.name+' · '+check.status;list.append(node);
  }
- controls();
+ renderProject();controls();
 }
 async function post(path,body){
  const encoded=JSON.stringify(body);
@@ -130,7 +197,7 @@ async function refresh(){
 }
 async function action(fn){
  if(busy||!token)return;busy=true;controls();
- try{await fn();}
+ try{await fn();if(enabled)await refreshProjectHistory();}
  catch(e){uncertain=true;$('confirm-app').checked=false;show('app-receipt','State uncertain. Refresh before taking any further action.');$('check-list').replaceChildren();show('evidence-summary','No verified result selected.');show('app-status',e.message+' — refresh state.');}
  finally{busy=false;controls();}
 }
@@ -173,14 +240,14 @@ $('execute-app').addEventListener('click',()=>{
 $('cancel-app').addEventListener('click',()=>action(async()=>{select(await post('cancel',{id:record.id}));show('app-status','Application review: '+record.state+'.');}));
 $('refresh-app').addEventListener('click',()=>action(refresh));
 $('export-app').addEventListener('click',()=>action(async()=>{
- const r=record;if(r?.state!=='completed')return;
+ const r=record;if(r?.state!=='completed'||$('export-app').disabled&&projectRecord()&&r.result?.release.releaseGate!=='passed')return;
  const pkg=await post('export',{id:r.id,reviewHash:r.reviewHash,confirmation:'EXPORT '+r.reviewHash});
  if(pkg.reviewHash!==r.reviewHash||pkg.receipt?.resultHash!==r.result.resultHash||!/^[a-f0-9]{64}$/.test(pkg.packageHash))throw Error('Package review mismatch');
  const url=URL.createObjectURL(new Blob([JSON.stringify(pkg)+'\n'],{type:'application/json'}));
- try{const a=document.createElement('a');a.href=url;a.download='eternyx-app-'+pkg.packageHash.slice(0,12)+'.json';document.body.append(a);a.click();a.remove();}
+ try{const a=document.createElement('a');a.href=url;a.download=(projectRecord()?'eternyx-project-':'eternyx-app-')+pkg.packageHash.slice(0,12)+'.json';document.body.append(a);a.click();a.remove();}
  finally{setTimeout(()=>URL.revokeObjectURL(url),1000);}
  show('app-status','Verified application package prepared: '+pkg.packageHash.slice(0,12)+'.');
 }));
-try{const response=await fetch('/api/session');if(!response.ok)throw Error();const s=await response.json();if(s.accountPreview||typeof s.token!=='string')throw Error();token=s.token;await refresh();}
+try{const response=await fetch('/api/session');if(!response.ok)throw Error();const s=await response.json();if(s.accountPreview||typeof s.token!=='string')throw Error();token=s.token;await refresh();if(enabled)await refreshProjectHistory();}
 catch{token=null;show('availability','Workspace unavailable.');show('app-status','Local runtime unavailable.');}
 controls();

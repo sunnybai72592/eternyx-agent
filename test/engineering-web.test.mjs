@@ -106,3 +106,34 @@ test('versioned upgrade uses shared review, actual rollback and commit, and pack
  assert.equal(pkg.schema,'eternyx-application-upgrade-package-v1');assert.equal(pkg.receipt.resultHash,done.result.resultHash);
  assert.equal((await post('execute',approve(r))).status,400);
 });
+
+const projectSample=eventId=>({eventId,projectId:'sample',revision:1,objective:'Update count',files:[{path:'src/app.mjs',content:"import './count.mjs';\n"},{path:'src/count.mjs',content:'export const count = 1;\n'}],changes:[{path:'src/count.mjs',content:'export const count = 2;\n'}],assertions:[{id:'count',path:'src/count.mjs',kind:'contains',value:'count = 2'}]});
+test('project workbench reviews, validates and exports exact source with scoped history',async t=>{
+ const {post}=await fixture(t,true);
+ const r=await(await post('prepare-project',projectSample('first'))).json();
+ assert.equal(r.manifest.schema,'eternyx-project-release-review-v1');assert.equal(r.result,null);
+ assert.deepEqual(r.manifest.plan.impact,['src/app.mjs','src/count.mjs']);
+ assert.equal((await post('prepare',sample('blocked'))).status,400);
+ assert.equal((await post('select-project',{id:r.id})).status,400);
+ assert.equal((await post('execute',{...approve(r),confirmation:'wrong'})).status,400);
+ const done=await(await post('execute',approve(r))).json();assert.equal(done.state,'completed',done.error);
+ assert.equal(done.result.release.releaseGate,'passed');assert.equal(done.result.projectCodeExecuted,false);
+ const pkg=await(await post('export',{id:r.id,reviewHash:r.reviewHash,confirmation:'EXPORT '+r.reviewHash})).json();
+ assert.equal(pkg.schema,'eternyx-project-release-package-v1');
+ const h=await(await post('project-history',{})).json();assert.equal(h.records[0].releaseGate,'passed');assert.equal(h.records[0].manifest,undefined);
+ const next=await(await post('prepare',sample('next'))).json();assert.equal((await post('select-project',{id:r.id})).status,400);
+ await post('cancel',{id:next.id});
+ const selected=await(await post('select-project',{id:r.id})).json();assert.equal(selected.result.resultHash,done.result.resultHash);
+ assert.equal((await post('execute',approve(r))).status,400);
+});
+test('blocked project cannot export and history never bypasses local authorization',async t=>{
+ const locked=await fixture(t);assert.equal((await locked.post('project-history',{})).status,400);
+ const {post}=await fixture(t,true);
+ const bad=projectSample('bad');bad.changes[0].content='export const count = ;';
+ const r=await(await post('prepare-project',bad)).json();
+ const done=await(await post('execute',approve(r))).json();assert.equal(done.result.release.releaseGate,'blocked');
+ assert.equal((await post('export',{id:r.id,reviewHash:r.reviewHash,confirmation:'EXPORT '+r.reviewHash})).status,400);
+ assert.equal((await post('project-history',{}, {Origin:'https://invalid.test'})).status,403);
+ assert.equal((await post('select-project',{id:'missing'})).status,400);
+ const h=await(await post('project-history',{})).json();assert.equal(h.records[0].releaseGate,'blocked');
+});
