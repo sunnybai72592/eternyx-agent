@@ -41,3 +41,13 @@ After migration 002, apply `staging/003-text-analysis.sql` exactly once to the d
 After migrations 002 and 003, migration 004 adds a nullable combined input, without rewriting existing jobs. Fill both existing synthetic totals and text forms, then choose **Review combined mission**. A single owner-bound review covers five tasks: sum and text stats, their two comparisons, and a final deterministic summary depending on both comparisons. Both dependency output hashes are bound to the summary receipt. A mismatch is a verified analytical result, not a runtime failure. The current scheduler executes the graph sequentially; independent graph branches do not imply parallel workers.
 
 Use only synthetic inputs: numbers 120,-35,40, expected 130, text "alpha beta gamma", expected words 3. Expect numeric mismatch -5, text match, combined allMatch false. With expected total 125 both match. Confirm approval replay rejection, cross-account denial, evidence after reopening and tamper rejection. No arbitrary graph, code, tools, external services or model is admitted. Migration, activation and deployment require separate approval; return to admission if acceptance fails, rather than downgrading to a version unable to inspect new manifests.
+
+### Verify an exported calculation offline
+
+Keep the job ID and review hash from the original approval. Select a completed sample or totals job in Mission Control and choose **Download calculation receipt**. The JSON includes the reviewed inputs and a pseudonymous owner binding. Keep it with the same audience as the original job.
+
+From the Agent repository, run the following with your previously retained job ID and hash:
+
+    node src/staging-receipt-cli.mjs JOB_ID REVIEW_HASH < receipt.json
+
+The CLI reads up to 32 KiB from stdin and independently recomputes the approved graph, both outputs, their dependency binding and the result digest. A valid totals discrepancy passes verification and reports `matches: false`. A missing or inconsistent receipt exits with an error. Verification establishes calculation consistency with the supplied review hash. It does not authenticate a server signature, prove who clicked Approve, or establish that the worker ran at a particular time.

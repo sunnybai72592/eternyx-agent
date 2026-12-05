@@ -1,3 +1,6 @@
+import {verifyStagingReceipt} from '../src/staging-receipt.mjs';
+import {createHash} from 'node:crypto';
+import {spawnSync} from 'node:child_process';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {DatabaseSync} from 'node:sqlite';
@@ -287,4 +290,30 @@ test('unified mission joins two tool chains in one approval and verifies the dep
  const tampered=structuredClone(done.result);tampered.tasks[4].receipt.output.allMatch=true;
  f.db().prepare('UPDATE agent_stage_jobs SET result=? WHERE id=?').run(JSON.stringify(tampered),job.id);
  assert.equal((await f.request('inspect',{id:job.id})).status,503);
+});
+
+test('offline verifier checks exported sample and totals against independent approval evidence',async t=>{
+ const f=fixture(t);
+ f.db().exec(readFileSync(new URL('../staging/002-reconcile-totals.sql',import.meta.url),'utf8'));
+ for(const input of [{},{values:[120,-35,40],expected:130},{values:[-3,1],expected:-2}]){
+  const reviewJob=await (await f.request('prepare',input)).json();
+  await f.request('approve',review(reviewJob));
+  await f.worker().scheduled(cron,f.env);
+  const job=await (await f.request('inspect',{id:reviewJob.id})).json();
+  const verify=x=>verifyStagingReceipt(JSON.stringify(x),reviewJob.id,reviewJob.reviewHash);
+  const report=verify(job);
+  assert.equal(report.verifiedTasks,2);
+  assert.deepEqual(report.output,job.result.tasks[1].receipt.output);
+  assert.throws(()=>verify(reviewJob));
+  assert.throws(()=>verifyStagingReceipt(JSON.stringify(job),reviewJob.id,'f'.repeat(64)));
+  assert.throws(()=>verifyStagingReceipt(JSON.stringify(job),neighbor,reviewJob.reviewHash));
+  const changed=structuredClone(job);
+  const sha=x=>createHash('sha256').update(JSON.stringify(x)).digest('hex');
+  const receipt=changed.result.tasks[0].receipt;
+  receipt.output.sum++;receipt.outputHash=sha(receipt.output);
+  delete changed.result.resultHash;changed.result.resultHash=sha(changed.result);
+  assert.throws(()=>verify(changed));
+  const cli=spawnSync(process.execPath,['src/staging-receipt-cli.mjs',reviewJob.id,reviewJob.reviewHash],{input:JSON.stringify(job),encoding:'utf8'});
+  assert.equal(cli.status,0,cli.stderr);assert.deepEqual(JSON.parse(cli.stdout),report);
+ }
 });
