@@ -29,7 +29,19 @@ function settings(env,now){
  if(!Number.isSafeInteger(end)||end<=now||end>now+86_400_000)return null;
  return {url:'https://'+env.STAGING_HOST,active:true,allow};
 }
-const manifest=r=>({schema:'eternyx-stage-sample-v1',id:r.id,ownerBinding:r.owner,expiresAt:r.expires_at,graph:sample()});
+const boundedInteger=(value,max)=>Number.isSafeInteger(value)&&Math.abs(value)<=max;
+const validTotals=x=>exact(x,['values','expected'])&&Array.isArray(x.values)&&x.values.length>=1&&x.values.length<=24&&
+ x.values.every(v=>boundedInteger(v,1_000_000))&&boundedInteger(x.expected,24_000_000);
+function jobGraph(row){
+ if(row.totals_input==null)return sample();
+ const input=JSON.parse(row.totals_input);
+ if(!validTotals(input))throw Error('INVALID_TOTALS');
+ return {objective:'Reconcile a list of numbers against an expected total',tasks:[
+  {id:'total',tool:'math.sum',input:{values:input.values},dependsOn:[]},
+  {id:'reconcile',tool:'math.compare-total',input:{expected:input.expected},dependsOn:['total']}
+ ]};
+}
+const manifest=r=>({schema:r.totals_input==null?'eternyx-stage-sample-v1':'eternyx-stage-totals-v1',id:r.id,ownerBinding:r.owner,expiresAt:r.expires_at,graph:jobGraph(r)});
 const first=(db,s,...params)=>db.prepare(s).bind(...params).first();
 const all=async(db,s,...params)=>(await db.prepare(s).bind(...params).all()).results;
 const run=(db,s,...params)=>db.prepare(s).bind(...params).run();
@@ -39,12 +51,21 @@ async function results(row){
  const finished=new Set();
  const tasks=[];
  for(const task of m.graph.tasks){
-  if(task.tool!=='math.sum'||!task.dependsOn.every(id=>finished.has(id)))throw Error('INVALID_FIXED_SAMPLE');
-  const output={sum:task.input.values.reduce((sum,x)=>sum+x,0)};
-  tasks.push({id:task.id,state:'verified',receipt:{tool:task.tool,inputHash:await hash(task.input),output,outputHash:await hash(output)}});
+  if(!task.dependsOn.every(id=>finished.has(id)))throw Error('INVALID_DEPENDENCY');
+  let approvedInput=task.input,output;
+  if(task.tool==='math.sum'){
+   output={sum:task.input.values.reduce((sum,x)=>sum+x,0)};
+  }else if(task.tool==='math.compare-total'){
+   const actual=tasks.find(t=>t.id==='total')?.receipt.output.sum;
+   if(!boundedInteger(actual,24_000_000))throw Error('INVALID_TOTAL');
+   const {expected}=task.input;
+   approvedInput={expected,dependency:tasks[0].receipt.outputHash};
+   output={actual,expected,difference:actual-expected,matches:actual===expected};
+  }else throw Error('INVALID_TOOL');
+  tasks.push({id:task.id,state:'verified',receipt:{tool:task.tool,inputHash:await hash(approvedInput),output,outputHash:await hash(output)}});
   finished.add(task.id);
  }
- const core={schema:'eternyx-stage-sample-result-v1',jobId:row.id,reviewHash:row.review_hash,tasks,externalActions:false};
+ const core={schema:row.totals_input==null?'eternyx-stage-sample-result-v1':'eternyx-stage-totals-result-v1',jobId:row.id,reviewHash:row.review_hash,tasks,externalActions:false};
  return {...core,resultHash:await hash(core)};
 }
 function responseJob(row,now){
@@ -69,7 +90,7 @@ async function readBody(request){
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(buf.subarray(0,size)));
  }finally{reader.releaseLock();}
 }
-const browserHtml=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Eternyx Agent · Private Staging</title><link rel="stylesheet" href="/stage.css"><script type="module" src="/stage.js"></script></head><body><main><header><p>ETERNYX AGENT · PRIVATE STAGING</p><h1>Mission Control</h1><p>Approve two fixed calculations. The hosted worker can finish them after you close this tab.</p></header><section aria-label="Sample jobs"><p id="status" role="status">Checking staging.</p><div><button id="prepare" disabled>Prepare sample</button><button id="refresh">Refresh</button></div><label for="jobs">Your saved jobs</label><select id="jobs"></select><div id="receipt-summary" aria-label="Verified results"></div><details open><summary>Exact review and verified receipts</summary><pre id="record"></pre></details><label for="command">Type the exact approval command</label><code id="approval-command"></code><input id="command" maxlength="72" autocomplete="off" spellcheck="false" disabled><button id="approve" disabled>Approve for background</button><button id="cancel" disabled>Cancel pending job</button></section><footer>Fixed sample only. No model, external tools, or production data.</footer></main></body></html>`;
+const browserHtml=`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Eternyx Agent · Private Staging</title><link rel="stylesheet" href="/stage.css"><script type="module" src="/stage.js"></script></head><body><main><header><p>ETERNYX AGENT · PRIVATE STAGING</p><h1>Mission Control</h1><p>Review and approve a calculation. The hosted worker can finish it after you close this tab.</p></header><section aria-label="Sample jobs"><p id="status" role="status">Checking staging.</p><div><button id="prepare" disabled>Prepare sample</button><button id="refresh">Refresh</button></div><details id="totals-form" hidden><summary>Reconcile your own numbers</summary><label for="input-values">Comma-separated whole numbers (up to 24)</label><input id="input-values" placeholder="120, -35, 40" maxlength="240" autocomplete="off"><label for="input-expected">Expected total</label><input id="input-expected" placeholder="125" maxlength="9" autocomplete="off"><button id="prepare-totals" disabled>Review totals mission</button><p>Private staging: use test numbers, not financial or personal data.</p></details><label for="jobs">Your saved jobs</label><select id="jobs"></select><div id="receipt-summary" aria-label="Verified results"></div><details open><summary>Exact review and verified receipts</summary><pre id="record"></pre></details><label for="command">Type the exact approval command</label><code id="approval-command"></code><input id="command" maxlength="72" autocomplete="off" spellcheck="false" disabled><button id="approve" disabled>Approve for background</button><button id="cancel" disabled>Cancel pending job</button></section><footer>Built-in calculations only. No model, external tools, or production data.</footer></main></body></html>`;
 const browserCss=`:root{color-scheme:dark;background:#111521;color:#f0f1ff;font:1rem system-ui}main{max-width:54rem;padding:1.5rem;margin:auto}header,section,footer{margin-bottom:1rem}section{padding:1rem;border:1px solid #444969;border-radius:1rem;background:#1a2031}h1{margin:.25em 0}label{display:block;margin-top:.8rem}button,input,select{font:inherit;padding:.55rem;margin:.25rem .25rem .25rem 0;max-width:100%;border-radius:.4rem}input{box-sizing:border-box;width:100%}button:not(:disabled){background:#cbc3ff;color:#16132c}code{overflow-wrap:anywhere}pre{padding:.75rem;overflow:auto;max-height:23rem;background:#111521}details{margin:1rem 0}footer{font-size:.9rem}`;
 const browserJs=`
 const $=id=>document.getElementById(id), s=$('status'), list=$('jobs'), input=$('command');
@@ -80,7 +101,7 @@ async function api(action,data){
 }
 function controls(){
  const review=active?.state==='awaiting_review';
- $('prepare').disabled=!enabled||busy;$('refresh').disabled=busy;list.disabled=busy||!list.options.length;
+ $('totals-form').hidden=!enabled;$('prepare-totals').disabled=!enabled||busy;$('prepare').disabled=!enabled||busy;$('refresh').disabled=busy;list.disabled=busy||!list.options.length;
  input.disabled=busy||!review||!enabled;$('approve').disabled=input.disabled||input.value!==active?.approvalCommand;
  $('cancel').disabled=busy||!enabled||!['awaiting_review','approved'].includes(active?.state);
 }
@@ -93,12 +114,15 @@ function draw(job){
  $('receipt-summary').replaceChildren();
  for(const task of job?.result?.tasks??[]){
   const receipt=document.createElement('p');
-  receipt.textContent=task.id+': '+task.receipt.output.sum+' (verified)';
+  const v=task.receipt.output;
+  receipt.textContent=task.id==='reconcile'
+   ?'Expected '+v.expected+'; actual '+v.actual+'; difference '+v.difference+' ('+(v.matches?'match':'mismatch')+', verified)'
+   :task.id+': '+v.sum+' (verified)';
   $('receipt-summary').append(receipt);
  }
  s.textContent=evidence?(job?'Execution is disabled. Showing your verified receipt.':'Execution is disabled. No completed receipts for this account.'):
   !enabled?'Staging is in sign-in verification mode. Execution is disabled.':
-  !job?'Ready to prepare a sample.':job.state==='approved'?'Approved. Waiting for the scheduled worker.':
+  !job?'Ready to prepare a mission.':job.state==='approved'?'Approved. Waiting for the scheduled worker.':
   job.state==='completed'?'Completed. Inspect the verified receipts below.':job.state.replaceAll('_',' ');
 }
 async function refresh(id=active?.id){
@@ -113,6 +137,13 @@ async function act(f){
  if(['approved','running'].includes(active?.state)&&!document.hidden)timer=setTimeout(()=>act(()=>refresh()),5000);
 }
 $('prepare').onclick=()=>act(async()=>refresh((await api('prepare',{})).id));
+$('prepare-totals').onclick=()=>act(async()=>{
+ const integers=$('input-values').value.split(',').map(x=>x.trim());
+ const target=$('input-expected').value.trim();
+ const whole=s=>/^-?[0-9]+$/.test(s);
+ if(!integers.every(whole)||!whole(target))throw Error('Enter comma-separated whole numbers and an expected whole number.');
+ await refresh((await api('prepare',{values:integers.map(Number),expected:Number(target)})).id);
+});
 $('refresh').onclick=()=>act(()=>refresh());list.onchange=()=>act(()=>refresh(list.value));input.oninput=controls;
 $('approve').onclick=()=>{if(!$('approve').disabled){const {id,reviewHash}=active,confirmation=input.value;input.value='';act(async()=>draw(await api('approve',{id,reviewHash,confirmation})));}};
 $('cancel').onclick=()=>act(async()=>draw(await api('cancel',{id:active.id})));
@@ -136,7 +167,8 @@ export function createStagingWorker({clock=Date.now}={}){
     if(request.method!=='POST'||!Object.hasOwn(routes,action))return deny(404,'NOT_FOUND');
     if(request.headers.get('origin')!==conf.url||request.headers.get('x-eternyx-staging')!=='1')return deny(403,'ORIGIN_DENIED');
     let body;try{body=await readBody(request);}catch{return deny(400,'INVALID_BODY');}
-    if(!exact(body,routes[action])||(Object.hasOwn(body,'id')&&(typeof body.id!=='string'||!uuid.test(body.id))))return deny(400,'INVALID_REQUEST');
+    const custom=action==='prepare'&&validTotals(body);
+    if((!custom&&!exact(body,routes[action]))||(Object.hasOwn(body,'id')&&(typeof body.id!=='string'||!uuid.test(body.id))))return deny(400,'INVALID_REQUEST');
     if(!conf.active&&!conf.evidence)return action==='list'?reply(200,{executionEnabled:false,jobs:[]}):deny(503,'EXECUTION_LOCKED');
     const db=env.STAGE_DB;
     if(conf.evidence){
@@ -151,8 +183,9 @@ export function createStagingWorker({clock=Date.now}={}){
     if(action==='list')return reply(200,{executionEnabled:true,jobs:await all(db,'SELECT id FROM agent_stage_jobs WHERE owner=? ORDER BY created_at DESC,id LIMIT 8',owner)});
     if(action==='prepare'){
      const row={id:crypto.randomUUID(),owner,created_at:now,expires_at:now+windowMs,state:'awaiting_review',result:null};
+     if(custom)row.totals_input=JSON.stringify({values:body.values,expected:body.expected});
      row.review_hash=await hash(manifest(row));
-     const insert=await run(db,"INSERT INTO agent_stage_jobs(id,owner,created_at,expires_at,review_hash,state) SELECT ?,?,?,?,?,'awaiting_review' WHERE (SELECT count(*) FROM agent_stage_jobs WHERE owner=?)<8 AND (SELECT count(*) FROM agent_stage_jobs)<40",row.id,owner,now,row.expires_at,row.review_hash,owner);
+     const insert=custom?await run(db,"INSERT INTO agent_stage_jobs(id,owner,created_at,expires_at,review_hash,state,totals_input) SELECT ?,?,?,?,?,'awaiting_review',? WHERE (SELECT count(*) FROM agent_stage_jobs WHERE owner=?)<8 AND (SELECT count(*) FROM agent_stage_jobs)<40",row.id,owner,now,row.expires_at,row.review_hash,row.totals_input,owner):await run(db,"INSERT INTO agent_stage_jobs(id,owner,created_at,expires_at,review_hash,state) SELECT ?,?,?,?,?,'awaiting_review' WHERE (SELECT count(*) FROM agent_stage_jobs WHERE owner=?)<8 AND (SELECT count(*) FROM agent_stage_jobs)<40",row.id,owner,now,row.expires_at,row.review_hash,owner);
      return insert.meta.changes===1?reply(201,responseJob(row,now)):deny(409,'STAGING_CAPACITY');
     }
     const row=await first(db,'SELECT * FROM agent_stage_jobs WHERE id=? AND owner=?',body.id,owner);
