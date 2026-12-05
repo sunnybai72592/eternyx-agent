@@ -12,6 +12,7 @@
     "start": "node src/cli.mjs",
     "plan": "node src/plan-cli.mjs",
     "mission": "node src/mission-cli.mjs",
+    "runtime": "node src/runtime-cli.mjs",
     "web": "node src/web-cli.mjs",
     "build:edge-preview": "node scripts/build-edge-preview.mjs",
     "accept:local-model": "node src/local-model-acceptance-cli.mjs",
