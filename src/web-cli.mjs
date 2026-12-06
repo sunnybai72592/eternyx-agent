@@ -49,7 +49,7 @@ try {
  if(missionDemoEnabled&&!missionDemoPath)throw Error('MISSION_DEMO_PRIVATE_QUEUE_REQUIRED');
  const specialistPath=process.env.ETERNYX_SPECIALIST_PATH?privatePath(process.env.ETERNYX_SPECIALIST_PATH):null;
  if(specialistPath&&(!memoryStore||specialistPath===privatePath(memoryPath)))throw Error('SPECIALIST_PRIVATE_STORE_REQUIRED');
- const web=await startLocalWeb({specialistPath,modelRouter:router,memoryStore,queueStore,cycleStore,engineeringEnabled,engineeringRegistry,engineeringPipelineAdapter,engineeringPipelineJournal,missionDemoPath});
+ const web=await startLocalWeb({releaseDetectiveEnabled:process.env.ETERNYX_RELEASE_DETECTIVE==='1',specialistPath,modelRouter:router,memoryStore,queueStore,cycleStore,engineeringEnabled,engineeringRegistry,engineeringPipelineAdapter,engineeringPipelineJournal,missionDemoPath});
  if(missionDemoEnabled)console.log('Mission Control background demo enabled. Start a separate demo worker to run approved samples.');
  console.log(engineeringEnabled?'Explicit local application engineering enabled. Synthetic fixtures only.':'Local application engineering disabled.');
  console.log(cycleStore?'Explicit local operating cycles enabled. Keep the database private.':'Local operating cycles disabled.');

@@ -1,6 +1,6 @@
 <!doctype html>
 <html lang="en" data-theme="dark" data-accent="violet">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="dark light"><title>ETERNYX — Mission Control</title><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script></head>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="dark light"><title>ETERNYX — Mission Control</title><link rel="stylesheet" href="/style.css"><script type="module" src="/app.js"></script><script type="module" src="/release-detective.js"></script></head>
 <body class="has-mobile-nav">
 <a class="skip" href="#main">Skip to mission workspace</a>
 <header class="topbar"><a class="brand" href="#main"><span class="mark" aria-hidden="true">E</span><span><strong>ETERNYX</strong><small>INTELLIGENCE WORKSPACE</small></span></a><div class="top-controls"><span class="local-label"><span class="dot"></span> Local development</span><details class="preferences"><summary>Profile</summary><div class="preferences-body" id="personalization"><strong>Personalization</strong><p class="local-profile">Local profile · not signed in</p><label for="theme">Theme</label><select id="theme"><option value="dark">Midnight</option><option value="light">Daylight</option><option value="graphite">Graphite</option><option value="system">System</option></select><label for="accent">Accent color · five palettes</label><select id="accent"><option value="violet">Amethyst</option><option value="blue">Azure</option><option value="teal">Jade</option><option value="amber">Amber</option><option value="rose">Rose</option></select></div></details></div><div class="mobile-shell-controls">
@@ -53,6 +53,19 @@
 <p id="mission-progress-status" role="status">No mission is awaiting review. Start with a manual mission or the local planner.</p>
 </section>
 
+<section class="panel" id="release-detective" aria-labelledby="release-detective-title" hidden>
+<p class="eyebrow">RELEASE EVIDENCE</p><h2 id="release-detective-title">Release Detective</h2>
+<p>Compare two commits in a public GitHub repository. GitHub receives these three inputs. This never writes to GitHub, and deployment records don't prove what's live.</p>
+<form id="release-detective-form">
+<label for="release-repo">Public repository (owner/repo)</label><input id="release-repo" maxlength="140" autocomplete="off" required>
+<label for="release-base">Base commit (40 characters)</label><input id="release-base" maxlength="40" pattern="[A-Fa-f0-9]{40}" autocomplete="off" required>
+<label for="release-head">Head commit (40 characters)</label><input id="release-head" maxlength="40" pattern="[A-Fa-f0-9]{40}" autocomplete="off" required>
+<label><input id="release-consent" type="checkbox" required> Send these exact inputs to GitHub for a read-only report</label>
+<button id="release-run" type="submit" disabled>Check release</button>
+</form>
+<p id="release-status" role="status"></p>
+<div id="release-report" hidden><h3>Evidence report</h3><pre id="release-summary" tabindex="0"></pre><ul id="release-sources"></ul></div>
+</section>
 <section class="panel" id="mission-demo" aria-labelledby="mission-demo-title" hidden>
 <div class="panel-heading"><div><p class="eyebrow">LOCAL BACKGROUND REHEARSAL</p><h2 id="mission-demo-title">Run a sample in the background</h2></div></div>
 <p>Review two fixed calculations. A separately started local worker picks up your approval without this tab. No web access, custom code or external actions.</p>
