@@ -19,6 +19,12 @@ function privatePath(value){
  try{if(!lstatSync(path).isFile())throw Error('INVALID_PRIVATE_FILE');}catch(e){if(e.code!=='ENOENT')throw e;}
  return path;
 }
+// Capture and remove the secret before any application children can inherit it.
+const privateReleaseToken=process.env.ETERNYX_RELEASE_GITHUB_TOKEN;
+delete process.env.ETERNYX_RELEASE_GITHUB_TOKEN;
+const privateReleaseRepo=process.env.ETERNYX_RELEASE_PRIVATE_REPO;
+const releasePrivateConfig=privateReleaseToken===undefined&&privateReleaseRepo===undefined
+ ?null:{repository:privateReleaseRepo,token:privateReleaseToken};
 try {
  const pipelineEnabled=process.env.ETERNYX_ENGINEERING_PIPELINE==='1';
  const local=process.env.ETERNYX_LOCAL_MODEL==='1'?createOllamaAdapter({enabled:true,model:process.env.ETERNYX_MODEL}):null;
@@ -49,7 +55,7 @@ try {
  if(missionDemoEnabled&&!missionDemoPath)throw Error('MISSION_DEMO_PRIVATE_QUEUE_REQUIRED');
  const specialistPath=process.env.ETERNYX_SPECIALIST_PATH?privatePath(process.env.ETERNYX_SPECIALIST_PATH):null;
  if(specialistPath&&(!memoryStore||specialistPath===privatePath(memoryPath)))throw Error('SPECIALIST_PRIVATE_STORE_REQUIRED');
- const web=await startLocalWeb({releaseDetectiveEnabled:process.env.ETERNYX_RELEASE_DETECTIVE==='1',specialistPath,modelRouter:router,memoryStore,queueStore,cycleStore,engineeringEnabled,engineeringRegistry,engineeringPipelineAdapter,engineeringPipelineJournal,missionDemoPath});
+ const web=await startLocalWeb({releaseDetectiveEnabled:process.env.ETERNYX_RELEASE_DETECTIVE==='1',releasePrivateConfig,specialistPath,modelRouter:router,memoryStore,queueStore,cycleStore,engineeringEnabled,engineeringRegistry,engineeringPipelineAdapter,engineeringPipelineJournal,missionDemoPath});
  if(missionDemoEnabled)console.log('Mission Control background demo enabled. Start a separate demo worker to run approved samples.');
  console.log(engineeringEnabled?'Explicit local application engineering enabled. Synthetic fixtures only.':'Local application engineering disabled.');
  console.log(cycleStore?'Explicit local operating cycles enabled. Keep the database private.':'Local operating cycles disabled.');
@@ -58,4 +64,4 @@ try {
  console.log('ETERNYX local workspace: '+web.origin);
  console.log('Local trusted operator only. Do not expose this port or use a tunnel.');
  for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{router?.close();await web.close();memoryStore?.close();queueStore?.close();cycleStore?.close();engineeringRegistry?.close();engineeringPipelineJournal?.close();process.exitCode=0;});
-}catch{memoryStore?.close();queueStore?.close();cycleStore?.close();engineeringRegistry?.close();engineeringPipelineJournal?.close();console.error('Unable to start local workspace. Check port 4173, model tag and optional private database paths.');process.exitCode=1;}
+}catch(error){memoryStore?.close();queueStore?.close();cycleStore?.close();engineeringRegistry?.close();engineeringPipelineJournal?.close();console.error(error?.message==='INVALID_PRIVATE_RELEASE_CONFIG'?'Release Detective private access needs both the configured repository and a fine-grained token, and must be enabled.':'Unable to start local workspace. Check port 4173, model tag and optional private database paths.');process.exitCode=1;}

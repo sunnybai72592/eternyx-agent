@@ -8,6 +8,7 @@ import {resolveSelectedMemory} from './contextual-memory.mjs';
 import {rankMemory,relatedMemory} from './memory-retrieval.mjs';
 import {createAccountPreview} from './account-preview.mjs';
 import {inspectRelease,renderRelease} from './release-detective.mjs';
+import {scopedReleaseGitHub} from './release-private-github.mjs';
 import {createOperations} from './operations-api.mjs';
 import {openMissionDemo} from './mission-demo-api.mjs';
 import {createEngineeringAPI} from './engineering-api.mjs';
@@ -22,9 +23,11 @@ function checkJsonShape(value){
  const stack=[[value,0]];let nodes=0;
  while(stack.length){const [v,depth]=stack.pop();if(++nodes>20000||depth>32)deny('JSON_COMPLEXITY_LIMIT');if(v&&typeof v==='object'){for(const key of Object.keys(v)){if(['__proto__','constructor','prototype'].includes(key))deny('JSON_KEY_DENIED');stack.push([v[key],depth+1]);}}}
 }
-export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,modelRouter=null,memoryStore=null,accountOptions=null,queueStore=null,cycleStore=null,engineeringEnabled=false,engineeringRegistry=null,engineeringPipelineAdapter=null,engineeringPipelineJournal=null,missionDemoPath=null,specialistPath=null,releaseDetectiveEnabled=false,releaseFetch=fetch}={}){
+export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,modelRouter=null,memoryStore=null,accountOptions=null,queueStore=null,cycleStore=null,engineeringEnabled=false,engineeringRegistry=null,engineeringPipelineAdapter=null,engineeringPipelineJournal=null,missionDemoPath=null,specialistPath=null,releaseDetectiveEnabled=false,releaseFetch=fetch,releasePrivateConfig=null}={}){
  if(typeof releaseDetectiveEnabled!=='boolean'||typeof releaseFetch!=='function')deny('INVALID_RELEASE_DETECTIVE_CONFIG');
  if(accountOptions!==null&&releaseDetectiveEnabled)deny('ACCOUNT_PREVIEW_ISOLATION');
+ if(releasePrivateConfig!==null&&!releaseDetectiveEnabled)deny('INVALID_PRIVATE_RELEASE_CONFIG');
+ const releaseLookup=releasePrivateConfig===null?releaseFetch:scopedReleaseGitHub(releasePrivateConfig,releaseFetch);
  let releaseBusy=false;
  if(missionDemoPath!==null&&(typeof missionDemoPath!=='string'||!missionDemoPath||clock!==Date.now))deny('INVALID_MISSION_DEMO_CONFIG');
  if(engineeringPipelineJournal!==null&&engineeringPipelineAdapter===null)deny('PIPELINE_JOURNAL_LOCKED');
@@ -72,7 +75,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
     req.headers['sec-fetch-dest']==='document'&&req.headers['sec-fetch-user']==='?1';
   if(req.headers['sec-fetch-site']&&!['same-origin','none'].includes(req.headers['sec-fetch-site'])&&!userNavigation)return json(403,{error:'SITE_DENIED'});
   if(req.method==='GET'){
-   if(req.url==='/api/session')return json(200,{token,releaseDetectiveEnabled,accountPreview:!!account,missionDemoEnabled:!!missionDemo,specialistsEnabled:!!specialists,engineeringEnabled:!account&&engineeringEnabled,mode:account?'account-preview':planner?'local-model':'local-manual',planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,tools:account?[]:['math.sum','text.stats','math.summary','text.find','data.columnTotals']});
+   if(req.url==='/api/session')return json(200,{token,releaseDetectiveEnabled,releasePrivateEnabled:releasePrivateConfig!==null,accountPreview:!!account,missionDemoEnabled:!!missionDemo,specialistsEnabled:!!specialists,engineeringEnabled:!account&&engineeringEnabled,mode:account?'account-preview':planner?'local-model':'local-manual',planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,tools:account?[]:['math.sum','text.stats','math.summary','text.find','data.columnTotals']});
    // Account preview mode serves only its own interface and shared stylesheet.
    const route=landing?(account?'/account':'/'):req.url;
    if(account&&!['/account','/account.js','/style.css'].includes(route))return json(404,{error:'NOT_FOUND'});
@@ -107,7 +110,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
     if(releaseBusy)return json(409,{error:'RELEASE_DETECTIVE_BUSY'});
     releaseBusy=true;
     try{
-     const report=await inspectRelease(body,releaseFetch);
+     const report=await inspectRelease(body,releaseLookup);
      const {changes,checks,deployments}=report;
      const partial=[changes,checks,deployments,...(deployments.records??[]).map(x=>x.statuses)].some(x=>x.state!=='observed'||x.possiblyTruncated);
      const sources=[changes.url,...checks.runs?.map(x=>x.url)??[],...deployments.records?.map(x=>x.statuses.latestObserved?.source??x.statuses.source)??[]].filter(Boolean);

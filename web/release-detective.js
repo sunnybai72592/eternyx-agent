@@ -15,7 +15,7 @@ form.addEventListener('submit',async event=>{
  const [repo,base,head]=inputs.map(input=>input.value.trim());
  busy=true;consent.checked=false;consent.disabled=true;
  for(const input of inputs)input.disabled=true;
- report.hidden=true;sources.replaceChildren();status.textContent='Reading public GitHub evidence…';refresh();
+ report.hidden=true;sources.replaceChildren();status.textContent='Reading GitHub evidence…';refresh();
  try{
   const result=await fetch('/api/release-detective',{method:'POST',
    headers:{'Content-Type':'application/json','X-Eternyx-Token':token},
@@ -40,6 +40,6 @@ try{
  const response=await fetch('/api/session');
  if(response.ok){
   const session=await response.json();
-  if(session.releaseDetectiveEnabled===true){token=session.token;panel.hidden=false;refresh();}
+  if(session.releaseDetectiveEnabled===true){token=session.token;panel.hidden=false;if(session.releasePrivateEnabled===true)byId('release-access').textContent='Public repositories and one configured private repository. The browser does not receive your GitHub token.';refresh();}
  }
 }catch{/* default to hidden when the local server is unavailable */}

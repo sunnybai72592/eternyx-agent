@@ -24,3 +24,38 @@ npm.cmd run web
 ```
 
 Open `http://127.0.0.1:4173` on the same laptop. Find **Release Detective**, enter a public repository and full base/head SHAs, and confirm the exact read-only request. Changing any input clears the confirmation. The report is transient and the server runs only one release lookup at a time. This does not use the background queue, store results, grant write access, or change the hosted preview. Restart without the flag to disable it.
+
+## One private repository (local only)
+
+This is a separate opt-in for Mission Control; the CLI and other public lookups
+remain anonymous. In GitHub, create a **fine-grained** personal access token
+with a short expiry. Select only the chosen repository and give it **Contents:
+Read-only**, **Actions: Read-only**, and **Deployments: Read-only**. Metadata
+read access is implicit. Do not grant any write permissions. The app limits where
+it sends the token, but cannot attest how GitHub permissions were configured.
+
+Run locally in PowerShell from the Agent repository. Never paste the token in
+chat, a browser field, a startup script, or a Git commit.
+
+```powershell
+$env:ETERNYX_RELEASE_DETECTIVE = '1'
+$env:ETERNYX_RELEASE_PRIVATE_REPO = 'sunnybai72592/eternyx-agent'
+$secret = Read-Host 'Paste the fine-grained read-only GitHub token' -AsSecureString
+try {
+    $env:ETERNYX_RELEASE_GITHUB_TOKEN = [System.Net.NetworkCredential]::new('', $secret).Password
+    npm.cmd run web
+} finally {
+    Remove-Item Env:ETERNYX_RELEASE_GITHUB_TOKEN -ErrorAction SilentlyContinue
+    Remove-Item Env:ETERNYX_RELEASE_PRIVATE_REPO -ErrorAction SilentlyContinue
+    $secret.Dispose()
+    Remove-Variable secret
+}
+```
+
+Use the configured repository and two exact commit IDs. The token is sent only
+to the fixed GitHub API origin on the configured repository's release evidence
+routes, with redirects denied. Repository input changes still require fresh
+confirmation. Restart the local workspace without private configuration, or
+revoke the token in GitHub, to stop authorized access. A section returning
+401, 403, or 404 is unavailable evidence, not evidence of no activity.
+Do not expose the loopback server or enable this in a hosted environment.
