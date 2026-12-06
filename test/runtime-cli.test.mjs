@@ -17,16 +17,16 @@ function fixture(t){
  t.after(()=>rmSync(dir,{recursive:true,force:true}));
  const db=join(dir,'queue.sqlite'),file=join(dir,'request.json');
  const env={...process.env,ETERNYX_RUNTIME_QUEUE_PATH:db};
- function launch(args){return spawn(process.execPath,[cli,...args],{env,timeout:15000,stdio:['pipe','pipe','pipe']});}
- async function call(args,stdin){
-  const child=launch(args);
-  let stdout='',stderr='';
-  child.stdout.on('data',chunk=>stdout+=chunk);
-  child.stderr.on('data',chunk=>stderr+=chunk);
-  child.stdin.end(stdin);
-  const code=await new Promise((resolve,reject)=>{child.on('error',reject);child.on('close',resolve);});
-  return {code,stderr,json:stdout.trim().split('\n').filter(Boolean).map(line=>JSON.parse(line))};
- }
+  function launch(args,extraEnv){return spawn(process.execPath,[cli,...args],{env:extraEnv?{...env,...extraEnv}:env,timeout:15000,stdio:['pipe','pipe','pipe']});}
+  async function call(args,stdin,extraEnv){
+   const child=launch(args,extraEnv);
+   let stdout='',stderr='';
+   child.stdout.on('data',chunk=>stdout+=chunk);
+   child.stderr.on('data',chunk=>stderr+=chunk);
+   child.stdin.end(stdin);
+   const code=await new Promise((resolve,reject)=>{child.on('error',reject);child.on('close',resolve);});
+   return {code,stderr,json:stdout.trim().split('\n').filter(Boolean).map(line=>JSON.parse(line))};
+  }
  async function submit(eventId,input=graph){
   writeFileSync(file,JSON.stringify({eventId,priority:1,graph:input}));
   const r=await call(['submit',file]);assert.equal(r.code,0,r.stderr);return r.json[0];
@@ -105,4 +105,56 @@ test('expired approval does not run after the worker starts', {timeout:15000},as
  const record=(await call(['inspect',id])).json[0];
  assert.equal(record.state,'expired');
  assert.equal(record.result,null);
+});
+
+test('the supervised command runs an approved objective in a separate worker process', {timeout:20000},async t=>{
+ const {db,call,submit}=fixture(t);
+ const review=await submit('supervised-cli');
+ const approved=await call(['approve',review.id],'APPROVE '+review.reviewHash+'\n');
+ assert.equal(approved.code,0,approved.stderr);
+ const run=await call(['supervise']);
+ assert.equal(run.code,0,run.stderr);
+ assert.equal(run.json[0].id,review.id);
+ assert.equal(run.json[0].state,'completed');
+ assert.equal(run.json[0].verifiedTasks,2);
+ // Every verified task left a durable checkpoint behind.
+ const checkpoints=await call(['checkpoints',review.id]);
+ assert.equal(checkpoints.code,0,checkpoints.stderr);
+ assert.deepEqual(checkpoints.json[0].map(c=>c.taskId),['a','b']);
+ assert.ok(checkpoints.json[0].every(c=>c.threadId>0));
+});
+
+test('a crash leaves an interrupted objective that only a reviewed resume continues', {timeout:25000},async t=>{
+ const {db,call,submit,env}=fixture(t);
+ const review=await submit('supervised-crash');
+ const approved=await call(['approve',review.id],'APPROVE '+review.reviewHash+'\n');
+ assert.equal(approved.code,0,approved.stderr);
+ const crashed=await call(['supervise'],undefined,{ETERNYX_RUNTIME_FAULT:'crash-after-checkpoint'});
+ assert.equal(crashed.code,0,crashed.stderr);
+ // The crashed run is interrupted, not completed and not retried.
+ const interrupted=(await call(['inspect',review.id])).json[0];
+ assert.equal(interrupted.state,'interrupted');
+ assert.equal(interrupted.result,null);
+ // Nothing runs again without a fresh, explicit review.
+ const idle=await call(['supervise']);
+ assert.equal(idle.code,0,idle.stderr);
+ assert.deepEqual(idle.json,[{state:'idle'}]);
+ assert.equal((await call(['inspect',review.id])).json[0].state,'interrupted');
+ // The first task stayed durable.
+ const checkpoints=await call(['checkpoints',review.id]);
+ assert.deepEqual(checkpoints.json[0].map(c=>c.taskId),['a']);
+ // A resume needs the exact typed confirmation.
+ const denied=await call(['resume',review.id],'RESUME '+'0'.repeat(64)+'\n');
+ assert.equal(denied.code,1);
+ assert.match(denied.stderr,/RUNTIME_CONFIRMATION_DENIED|OBJECTIVE_APPROVAL_REQUIRED/);
+ const resumed=await call(['resume',review.id],'RESUME '+review.reviewHash+'\n');
+ assert.equal(resumed.code,0,resumed.stderr);
+ assert.equal(resumed.json.at(-1).state,'approved');
+ // The resumed run only executes the missing task and settles durably.
+ const done=await call(['supervise']);
+ assert.equal(done.code,0,done.stderr);
+ assert.equal(done.json[0].state,'completed');
+ const complete=(await call(['inspect',review.id])).json[0];
+ assert.equal(complete.state,'completed');
+ assert.deepEqual(complete.result.tasks.map(x=>[x.id,x.receipt.output.sum]),[['a',30],['b',12]]);
 });

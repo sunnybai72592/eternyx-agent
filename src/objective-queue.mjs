@@ -84,13 +84,30 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
     if(peak!==0)return false;
     return checkpointCount(id)===graph.tasks.length;
    }
-   function view(r){
-   if(!r)return null;
-   const graph=JSON.parse(r.graph);
-   let result=null;
-   const manifest={schema:'eternyx-durable-objective-v1',scope:{actor:r.actor,tenant:r.tenant},eventId:r.event_id,priority:r.priority,graph};
-   if(hash(graph)!==r.graph_hash||hash(manifest)!==r.review_hash)deny('QUEUE_RECORD_INTEGRITY');
-   if ((r.state === 'completed') !== (r.result !== null)) deny('QUEUE_RESULT_INTEGRITY');
+    // Durable per-task checkpoints. A checkpoint is only accepted when the
+    // reviewed task still verifies it, so a tampered row fails closed.
+    function checkpointRows(id){
+     return db.prepare('SELECT task_id,receipt,thread_id,created_at FROM task_checkpoints WHERE objective_id=? ORDER BY task_id').all(id);
+    }
+    function checkpointView(row,graph){
+     const task=graph.tasks.find(t=>t.id===row.task_id);
+     if(!task||!integer(row.thread_id,1,Number.MAX_SAFE_INTEGER))deny('CHECKPOINT_INTEGRITY');
+     let receipt=null;
+     try{receipt=JSON.parse(row.receipt);}catch{deny('CHECKPOINT_INTEGRITY');}
+     if(!verifyLocalReceipt(task,receipt))deny('CHECKPOINT_INTEGRITY');
+     return {taskId:row.task_id,receipt,threadId:row.thread_id,createdAt:row.created_at};
+    }
+    function view(r){
+    if(!r)return null;
+    const graph=JSON.parse(r.graph);
+    let result=null;
+    const manifest={schema:'eternyx-durable-objective-v1',scope:{actor:r.actor,tenant:r.tenant},eventId:r.event_id,priority:r.priority,graph};
+    if(hash(graph)!==r.graph_hash||hash(manifest)!==r.review_hash)deny('QUEUE_RECORD_INTEGRITY');
+    // Every durable checkpoint of this objective is re-verified against the
+    // reviewed graph. A tampered checkpoint fails closed here, so it can
+    // never be replayed as evidence by any read of this objective.
+    for(const checkpoint of checkpointRows(r.id))checkpointView(checkpoint,graph);
+    if ((r.state === 'completed') !== (r.result !== null)) deny('QUEUE_RESULT_INTEGRITY');
    if (r.result !== null) {
     try {
      result = JSON.parse(r.result);
@@ -191,20 +208,7 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
    // restarts. The sequence number is the row's insertion index.
    function listByCreation(){return tx(()=>{const t=now();expire(owner,t);return db.prepare('SELECT rowid AS creation_sequence,* FROM objectives WHERE actor=? AND tenant=? ORDER BY creation_sequence').all(owner.actor,owner.tenant).map(r=>({...view(r),creationSequence:r.creation_sequence}));});}
    function inspect(id){return tx(()=>{const t=now();expire(owner,t);return view(requireRow(id));});}
-   // Durable per-task checkpoints. A checkpoint is only accepted when the
-   // reviewed task still verifies it, so a tampered row fails closed.
-   function checkpointRows(id){
-    return db.prepare('SELECT task_id,receipt,thread_id,created_at FROM task_checkpoints WHERE objective_id=? ORDER BY task_id').all(id);
-   }
-   function checkpointView(row,graph){
-    const task=graph.tasks.find(t=>t.id===row.task_id);
-    if(!task||!integer(row.thread_id,1,Number.MAX_SAFE_INTEGER))deny('CHECKPOINT_INTEGRITY');
-    let receipt=null;
-    try{receipt=JSON.parse(row.receipt);}catch{deny('CHECKPOINT_INTEGRITY');}
-    if(!verifyLocalReceipt(task,receipt))deny('CHECKPOINT_INTEGRITY');
-    return {taskId:row.task_id,receipt,threadId:row.thread_id,createdAt:row.created_at};
-   }
-   // Checkpoints recorded for one objective, in manifest order.
+    // Checkpoints recorded for one objective, in manifest order.
    function checkpoints(id){
     return tx(()=>{
      const t=now();expire(owner,t);const r=requireRow(id);const graph=JSON.parse(r.graph);
@@ -314,12 +318,12 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
       return view(row(r.id));
      }
      if(req.outcome==='interrupted'){
-      db.prepare("UPDATE objectives SET state='interrupted',updated_at=?,error=?,claim_id=NULL,lease_until=NULL WHERE id=?").run(t,r.id,typeof req.error==='string'?req.error:'CLAIM_EXPIRED');
+      db.prepare("UPDATE objectives SET state='interrupted',updated_at=?,error=?,claim_id=NULL,lease_until=NULL WHERE id=?").run(t,typeof req.error==='string'?req.error:'CLAIM_EXPIRED',r.id);
       // A pending request on a lost worker is never acknowledged as cancelled.
       db.prepare("UPDATE cancellations SET state='abandoned' WHERE objective_id=? AND state='requested'").run(r.id);
       return view(row(r.id));
      }
-     db.prepare("UPDATE objectives SET state='failed',updated_at=?,error=?,claim_id=NULL,lease_until=NULL WHERE id=?").run(t,r.id,typeof req.error==='string'?req.error:'OBJECTIVE_WORKER_FAILED');
+     db.prepare("UPDATE objectives SET state='failed',updated_at=?,error=?,claim_id=NULL,lease_until=NULL WHERE id=?").run(t,typeof req.error==='string'?req.error:'OBJECTIVE_WORKER_FAILED',r.id);
      return view(row(r.id));
     });
    }

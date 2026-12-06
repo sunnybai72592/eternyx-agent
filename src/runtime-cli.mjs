@@ -103,10 +103,13 @@ async function command([name,arg,...extra]){
     const confirmation=await typed();
     say(brief(q.resume({id:arg,reviewHash:review.reviewHash,confirmation})));
    }
-   if(name==='supervise'){
-    const entry=await superviseNext(store,owner);
-    say(entry?brief(entry):{state:'idle'});
-   }
+    if(name==='supervise'){
+     // A test-only fault lets the rehearsal environment exercise crash
+     // recovery and reviewed resume through the same operator commands.
+     const fault=process.env.ETERNYX_RUNTIME_FAULT==='crash-after-checkpoint'?'crash-after-checkpoint':null;
+     const entry=await superviseNext(store,owner,{fault});
+     say(entry?brief(entry):{state:'idle'});
+    }
    if(name==='run')await worker(q,arg==='--watch');
  }finally{store.close();}
 }

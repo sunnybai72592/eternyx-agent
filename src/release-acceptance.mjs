@@ -5,6 +5,7 @@ import {join} from 'node:path';
 import {performance} from 'node:perf_hooks';
 import {startLocalWeb} from './local-web.mjs';
 import {openObjectiveQueue} from './objective-queue.mjs';
+import {superviseNext} from './objective-supervisor.mjs';
 import {buildPreview} from '../scripts/build-edge-preview.mjs';
 import {compareRecordings} from './reasoning-benchmark.mjs';
 import {runComparisonConsole} from './comparison-console.mjs';
@@ -75,6 +76,35 @@ export async function acceptLocalRelease(){
     assert.equal((await post('queue/list',{})).records.find(r=>r.id===pending.id).state,'cancelled');
    }
     pass('durable-cancellation-ledger',t);
+   t=start();{
+    // The supervised runtime runs the reviewed graph in a separate OS worker
+    // process. A crash is ambiguous, so it interrupts, keeps the durable
+    // checkpoints, retries nothing, and only continues after an explicit
+    // reviewed resume.
+    const supervised=openObjectiveQueue(join(dir,'supervised.sqlite'),{mode:'local-rehearsal'});
+    try{
+     const sq=supervised.scope({actor:'release-operator',tenant:'local'});
+     const graph={objective:'Supervised release sums',tasks:[{id:'a',tool:'math.sum',input:{values:[2,3]},dependsOn:[]},{id:'b',tool:'math.sum',input:{values:[10,20]},dependsOn:['a']}]};
+     const record=sq.submit({eventId:'supervised-release',priority:2,graph});
+     sq.approve({id:record.id,reviewHash:record.reviewHash,confirmation:'APPROVE '+record.reviewHash});
+     const crashed=await superviseNext(supervised,{actor:'release-operator',tenant:'local'},{fault:'crash-after-checkpoint'});
+     assert.equal(crashed.state,'interrupted');
+     assert.equal(crashed.result,null);
+     assert.deepEqual(sq.checkpoints(record.id).map(c=>c.taskId),['a']);
+     // Nothing is retried automatically.
+     assert.equal(await superviseNext(supervised,{actor:'release-operator',tenant:'local'}),null);
+     assert.equal(sq.inspect(record.id).state,'interrupted');
+     // A resume needs the exact typed confirmation of the same reviewed graph.
+     assert.throws(()=>sq.resume({id:record.id,reviewHash:record.reviewHash,confirmation:'APPROVE '+record.reviewHash}),/APPROVAL_REQUIRED/);
+     sq.resume({id:record.id,reviewHash:record.reviewHash,confirmation:'RESUME '+record.reviewHash});
+     const done=await superviseNext(supervised,{actor:'release-operator',tenant:'local'});
+     assert.equal(done.state,'completed');
+     assert.deepEqual(done.result.tasks.map(t=>[t.id,t.receipt.output.sum]),[['a',5],['b',30]]);
+     assert.equal(done.result.externalActions,false);
+     assert.deepEqual(sq.checkpoints(record.id).map(c=>c.taskId),['a','b']);
+    }finally{supervised.close();}
+   }
+   pass('supervised-worker-crash-and-reviewed-resume',t);
    t=start();{
     // Mission Control must be able to review, cancel and inspect receipts, and
     // a receipt must be marked as belonging to an earlier mission once the

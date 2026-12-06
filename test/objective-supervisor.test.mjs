@@ -102,17 +102,27 @@ test('a cancellation request is durable before the worker stops and acknowledged
 test('a slot is released only after durable settlement, so replacement work waits',async t=>{
  const {q,store,reopen}=fixture(t);
  const reader=reopen().scope(owner);
- const first=q.submit(req('first',2)),second=q.submit(req('second',1));
- q.approve(approval(first));q.approve(approval(second));
- const pending=superviseNext(store,owner);
- // The objective is running, so its slot is occupied.
- assert.equal(q.inspect(first.id).state,'running');
+ const first=q.submit(req('first',2)),second=q.submit(req('second',1)),third=q.submit(req('third',0));
+ q.approve(approval(first));q.approve(approval(second));q.approve(approval(third));
+ // Both slots are held by workers that never settle on their own.
+ const heldFirst=superviseNext(store,owner,{fault:'hold'});
+ const heldSecond=superviseNext(store,owner,{fault:'hold'});
+ while(q.list().filter(x=>x.state==='running').length<2)await new Promise(r=>setTimeout(r,10));
+ // A third objective cannot claim a slot while both are occupied.
  await assert.rejects(superviseNext(store,owner),/OBJECTIVE_QUEUE_BUSY/);
- const done=await pending;
- assert.equal(done.state,'completed');
+ // A cancellation request is durable before the worker stops.
+ reader.requestCancellation(first.id);
+ const settled=await heldFirst;
+ assert.equal(settled.state,'cancelled');
+ assert.equal(q.inspect(first.id).state,'cancelled');
+ // Only now is the released slot available for replacement work.
  const replacement=await superviseNext(store,owner);
- assert.equal(replacement.id,second.id);
+ assert.equal(replacement.id,third.id);
  assert.equal(replacement.state,'completed');
+ // The still-held second slot was never released.
+ assert.equal(q.inspect(second.id).state,'running');
+ await reader.requestCancellation(second.id);
+ assert.equal((await heldSecond).state,'cancelled');
 });
 test('the worker process is a separate OS process from the supervisor',async t=>{
  const {q,store,path}=fixture(t);

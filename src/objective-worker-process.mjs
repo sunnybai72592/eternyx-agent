@@ -14,9 +14,21 @@ const send = (message) => new Promise((resolve) => {
 
 const pending = new Map();
 let session = null;
+let releaseHold = null;
+
+// A held worker never settles on its own. It only ends when the supervisor
+// asks it to stop, so a test can observe a durable running claim.
+function hold() {
+ return new Promise((resolve) => { releaseHold = resolve; });
+}
 
 async function start(message) {
-  session = createGraphSession(message.graph, {
+ if (message.fault === 'hold') {
+  await hold();
+  await send({ type: 'result', state: 'cancelled', tasks: [], peakWorkers: 0 });
+  return;
+ }
+ session = createGraphSession(message.graph, {
     context: message.context,
     maxParallel: 1,
     timeoutMs: message.timeoutMs ?? 5000,
@@ -58,9 +70,10 @@ process.on('message', (message) => {
     return;
   }
   if (message.type === 'cancel') {
-    // Cancellation is observed here: the worker stops, cleanup runs and the
-    // terminal state is only reported afterwards.
-    try { session?.cancel(); } catch { /* the terminal state is reported below */ }
+   // Cancellation is observed here: the worker stops, cleanup runs and the
+   // terminal state is only reported afterwards.
+   if (releaseHold) { releaseHold(); return; }
+   try { session?.cancel(); } catch { /* the terminal state is reported below */ }
   }
 });
 

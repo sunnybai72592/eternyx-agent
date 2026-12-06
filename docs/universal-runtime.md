@@ -11,7 +11,18 @@ Use Node 22.13+ and create a dedicated private directory outside the checkout. O
 3. `npm run runtime -- run --once` claims and executes one approved graph. Or start `npm run runtime -- run --watch` in a second terminal to automatically claim newly approved jobs while the worker process is alive. No browser or web server is needed. The worker logs state and receipt count, not inputs or output values.
 4. `npm run runtime -- inspect <id>` displays verified graph receipts. `list` shows summaries. `cancel <id>` cancels a pending item or requests cancellation of a running item; a request does not prove execution stopped.
 
+## Supervised runs
+
+`npm run runtime -- supervise` runs one approved graph in a separate worker process and settles it durably. It is the crash-aware path: a worker that dies leaves the objective `interrupted` with its verified checkpoints intact, and nothing is retried automatically.
+
+- `npm run runtime -- checkpoints <id>` lists the durable per-task receipts that already survived.
+- `npm run runtime -- resume <id>` shows the exact reviewed graph and asks for `RESUME <digest>`. Only the tasks without a checkpoint are run again; a checkpointed task keeps its original receipt and is not rerun.
+
+Use `supervise` when you want the separate-process behaviour and the operator to decide about a crash. Use `run --once` for the simpler in-process dispatch. Both write to the same queue file, so the two paths are visible to each other.
+
 The background CLI uses its own SQLite scope; it cannot claim or approve web Operations jobs. Each graph uses fixed input arguments and only runs tasks once their dependencies are satisfied; dependencies enforce order, not output piping. Existing queue checks verify every receipt before committing completion. Stop the watcher with Ctrl+C; it finishes an in-flight job before exit. A crash can leave an interrupted claim. `recover` asks for an exact confirmation and records eligible expired claims as interrupted, with no retry or requeue. Keep the database on the same trusted host and PID namespace. The process does not outlive host shutdown or auto-restart.
+
+A supervised worker is a separate OS process. It is not sandboxed, it runs with the operator's own privileges, and a crash is recorded as `interrupted` rather than guessed. Slot release happens only in the durable terminal settlement, so replacement work is never admitted while a claim is unresolved.
 
 ## What is still out of scope
 
