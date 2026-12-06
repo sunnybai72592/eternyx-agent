@@ -163,6 +163,10 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
    return inspect(id);
   }
   function list(){return tx(()=>{const t=now();expire(owner,t);return db.prepare('SELECT * FROM objectives WHERE actor=? AND tenant=? ORDER BY priority DESC,created_at,id').all(owner.actor,owner.tenant).map(view);});}
+  // Creation order is the row's own insertion order. No clock tie can reorder
+  // it and rows are never deleted, so the sequence stays durable across
+  // restarts. The sequence number is the row's insertion index.
+  function listByCreation(){return tx(()=>{const t=now();expire(owner,t);return db.prepare('SELECT rowid AS creation_sequence,* FROM objectives WHERE actor=? AND tenant=? ORDER BY creation_sequence').all(owner.actor,owner.tenant).map(r=>({...view(r),creationSequence:r.creation_sequence}));});}
   function inspect(id){return tx(()=>{const t=now();expire(owner,t);return view(requireRow(id));});}
   function recoverExpired(){
    return tx(()=>{
@@ -245,7 +249,7 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
     });
    }finally{active.delete(claim.id);finish();localActive--;}
   }
-  return Object.freeze({submit,submitMission,approve,cancel,cancelRunning,requestCancellation,cancellation,listCancellations,list,inspect,recoverExpired,dispatchNext});
+  return Object.freeze({submit,submitMission,approve,cancel,cancelRunning,requestCancellation,cancellation,listCancellations,list,listByCreation,inspect,recoverExpired,dispatchNext});
  }
  function close(){if(closed)return;if(localActive)deny('OBJECTIVE_QUEUE_ACTIVE');db.close();closed=true;}
  return Object.freeze({scope,close});

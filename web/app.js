@@ -18,7 +18,7 @@ function persistHistory(){
  catch{show('history-status','Browser storage unavailable; conversation may not be saved or removed.');}
 }
 function drawMessage(role,value){const p=document.createElement('p');p.className='message '+role;p.textContent=value;const log=$('conversation-log');log.append(p);while(log.children.length>20)log.firstElementChild.remove();log.scrollTop=log.scrollHeight;}
-import {resolveAppearance,validTheme,validAccent,taskSummary,receiptSummary,reportsAllVerified} from './presentation.js';
+import {resolveAppearance,validTheme,validAccent,taskSummary,receiptSummary,reportsAllVerified,receiptFreshness} from './presentation.js';
 function renderItems(id,items){const target=$(id);target.replaceChildren();for(const item of items){const node=document.createElement('div');node.className='summary-item'+(item.verified?' verified':'');const heading=document.createElement('strong');heading.textContent=item.title;const detail=document.createElement('p');detail.textContent=item.detail;node.append(heading,detail);target.append(node);}}
 function missionProgress(step,detail){
  Array.from($('mission-steps').children).forEach((node,index)=>{
@@ -27,7 +27,14 @@ function missionProgress(step,detail){
  show('mission-progress-status',detail);
 }
 function presentReview(value){pending=value;$('preview').parentElement.open=true;show('preview',value.mission);renderItems('review-summary',value.mission.tasks.map(taskSummary));show('review-state','Awaiting approval');missionProgress(1,value.mission.tasks.length+' task(s) awaiting authorization. Inspect the exact inputs before approving.');}
-function resetResults(){show('output','Results will appear here.');renderItems('receipt-summary',[]);}
+function resetResults(){show('output','Results will appear here.');renderItems('receipt-summary',[]);receiptKey=null;renderReceiptFreshness();}
+// Receipts stay on screen after they are produced. They belong to the mission
+// that was approved, so changed inputs must mark them as belonging to an
+// earlier mission instead of letting them read as the current result.
+let receiptKey=null;
+function missionKey(mission){return JSON.stringify({objective:mission?.objective??null,tasks:mission?.tasks?.map(({id,tool,input})=>({id,tool,input}))??[]});}
+function currentMissionKey(){try{return missionKey(build());}catch{return 'unreadable-inputs';}}
+function renderReceiptFreshness(){const state=receiptFreshness(receiptKey,currentMissionKey());show('receipt-freshness',state.text);$('receipt-freshness').dataset.state=state.state;}
 function message(role,value){history=appendHistory(history,role,value);drawMessage(role,value);if(retaining)persistHistory();}
 const show=(id,v)=>$(id).textContent=typeof v==='string'?v:JSON.stringify(v,null,2);
 const refresh=()=>{
@@ -153,9 +160,11 @@ $('execute').addEventListener('click',async()=>{
  const review=pending;busy=true;refresh();
  missionProgress(2,'Execution requested. Waiting for the local runtime to return receipts.');
  try{
-  const r=await request('/api/execute',{reviewId:review.reviewId,reviewHash:review.reviewHash,confirmation:'APPROVE '+review.reviewHash});
-  show('output',r.result??r);
-  if(Array.isArray(r.result?.receipts))renderItems('receipt-summary',r.result.receipts.map(receiptSummary));
+   const r=await request('/api/execute',{reviewId:review.reviewId,reviewHash:review.reviewHash,confirmation:'APPROVE '+review.reviewHash});
+   show('output',r.result??r);
+   if(Array.isArray(r.result?.receipts))renderItems('receipt-summary',r.result.receipts.map(receiptSummary));
+   receiptKey=missionKey(review.mission);
+   renderReceiptFreshness();
   const verified=reportsAllVerified(review.mission,r);
   const detail=verified?r.result.receipts.length+' of '+review.mission.tasks.length+' task receipts reported verified by the local runtime.':'The response did not confirm verified receipts for every reviewed task. Inspect the exact record.';
   status(detail);missionProgress(3,detail);
@@ -176,8 +185,9 @@ $('tool').addEventListener('change',()=>{
  const tool=$('tool').value;
  const examples={'math.sum':['Comma-separated integers','12, 25, 8'],'math.summary':['Comma-separated integers','12, 25, 8'],'text.stats':['Text to analyze','Sample business notes'],'text.find':['JSON: text and query',JSON.stringify({text:'red blue red',query:'red'},null,2)],'data.columnTotals':['JSON: rectangular integer rows',JSON.stringify({rows:[[12,25],[8,5]]},null,2)]};
  const [label,value]=examples[tool];show('payload-label',label);$('payload').value=value;
+ renderReceiptFreshness();
 });
-for(const id of ['objective','tool','payload'])$(id).addEventListener('input',()=>{if(pending){clearReview();status('Inputs changed. Review again before execution.');missionProgress(0,'Inputs changed. Review the new inputs before approving.');}});
+for(const id of ['objective','tool','payload'])$(id).addEventListener('input',()=>{renderReceiptFreshness();if(pending){clearReview();status('Inputs changed. Review again before execution.');missionProgress(0,'Inputs changed. Review the new inputs before approving.');}});
 const media=matchMedia('(prefers-color-scheme: light)');
 function applyAppearance(){
  const appearance=resolveAppearance($('theme').value,$('accent').value,media.matches);
@@ -186,5 +196,6 @@ function applyAppearance(){
 }
 try{const theme=localStorage.getItem('eternyx-theme'),accent=localStorage.getItem('eternyx-accent');if(validTheme(theme))$('theme').value=theme;if(validAccent(accent))$('accent').value=accent;}catch{}
 applyAppearance();$('theme').addEventListener('change',applyAppearance);$('accent').addEventListener('change',applyAppearance);media.addEventListener('change',()=>{if($('theme').value==='system')applyAppearance();});
+renderReceiptFreshness();
 document.addEventListener('keydown',e=>{if(e.key==='Escape'){const menu=document.querySelector('.preferences');if(menu.open){menu.open=false;menu.querySelector('summary').focus();}}});
 try{const r=await fetch('/api/session');if(!r.ok)throw Error();const s=await r.json();token=s.token;planningEnabled=s.planningEnabled===true;chatEnabled=s.chatEnabled===true;show('chat-state',chatEnabled?'Configured':'Disabled');memoryEnabled=s.memoryEnabled===true;show('memory-state',memoryEnabled?'Enabled':'Disabled');show('memory-status',memoryEnabled?'Refresh to view saved notes.':'Set a private SQLite path before starting the runtime to enable memory.');show('planner-tag',planningEnabled?'Configured':'Disabled');show('model-state',planningEnabled?'Local model configured (availability checked on request).':'Local model disabled.');show('model-help',planningEnabled?'Requests are sent to your configured local Ollama model. Each request is independent. Review all proposed inputs.':'Local model disabled. Configure offline Ollama and restart the runtime to enable planning. Manual missions remain available.');show('connection','Online');status('Local runtime ready.');if(s.missionDemoEnabled===true)import('/mission-demo.js').then(({mountMissionDemo})=>mountMissionDemo(request)).catch(()=>{$('mission-demo').hidden=false;show('mission-demo-status','Background demo could not load.');});}catch{show('connection','Offline');show('planner-tag','Offline');show('chat-state','Offline');show('memory-state','Offline');status('Local runtime unavailable. Restart npm run web.');missionProgress(-1,'Local runtime unavailable. Restart npm run web to prepare a mission.');}refresh();

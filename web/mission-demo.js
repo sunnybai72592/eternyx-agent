@@ -1,8 +1,9 @@
+import {demoRunFreshness,demoRunOptionLabel} from './presentation.js';
 export function mountMissionDemo(request){
  const find=id=>document.getElementById('mission-demo'+(id?'-'+id:''));
- const panel=find(),select=find('jobs'),command=find('command'),prepare=find('prepare'),refresh=find('refresh'),approve=find('approve'),cancel=find('cancel'),status=find('status'),record=find('record');
+ const panel=find(),select=find('jobs'),command=find('command'),prepare=find('prepare'),refresh=find('refresh'),approve=find('approve'),cancel=find('cancel'),status=find('status'),record=find('record'),freshness=find('freshness');
  const api=(action,body)=>request('/api/mission-demo/'+action,body);
- let active=null,busy=false,known=[],timer=null;
+ let active=null,busy=false,known=[],latest=null,timer=null;
  const descriptions={
   awaiting_review:'Awaiting review. Compare the manifest and type its exact command.',
   approved:'Approved. Waiting for the separate local worker to claim this job.',
@@ -12,7 +13,11 @@ export function mountMissionDemo(request){
   expired:'This review expired. Prepare a fresh sample to run it.',
   interrupted:'Execution was interrupted. No automatic retry.',
   failed:'Execution failed. No automatic retry.'
- };
+  };
+  // A receipt is only current when it belongs to the newest run. An earlier run
+  // stays readable, but it is always labelled as earlier so it cannot be read
+  // as the result of the latest rehearsal.
+  function optionLabel(job){return demoRunOptionLabel(job.id,job.state,latest);}
  function controls(){
   const reviewing=active?.state==='awaiting_review';
   prepare.disabled=refresh.disabled=busy;
@@ -29,23 +34,28 @@ export function mountMissionDemo(request){
   if(entry){
    entry.state=job.state;
    const option=[...select.options].find(x=>x.value===job.id);
-   if(option)option.textContent=job.state+' · '+job.id;
+   if(option)option.textContent=optionLabel(entry);
    select.value=job.id;
   }
   status.textContent=job?(descriptions[job.state]??'Job status unavailable.'):'No sample selected.';
+  const freshnessState=demoRunFreshness(job?.id,latest);
+  freshness.textContent=freshnessState.text;
+  freshness.dataset.state=freshnessState.state;
   record.textContent=job?JSON.stringify(job.state==='awaiting_review'?{...job,approvalCommand:'APPROVE '+job.reviewHash}:job,null,2):'No sample selected.';
  }
  async function reload(preferred){
-  const {jobs}=await api('list',{});
+  const {jobs,latestId}=await api('list',{});
   known=jobs;
+  latest=latestId??null;
   select.replaceChildren();
   for(const job of known){
    const option=document.createElement('option');
-   option.value=job.id;option.textContent=job.state+' · '+job.id;select.append(option);
+   option.value=job.id;option.textContent=optionLabel(job);select.append(option);
   }
   const selected=known.find(({id})=>id===preferred)??known[0];
   render(selected?await api('inspect',{id:selected.id}):null);
  }
+
  function schedule(){
   clearTimeout(timer);
   if(!document.hidden&&['approved','running'].includes(active?.state)){

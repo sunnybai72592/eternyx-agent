@@ -286,6 +286,20 @@ test('a cancellation requested from another process stops the remote worker and 
  }finally{child.kill('SIGKILL');await exited;}
 });
 
+test('creation order lists records by insertion, so a clock tie cannot reorder runs',t=>{
+ const {q,reopen}=fixture(t,{clock:()=>1000});
+ const first=q.submit(req('first',1)),second=q.submit(req('second',2)),third=q.submit(req('third',0));
+ // Every record shares one creation timestamp, so the priority order used by
+ // list() cannot identify the newest record.
+ assert.deepEqual(q.list().map(r=>r.id),[second.id,first.id,third.id]);
+ const creation=q.listByCreation();
+ assert.deepEqual(creation.map(r=>r.id),[first.id,second.id,third.id]);
+ assert.deepEqual(creation.map(r=>r.creationSequence),creation.map((r,i)=>r.creationSequence).sort((a,b)=>a-b));
+ assert.equal(creation[0].creationSequence<creation[1].creationSequence,true);
+ assert.equal(creation[1].creationSequence<creation[2].creationSequence,true);
+ // The order survives a reopen, because it is the row's own insertion order.
+ assert.deepEqual(reopen().scope(owner).listByCreation().map(r=>r.id),[first.id,second.id,third.id]);
+});
 test('schema 1 queues migrate to the cancellation ledger without losing objectives',t=>{
  const {q,store,path,reopen}=fixture(t);
  const record=q.submit(req('migrate',1));

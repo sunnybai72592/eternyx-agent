@@ -62,6 +62,11 @@ test('background demo is opt-in, loopback-token protected and scoped to the exac
  assert.deepEqual((await (await post('list')).json()).jobs.map(j=>j.id),[pending.id]);
  for(const action of ['inspect','approve','cancel'])assert.equal((await post(action,action==='approve'?approval(regular):{id:regular.id})).status,404);
  const other=await (await post('prepare')).json();
+ // The newest run is named exactly, even when both runs share a clock tick.
+ const listed=await (await post('list')).json();
+ assert.deepEqual(listed.jobs.map(j=>j.id),[other.id,pending.id]);
+ assert.equal(listed.latestId,other.id);
+ assert.deepEqual(listed.jobs.map(j=>j.state),['awaiting_review','awaiting_review']);
  assert.equal((await post('approve',{...approval(pending),id:other.id})).status,403);
  const stopped=await (await post('cancel',{id:other.id})).json();
  assert.equal(stopped.state,'cancelled');
@@ -78,8 +83,12 @@ test('background demo is opt-in, loopback-token protected and scoped to the exac
  web=await startLocalWeb({port:0,missionDemoPath:path});
  const again=await client(web);
  assert.notEqual(again.session.token,session.token);
- assertReceipts(await (await again.post('inspect',{id:pending.id})).json(),pending.id);
- assert.equal((await again.post('approve',approval(pending))).status,409);
+  assertReceipts(await (await again.post('inspect',{id:pending.id})).json(),pending.id);
+  // The newest run is still named exactly after a restart.
+  const relisted=await (await again.post('list')).json();
+  assert.equal(relisted.latestId,other.id);
+  assert.deepEqual(relisted.jobs.map(j=>j.id),[other.id,pending.id]);
+  assert.equal((await again.post('approve',approval(pending))).status,409);
 });
 
 const chromeEnabled=process.env.GITHUB_ACTIONS==='true'||process.env.ETERNYX_BROWSER_TEST==='1';

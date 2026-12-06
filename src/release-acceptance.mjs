@@ -11,6 +11,8 @@ import {runComparisonConsole} from './comparison-console.mjs';
 import {acceptCognitiveLifecycle} from './cognitive-acceptance.mjs';
 import {acceptSpecialistLifecycle} from './specialist-acceptance.mjs';
 import {createGovernedRuntime} from './governed-runtime.mjs';
+import {openMissionDemo} from './mission-demo-api.mjs';
+import {receiptFreshness} from '../web/presentation.js';
 import {createAutonomyRuntime} from './autonomy-runtime.mjs';
 import {defineCommand} from './execution-runtime.mjs';
 import {randomBytes} from 'node:crypto';
@@ -72,7 +74,43 @@ export async function acceptLocalRelease(){
     assert.equal(typeof ledger[0].acknowledgedAt,'number');
     assert.equal((await post('queue/list',{})).records.find(r=>r.id===pending.id).state,'cancelled');
    }
-   pass('durable-cancellation-ledger',t);
+    pass('durable-cancellation-ledger',t);
+   t=start();{
+    // Mission Control must be able to review, cancel and inspect receipts, and
+    // a receipt must be marked as belonging to an earlier mission once the
+    // inputs change. A browser journey in test/mission-control-browser.test.mjs
+    // drives the same path with a real Chrome session.
+    const review=async body=>{const r=await fetch(server.origin+'/api/review',{method:'POST',headers:{Origin:server.origin,'X-Eternyx-Token':token,'Content-Type':'application/json'},body:JSON.stringify(body)});assert.equal(r.status,200);return r.json();};
+    const mission={objective:'Release acceptance sum',tasks:[{id:'task-1',tool:'math.sum',input:{values:[12,25,8]}}]};
+    const first=await review(mission);
+    assert.equal(first.state,'awaiting_review');
+    const cancelled=await fetch(server.origin+'/api/cancel',{method:'POST',headers:{Origin:server.origin,'X-Eternyx-Token':token,'Content-Type':'application/json'},body:JSON.stringify({reviewId:first.reviewId,reviewHash:first.reviewHash})});
+    assert.equal(cancelled.status,200);assert.equal((await cancelled.json()).state,'cancelled');
+    const second=await review(mission);
+    const executed=await fetch(server.origin+'/api/execute',{method:'POST',headers:{Origin:server.origin,'X-Eternyx-Token':token,'Content-Type':'application/json'},body:JSON.stringify({reviewId:second.reviewId,reviewHash:second.reviewHash,confirmation:'APPROVE '+second.reviewHash})});
+    assert.equal(executed.status,200);
+    const result=await executed.json();
+    assert.equal(result.state,'completed');
+    assert.equal(result.result.receipts[0].output.sum,45);
+    // The receipt belongs to the reviewed mission only while the inputs match.
+    const key=JSON.stringify({objective:mission.objective,tasks:mission.tasks.map(({id,tool,input})=>({id,tool,input}))});
+    assert.equal(receiptFreshness(key,key).state,'current');
+    assert.equal(receiptFreshness(key,key+' ').state,'stale');
+    assert.equal(receiptFreshness(null,key).state,'none');
+    // A saved rehearsal run names its newest member exactly.
+    const demo=openMissionDemo(join(dir,'mission-demo.sqlite'),Date.now);
+    try{
+     const prepared=await demo.handle('prepare',{});
+     assert.equal(prepared.status,200);
+     const secondRun=await demo.handle('prepare',{});
+     assert.equal(secondRun.status,200);
+     const listed=await demo.handle('list',{});
+     assert.equal(listed.status,200);
+     assert.equal(listed.body.latestId,secondRun.body.id);
+     assert.deepEqual(listed.body.jobs.map(j=>j.id),[secondRun.body.id,prepared.body.id]);
+    }finally{demo.close();}
+   }
+   pass('mission-control-review-and-receipt-freshness',t);
   t=start();const benchmark=await compareRecordings(readFileSync(new URL('../examples/planning-replay.json',import.meta.url),'utf8'));assert.equal(benchmark.candidatePasses,8);assert.equal(benchmark.baselinePasses,7);assert.equal(benchmark.decision,'eligible-for-review');pass('synthetic-reasoning-regression',t);
   t=start();
   if(process.platform==='linux'){

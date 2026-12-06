@@ -65,12 +65,21 @@ The operator view follows the storage. `/api/operations/queue/cancellations` exp
 
 This does not close: the ledger records that a request was made and whether a process confirmed it, not who made it or why. There is still no authenticated actor, no remote termination and no independent trust anchor, so a writer with filesystem access can still forge a request or its acknowledgement. SQLite remains plaintext and single-file.
 
+## Third gap addressed after this review
+
+Mission Control had no browser acceptance at all. Review, cancellation and receipt inspection were covered only by HTTP tests against the endpoints, so nothing established that an operator could reach those controls with the keyboard, that the layout held at a phone width, or that a receipt on screen still belonged to the mission it appeared to describe. The background rehearsal panel had the same gap in a sharper form: the newest saved run was chosen by comparing creation timestamps with the identifier as a tie-break, so two runs prepared in the same clock tick had no exact newest member, and a reader could not tell which saved receipts were current.
+
+The queue now exposes its own creation order. `listByCreation` returns records in the order their rows were inserted, which is durable across restarts and cannot be reordered by a clock tie, and the mission demo API names the newest saved run as `latestId` beside the list. The Mission Control page states which mission the visible receipts belong to: while the objective, tool and payload still describe the approved mission the panel says so, and changing any input marks the receipts as belonging to an earlier mission. The rehearsal panel labels every saved run "latest run" or "earlier run" and keeps an earlier run's receipts readable while stating that they are not the latest one. The generic button minimum is 44 pixels so the primary controls meet a touch target.
+
+A real Chrome journey in `test/mission-control-browser.test.mjs` drives the local server at 1280 and 390 pixels wide: it reviews a manual mission, cancels it, reviews it again, approves it with the checkbox and inspects the verified receipts, activating every control with the keyboard, tabbing to the form fields, checking that the page and the results panel never scroll sideways, checking that the review controls are at least 44 pixels tall, and confirming the focus ring is a visible 3px outline. It then prepares two saved rehearsal runs, completes one with a separate worker process and selects the earlier run to confirm the labelling. The local release gate records a `mission-control-review-and-receipt-freshness` check over the same review, cancellation, receipt and newest-run semantics.
+
+This does not close: no screen-reader narration, contrast ratio, forced-colors or other-browser behaviour is measured, and the receipt freshness label is a presentation statement rather than a durable receipt store. The browser is headless Chrome only, the run is a single local operator, and the saved rehearsal runs still live in a plaintext SQLite file with no authenticated actor. Blueprint item 2, running cancellation and crash recovery in separate processes, remains open.
+
 ## Order of the next acceptance work
 
-1. Run a real browser from Mission Control through review, cancellation and receipt inspection. Include keyboard navigation, mobile width and stale receipt selection.
-2. Exercise running cancellation and crash recovery in separate processes. Observe worker termination, slot release and durable state before admitting replacement work.
-3. Run the existing inference acceptance on an approved local model. Record model digest, held-out task quality, elapsed time and failures alongside the deterministic replay baseline.
-4. Use those results in the release gates before connecting hosted identities or a live external system. Keep the Agent repository and Universe credentials separate.
+1. Exercise running cancellation and crash recovery in separate processes. Observe worker termination, slot release and durable state before admitting replacement work.
+2. Run the existing inference acceptance on an approved local model. Record model digest, held-out task quality, elapsed time and failures alongside the deterministic replay baseline.
+3. Use those results in the release gates before connecting hosted identities or a live external system. Keep the Agent repository and Universe credentials separate.
 
 ## Subsequent milestones
 

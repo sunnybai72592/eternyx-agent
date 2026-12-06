@@ -22,7 +22,14 @@ export function openMissionDemo(path,clock){
   if(!exact(body,keys)||(keys.includes('id')&&(typeof body.id!=='string'||!idPattern.test(body.id))))return error(400,'MISSION_DEMO_REQUEST_INVALID');
   try{
    if(action==='prepare')return ok(jobs.submit({eventId:'demo-'+randomUUID(),priority:sample.priority,graph:sample.graph}));
-   if(action==='list')return ok({jobs:jobs.list().filter(validRecord).sort((a,b)=>b.createdAt-a.createdAt||b.id.localeCompare(a.id)).map(({id,state,createdAt})=>({id,state,createdAt}))});
+    if(action==='list'){
+     // The newest run is named explicitly so a reader can tell an earlier
+     // run's record from the current one without comparing timestamps.
+     // Creation order is the queue's own insertion order, so two runs prepared
+     // in the same clock tick still have one exact newest member.
+     const records=jobs.listByCreation().filter(validRecord).reverse();
+     return ok({jobs:records.map(({id,state,createdAt})=>({id,state,createdAt})),latestId:records[0]?.id??null});
+    }
    const job=jobs.inspect(body.id);
    if(!validRecord(job))return error(404,'OBJECTIVE_DENIED');
    if(action==='inspect')return ok(job);
