@@ -92,8 +92,10 @@ What this does not close: the worker process is not sandboxed and runs with the 
 ## Order of the next acceptance work
 
 1. Run the existing inference acceptance on an approved local model. Record model digest, held-out task quality, elapsed time and failures alongside the deterministic replay baseline.
-2. Generate and review a real Supabase CLI migration for the supervised candidate, then rehearse it against a disposable PostgreSQL instance with a rollback plan. Do not apply the CI fixture to a hosted database.
+2. Review the generated Supabase CLI migration in `supabase/migrations/`, confirm the dedicated project reference `devnstkszrtftfvcunwo`, and rehearse it against a disposable PostgreSQL instance with the rollback plan in `supabase/rollback/`. Do not apply the CI fixture to a hosted database.
 3. Use those results in the release gates before connecting hosted identities or a live external system. Keep the Agent repository and Universe credentials separate.
+
+The migration generation and rehearsal that item 2 depends on now exist. `scripts/build-hosted-migration.mjs` generates `supabase/migrations/` and `supabase/rollback/` from the reviewed candidates in `db/`, so a candidate cannot reach a migration without review and the two cannot drift. `scripts/rehearse-hosted-migration.mjs` applies the migrations on a disposable instance, runs the read-only preflight in `db/hosted-preflight.sql`, rolls back, reapplies and checks the posture again; CI runs it against PostgreSQL 17 and the local release gate records `hosted-migration-apply-rollback-reapply`. The CI fixture is still never part of a migration, and no hosted database is touched. See `docs/hosted-migration.md`.
 
 ## Subsequent milestones
 

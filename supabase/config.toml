@@ -1,0 +1,55 @@
+# Supabase CLI configuration for the dedicated Eternyx Agent project.
+#
+# This project is NOT deployed by the repository and this file is not applied
+# automatically. It exists so that a reviewed migration can be produced and
+# rehearsed against a disposable database before any hosted authorization.
+#
+# Target project ref: devnstkszrtftfvcunwo (dedicated Agent project only).
+# Never point this configuration at an existing Universe project.
+project_id = "devnstkszrtftfvcunwo"
+
+[api]
+# Only the default public API surface is exposed. The Agent schemas are
+# private and are reached by the server, never by the browser.
+enabled = true
+port = 54321
+schemas = ["public", "graphql_public"]
+extra_search_path = ["public", "extensions"]
+max_rows = 1000
+
+[db]
+port = 54322
+major_version = 17
+
+[db.pooler]
+enabled = false
+
+[studio]
+enabled = false
+port = 54323
+
+[inbucket]
+enabled = false
+port = 54324
+
+[auth]
+# No provider is configured. Sign-in is handled by the server side identity
+# gateway and is not enabled by this repository.
+enabled = true
+site_url = "http://127.0.0.1:4173"
+additional_redirect_urls = []
+
+[auth.email]
+enable_signup = false
+double_confirm_changes = true
+enable_confirmations = true
+
+[storage]
+enabled = false
+
+[edge_runtime]
+enabled = false
+policy = "oneshot"
+
+[analytics]
+enabled = false

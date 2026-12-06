@@ -12,3 +12,9 @@ coverage/
 .eternyx/
 
 /dist-edge-preview/
+
+supabase/.branches/
+supabase/.temp/
+supabase/.env
+supabase/logs/
+supabase/volumes/

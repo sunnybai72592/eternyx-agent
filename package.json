@@ -24,6 +24,8 @@
     "accept:release-local": "node src/release-acceptance-cli.mjs",
     "governance": "node src/governance-cli.mjs",
     "autonomy": "node src/autonomy-cli.mjs",
-    "execution": "node src/execution-cli.mjs"
+    "execution": "node src/execution-cli.mjs",
+    "migrate:hosted": "node scripts/build-hosted-migration.mjs",
+    "rehearse:hosted": "node scripts/rehearse-hosted-migration.mjs"
   }
 }

@@ -46,6 +46,9 @@ Run `npm run web` and open http://127.0.0.1:4173 for a functional local mission 
 ## Hosted database preparation
 The dormant private PostgreSQL schema is a review candidate, not deployed. See [PostgreSQL foundation](docs/postgres-foundation.md). CI uses disposable PostgreSQL 17; no hosted project is modified.
 
+## Hosted migration and rollback rehearsal
+The supervised runtime and the account profile schema now have a generated Supabase CLI migration in `supabase/migrations/`, a matching rollback in `supabase/rollback/`, a read-only hosted preflight and a rehearsal that applies, rolls back and reapplies them on a disposable PostgreSQL instance. See [hosted migration](docs/hosted-migration.md). No migration has been applied to a hosted project and no API grant is enabled.
+
 ## Transactional lifecycle candidate
 Private, non-exposed PostgreSQL review, approval, one-time claim, revocation and terminal failure routines. See [lifecycle](docs/postgres-lifecycle.md). Not deployed or exposed.
 

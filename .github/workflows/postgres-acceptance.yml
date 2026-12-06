@@ -27,3 +27,24 @@ jobs:
           for script in db/ci-fixture.sql db/bootstrap-candidate.sql db/acceptance.sql db/lifecycle-candidate.sql db/lifecycle-acceptance.sql db/completion-candidate.sql db/completion-acceptance.sql db/account-candidate.sql db/account-acceptance.sql db/supervised-candidate.sql db/supervised-acceptance.sql; do
             docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d agent_ci < "$script"
           done
+
+  hosted-migration-rehearsal:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install a disposable PostgreSQL server
+        run: |
+          set -euo pipefail
+          sudo install -d /usr/share/postgresql-common/pgdg
+          sudo curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+          echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] http://apt.postgresql.org/pub/repos/apt $(. /etc/os-release && echo $VERSION_CODENAME)-pgdg main" | sudo tee /etc/apt/sources.list.d/pgdg.list > /dev/null
+          sudo apt-get update
+          sudo apt-get install -y postgresql-17
+      - name: Apply, roll back and reapply the hosted migration
+        run: node scripts/rehearse-hosted-migration.mjs

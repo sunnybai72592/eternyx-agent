@@ -7,6 +7,7 @@ import {startLocalWeb} from './local-web.mjs';
 import {openObjectiveQueue} from './objective-queue.mjs';
 import {superviseNext} from './objective-supervisor.mjs';
 import {buildPreview} from '../scripts/build-edge-preview.mjs';
+import {rehearse as rehearseHostedMigration} from '../scripts/rehearse-hosted-migration.mjs';
 import {compareRecordings} from './reasoning-benchmark.mjs';
 import {runComparisonConsole} from './comparison-console.mjs';
 import {acceptCognitiveLifecycle} from './cognitive-acceptance.mjs';
@@ -219,6 +220,14 @@ export async function acceptLocalRelease(){
      }finally{governed.close();}
     }pass('governed-local-execution',t);
    t=start();if(process.platform==='linux'){const specialist=await acceptSpecialistLifecycle(dir);assert.equal(specialist.state,'passed');assert.equal(specialist.checks.length,10);pass('persistent-specialist-operator-lifecycle',t);}else checks.push({id:'persistent-specialist-operator-lifecycle',state:'skipped',reason:'Linux local acceptance required'});
-  return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:false,hostedExecutionVerified:false,productionReady:false,externalActions:false};
+   t=start();{
+    // The hosted migration must apply, roll back and reapply on a disposable
+    // PostgreSQL instance. The rehearsal never touches a hosted project.
+    const rehearsal=rehearseHostedMigration();
+    if(rehearsal.status==='failed')assert.fail('hosted migration rehearsal failed: '+rehearsal.error+' '+(rehearsal.detail||''));
+    if(rehearsal.status==='skipped')checks.push({id:'hosted-migration-apply-rollback-reapply',state:'skipped',reason:rehearsal.reason});
+    else pass('hosted-migration-apply-rollback-reapply',t);
+   }
+   return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:false,hostedExecutionVerified:false,productionReady:false,externalActions:false};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}
 }
