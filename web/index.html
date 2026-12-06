@@ -55,9 +55,10 @@
 
 <section class="panel" id="release-detective" aria-labelledby="release-detective-title" hidden>
 <p class="eyebrow">RELEASE EVIDENCE</p><h2 id="release-detective-title">Release Detective</h2>
-<p>Compare two commits in a public GitHub repository. GitHub receives these three inputs. This never writes to GitHub, and deployment records don't prove what's live.</p>
+<p>Compare two commits in a GitHub repository. GitHub receives these three inputs. This never writes to GitHub, and deployment records don't prove what's live.</p>
+<p id="release-access">Public repositories only.</p>
 <form id="release-detective-form">
-<label for="release-repo">Public repository (owner/repo)</label><input id="release-repo" maxlength="140" autocomplete="off" required>
+<label for="release-repo">Repository (owner/repo)</label><input id="release-repo" maxlength="140" autocomplete="off" required>
 <label for="release-base">Base commit (40 characters)</label><input id="release-base" maxlength="40" pattern="[A-Fa-f0-9]{40}" autocomplete="off" required>
 <label for="release-head">Head commit (40 characters)</label><input id="release-head" maxlength="40" pattern="[A-Fa-f0-9]{40}" autocomplete="off" required>
 <label><input id="release-consent" type="checkbox" required> Send these exact inputs to GitHub for a read-only report</label>
