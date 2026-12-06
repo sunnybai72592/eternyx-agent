@@ -1,10 +1,11 @@
 import {closeSync,fstatSync,openSync,readSync,constants} from 'node:fs';
 import {setTimeout as delay} from 'node:timers/promises';
 import {openPrivateRuntimeQueue,runtimeScope,missionDemoScope} from './private-runtime-queue.mjs';
+import {superviseNext} from './objective-supervisor.mjs';
 
 const demo=process.env.ETERNYX_MISSION_DEMO==='1';
 const owner=demo?missionDemoScope:runtimeScope;
-const usage='Usage: npm run runtime -- submit <request.json> | inspect <id> | list | approve <id> | cancel <id> | recover | run --once | run --watch';
+const usage='Usage: npm run runtime -- submit <request.json> | inspect <id> | list | approve <id> | cancel <id> | recover | supervise | resume <id> | checkpoints <id> | run --once | run --watch';
 const idPattern=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const say=value=>console.log(JSON.stringify(value));
 const brief=entry=>({id:entry.id,state:entry.state,priority:entry.manifest.priority,expiresAt:entry.expiresAt,error:entry.error,
@@ -62,11 +63,11 @@ async function worker(q,watch){
 }
 async function command([name,arg,...extra]){
  if((!name||name==='--help')&&arg===undefined){console.log(usage);return;}
- const withId=['inspect','approve','cancel'].includes(name);
- if(extra.length||(!withId&&name!=='submit'&&name!=='run'&&!['list','recover'].includes(name))||
+ const withId=['inspect','approve','cancel','resume','checkpoints'].includes(name);
+ if(extra.length||(!withId&&name!=='submit'&&name!=='run'&&name!=='supervise'&&!['list','recover'].includes(name))||
     (withId&&!idPattern.test(arg??''))||(name==='submit'&&!arg)||
     (name==='run'&&!['--once','--watch'].includes(arg))||
-    (['list','recover'].includes(name)&&arg!==undefined))throw Error('INVALID_RUNTIME_COMMAND');
+    (['list','recover','supervise'].includes(name)&&arg!==undefined))throw Error('INVALID_RUNTIME_COMMAND');
  if(demo&&!['list','inspect','run','recover'].includes(name))throw Error('MISSION_DEMO_REQUIRES_WEB');
  if(process.platform!=='win32')process.umask(0o077);
  const store=openPrivateRuntimeQueue(process.env.ETERNYX_RUNTIME_QUEUE_PATH);
@@ -88,12 +89,25 @@ async function command([name,arg,...extra]){
    const result=review.state==='running'?q.requestCancellation(arg):q.cancel(arg);
    say(brief(result));
   }
-  if(name==='recover'){
-   console.error('Type MARK_EXPIRED_CLAIMS_INTERRUPTED to mark stale claims interrupted. Nothing will rerun.');
-   if(await typed()!=='MARK_EXPIRED_CLAIMS_INTERRUPTED')throw Error('RUNTIME_CONFIRMATION_DENIED');
-   say(q.recoverExpired());
-  }
-  if(name==='run')await worker(q,arg==='--watch');
+   if(name==='recover'){
+    console.error('Type MARK_EXPIRED_CLAIMS_INTERRUPTED to mark stale claims interrupted. Nothing will rerun.');
+    if(await typed()!=='MARK_EXPIRED_CLAIMS_INTERRUPTED')throw Error('RUNTIME_CONFIRMATION_DENIED');
+    say(q.recoverExpired());
+   }
+   if(name==='checkpoints')say(q.checkpoints(arg));
+   if(name==='resume'){
+    const review=q.inspect(arg);
+    if(review.state!=='interrupted')throw Error('OBJECTIVE_INACTIVE');
+    say(review);
+    console.error('Inspect the exact graph above. To resume only the missing tasks, type RESUME '+review.reviewHash);
+    const confirmation=await typed();
+    say(brief(q.resume({id:arg,reviewHash:review.reviewHash,confirmation})));
+   }
+   if(name==='supervise'){
+    const entry=await superviseNext(store,owner);
+    say(entry?brief(entry):{state:'idle'});
+   }
+   if(name==='run')await worker(q,arg==='--watch');
  }finally{store.close();}
 }
 

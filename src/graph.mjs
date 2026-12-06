@@ -54,16 +54,35 @@ function runWorker(task,timeoutMs,signal){
   }catch{finish('WORKER_START_FAILED');}
  });
 }
+// Checkpoints are previously verified task receipts. Each one is re-verified
+// against the reviewed task before it is trusted, so a tampered or stale
+// checkpoint fails closed instead of being replayed as evidence.
+export function validateCheckpoints(graph,checkpoints){
+ if(checkpoints===null||checkpoints===undefined)return {};
+ if(!exact(checkpoints,Object.keys(checkpoints))||Object.getPrototypeOf(checkpoints)!==Object.prototype)deny('INVALID_CHECKPOINT');
+ const byId=new Map(graph.tasks.map(t=>[t.id,t]));
+ for(const [id,value] of Object.entries(checkpoints)){
+  const task=byId.get(id);
+  if(!task||!exact(value,['receipt','threadId'])||!integer(value.threadId,1,Number.MAX_SAFE_INTEGER))deny('INVALID_CHECKPOINT');
+  if(!verifyLocalReceipt(task,value.receipt))deny('INVALID_CHECKPOINT');
+ }
+ return structuredClone(checkpoints);
+}
 // Trusted local, single-use graph. Approval covers dependency ordering and
 // exact inputs; Sentinel separately authorizes the complete tool manifest.
-export function createGraphSession(graph,{context,maxParallel=2,timeoutMs=5000,clock=Date.now}={}){
+export function createGraphSession(graph,{context,maxParallel=2,timeoutMs=5000,clock=Date.now,checkpoints=null,onTaskVerified=null}={}){
  if(!integer(maxParallel,1,4)||!integer(timeoutMs,1,30000))deny('INVALID_WORKER_LIMIT');
+ if(onTaskVerified!==null&&typeof onTaskVerified!=='function')deny('INVALID_WORKER_LIMIT');
  if(!exact(context,['actor','tenant','resource'])||!label(context.actor)||!label(context.tenant)||context.resource!=='local-compute')deny('INVALID_SCOPE');
  const owner=structuredClone(context),g=structuredClone(graph);
  validateGraph(g);
+ const loaded=validateCheckpoints(g,checkpoints);
  const manifest={objective:g.objective,tasks:g.tasks.map(plain)};
  const reviewHash=hash(g),sentinel=createSentinel({clock}),controller=new AbortController();
  const records=new Map(g.tasks.map(t=>[t.id,{id:t.id,state:'pending',receipt:null,threadId:null,error:null}]));
+ for(const [id,value] of Object.entries(loaded)){
+  const r=records.get(id);r.state='verified';r.receipt=structuredClone(value.receipt);r.threadId=value.threadId;
+ }
  let state='awaiting_review',grant=null,authorization=null,peakWorkers=0;
  const snapshot=()=>structuredClone({state,graph:g,reviewHash,authorization,peakWorkers,tasks:[...records.values()]});
  function approve(expectedHash,ttlMs=60000){
@@ -89,10 +108,13 @@ export function createGraphSession(graph,{context,maxParallel=2,timeoutMs=5000,c
   let failed=false;
   function start(t){
    const r=records.get(t.id);r.state='running';
-   const promise=runWorker(plain(t),timeoutMs,controller.signal).then(v=>{
-    if(controller.signal.aborted){r.state='cancelled';return;}
-    r.state='verified';r.receipt=v.receipt;r.threadId=v.threadId;
-   },e=>{
+    const promise=runWorker(plain(t),timeoutMs,controller.signal).then(async v=>{
+     if(controller.signal.aborted){r.state='cancelled';return;}
+     r.state='verified';r.receipt=v.receipt;r.threadId=v.threadId;
+     // The checkpoint callback is awaited so a verified task is durable before
+     // any dependent task is allowed to start.
+     if(onTaskVerified){try{await onTaskVerified(t.id,v.receipt,v.threadId);}catch(e){r.state='failed';r.error=e.message;failed=true;}}
+    },e=>{
     r.state=controller.signal.aborted?'cancelled':'failed';r.error=e.message;
     if(!controller.signal.aborted)failed=true;
    }).finally(()=>running.delete(t.id));

@@ -300,18 +300,19 @@ test('creation order lists records by insertion, so a clock tie cannot reorder r
  // The order survives a reopen, because it is the row's own insertion order.
  assert.deepEqual(reopen().scope(owner).listByCreation().map(r=>r.id),[first.id,second.id,third.id]);
 });
-test('schema 1 queues migrate to the cancellation ledger without losing objectives',t=>{
+test('older queues migrate forward without losing objectives',t=>{
  const {q,store,path,reopen}=fixture(t);
  const record=q.submit(req('migrate',1));
  store.close();
  const raw=new DatabaseSync(path);
  try{
-  raw.exec('DROP TABLE cancellations; PRAGMA user_version=1;');
+  raw.exec('DROP TABLE cancellations; DROP TABLE task_checkpoints; PRAGMA user_version=1;');
  }finally{raw.close();}
  const upgraded=reopen().scope(owner);
  assert.equal(upgraded.inspect(record.id).id,record.id);
  assert.equal(upgraded.cancellation(record.id),null);
  assert.equal(upgraded.listCancellations().length,0);
+ assert.deepEqual(upgraded.checkpoints(record.id),[]);
  const version=new DatabaseSync(path).prepare('PRAGMA user_version').get().user_version;
- assert.equal(version,2);
+ assert.equal(version,3);
 });
