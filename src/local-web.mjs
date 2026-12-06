@@ -7,11 +7,12 @@ import {createConversation,validateChatRequest} from './conversation.mjs';
 import {resolveSelectedMemory} from './contextual-memory.mjs';
 import {rankMemory,relatedMemory} from './memory-retrieval.mjs';
 import {createAccountPreview} from './account-preview.mjs';
+import {inspectRelease,renderRelease} from './release-detective.mjs';
 import {createOperations} from './operations-api.mjs';
 import {openMissionDemo} from './mission-demo-api.mjs';
 import {createEngineeringAPI} from './engineering-api.mjs';
 import {createSpecialistBrowser} from './specialist-browser.mjs';
-const assets=new Map([['/specialists',['specialists.html','text/html; charset=utf-8']],['/specialists.js',['specialists.js','text/javascript; charset=utf-8']],['/mission-demo.js',['mission-demo.js','text/javascript; charset=utf-8']],['/engineering',['engineering.html','text/html; charset=utf-8']],['/engineering.js',['engineering.js','text/javascript; charset=utf-8']],['/operations',['operations.html','text/html; charset=utf-8']],['/operations.js',['operations.js','text/javascript; charset=utf-8']],['/',['index.html','text/html; charset=utf-8']],['/app.js',['app.js','text/javascript; charset=utf-8']],['/presentation.js',['presentation.js','text/javascript; charset=utf-8']],['/history.js',['history.js','text/javascript; charset=utf-8']],['/workspace-shell.js',['workspace-shell.js','text/javascript; charset=utf-8']],['/account.js',['account.js','text/javascript; charset=utf-8']],['/account',['account.html','text/html; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
+const assets=new Map([['/release-detective.js',['release-detective.js','text/javascript; charset=utf-8']],['/specialists',['specialists.html','text/html; charset=utf-8']],['/specialists.js',['specialists.js','text/javascript; charset=utf-8']],['/mission-demo.js',['mission-demo.js','text/javascript; charset=utf-8']],['/engineering',['engineering.html','text/html; charset=utf-8']],['/engineering.js',['engineering.js','text/javascript; charset=utf-8']],['/operations',['operations.html','text/html; charset=utf-8']],['/operations.js',['operations.js','text/javascript; charset=utf-8']],['/',['index.html','text/html; charset=utf-8']],['/app.js',['app.js','text/javascript; charset=utf-8']],['/presentation.js',['presentation.js','text/javascript; charset=utf-8']],['/history.js',['history.js','text/javascript; charset=utf-8']],['/workspace-shell.js',['workspace-shell.js','text/javascript; charset=utf-8']],['/account.js',['account.js','text/javascript; charset=utf-8']],['/account',['account.html','text/html; charset=utf-8']],['/style.css',['style.css','text/css; charset=utf-8']]]);
 const exact=(v,keys)=>v&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const limit=65536;
@@ -21,7 +22,10 @@ function checkJsonShape(value){
  const stack=[[value,0]];let nodes=0;
  while(stack.length){const [v,depth]=stack.pop();if(++nodes>20000||depth>32)deny('JSON_COMPLEXITY_LIMIT');if(v&&typeof v==='object'){for(const key of Object.keys(v)){if(['__proto__','constructor','prototype'].includes(key))deny('JSON_KEY_DENIED');stack.push([v[key],depth+1]);}}}
 }
-export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,modelRouter=null,memoryStore=null,accountOptions=null,queueStore=null,cycleStore=null,engineeringEnabled=false,engineeringRegistry=null,engineeringPipelineAdapter=null,engineeringPipelineJournal=null,missionDemoPath=null,specialistPath=null}={}){
+export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,modelRouter=null,memoryStore=null,accountOptions=null,queueStore=null,cycleStore=null,engineeringEnabled=false,engineeringRegistry=null,engineeringPipelineAdapter=null,engineeringPipelineJournal=null,missionDemoPath=null,specialistPath=null,releaseDetectiveEnabled=false,releaseFetch=fetch}={}){
+ if(typeof releaseDetectiveEnabled!=='boolean'||typeof releaseFetch!=='function')deny('INVALID_RELEASE_DETECTIVE_CONFIG');
+ if(accountOptions!==null&&releaseDetectiveEnabled)deny('ACCOUNT_PREVIEW_ISOLATION');
+ let releaseBusy=false;
  if(missionDemoPath!==null&&(typeof missionDemoPath!=='string'||!missionDemoPath||clock!==Date.now))deny('INVALID_MISSION_DEMO_CONFIG');
  if(engineeringPipelineJournal!==null&&engineeringPipelineAdapter===null)deny('PIPELINE_JOURNAL_LOCKED');
  if(engineeringPipelineAdapter!==null&&!engineeringEnabled)deny('PIPELINE_LOCKED');
@@ -68,7 +72,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
     req.headers['sec-fetch-dest']==='document'&&req.headers['sec-fetch-user']==='?1';
   if(req.headers['sec-fetch-site']&&!['same-origin','none'].includes(req.headers['sec-fetch-site'])&&!userNavigation)return json(403,{error:'SITE_DENIED'});
   if(req.method==='GET'){
-   if(req.url==='/api/session')return json(200,{token,accountPreview:!!account,missionDemoEnabled:!!missionDemo,specialistsEnabled:!!specialists,engineeringEnabled:!account&&engineeringEnabled,mode:account?'account-preview':planner?'local-model':'local-manual',planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,tools:account?[]:['math.sum','text.stats','math.summary','text.find','data.columnTotals']});
+   if(req.url==='/api/session')return json(200,{token,releaseDetectiveEnabled,accountPreview:!!account,missionDemoEnabled:!!missionDemo,specialistsEnabled:!!specialists,engineeringEnabled:!account&&engineeringEnabled,mode:account?'account-preview':planner?'local-model':'local-manual',planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,tools:account?[]:['math.sum','text.stats','math.summary','text.find','data.columnTotals']});
    // Account preview mode serves only its own interface and shared stylesheet.
    const route=landing?(account?'/account':'/'):req.url;
    if(account&&!['/account','/account.js','/style.css'].includes(route))return json(404,{error:'NOT_FOUND'});
@@ -88,7 +92,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
   const specialistRoutes=['catalog','sources','list','preview','retain','inspect','assess','verify','execute','cancel','recover'].map(a=>'/api/specialists/'+a);
   if(specialistRoutes.includes(req.url)&&!specialists)return json(503,{error:'SPECIALIST_BROWSER_DISABLED'});
   const engineeringRoutes=['/api/engineering/status','/api/engineering/prepare','/api/engineering/prepare-relational','/api/engineering/prepare-upgrade','/api/engineering/prepare-project','/api/engineering/project-history','/api/engineering/select-project','/api/engineering/registry-list','/api/engineering/registry-history','/api/engineering/registry-inspect','/api/engineering/registry-compare','/api/engineering/registry-publish-preview','/api/engineering/registry-publish','/api/engineering/registry-checkpoint','/api/engineering/registry-restore-preview','/api/engineering/registry-restore','/api/engineering/pipeline-status','/api/engineering/pipeline-prepare','/api/engineering/pipeline-select','/api/engineering/pipeline-start','/api/engineering/pipeline-recover','/api/engineering/pipeline-journal','/api/engineering/pipeline-infer','/api/engineering/pipeline-validate','/api/engineering/pipeline-finalize','/api/engineering/pipeline-cancel','/api/engineering/pipeline-export','/api/engineering/execute','/api/engineering/cancel','/api/engineering/inspect','/api/engineering/export'];
-  if(!account&&missionDemoAction===null&&!specialistRoutes.includes(req.url)&&!engineeringRoutes.includes(req.url)&&!operationRoutes.includes(req.url)&&!['/api/review','/api/execute','/api/cancel','/api/plan','/api/chat','/api/memory/list','/api/memory/search','/api/memory/rank','/api/memory/related','/api/memory/save','/api/memory/remove'].includes(req.url))return json(404,{error:'NOT_FOUND'});
+  if(!account&&missionDemoAction===null&&!specialistRoutes.includes(req.url)&&!engineeringRoutes.includes(req.url)&&!operationRoutes.includes(req.url)&&!['/api/release-detective','/api/review','/api/execute','/api/cancel','/api/plan','/api/chat','/api/memory/list','/api/memory/search','/api/memory/rank','/api/memory/related','/api/memory/save','/api/memory/remove'].includes(req.url))return json(404,{error:'NOT_FOUND'});
   if(req.headers['content-type']!=='application/json')return json(415,{error:'CONTENT_TYPE_DENIED'});
   if(!/^\d+$/.test(req.headers['content-length']??''))return json(411,{error:'LENGTH_REQUIRED'});
   if(Number(req.headers['content-length'])>limit)return json(413,{error:'BODY_TOO_LARGE'});
@@ -97,6 +101,21 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
    for await(const chunk of req){size+=chunk.length;if(size>limit)deny('BODY_TOO_LARGE');chunks.push(chunk);}
    const body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
    checkJsonShape(body);
+   if(req.url==='/api/release-detective'){
+    if(!releaseDetectiveEnabled)return json(503,{error:'RELEASE_DETECTIVE_DISABLED'});
+    if(!exact(body,['repo','base','head','consent'])||body.consent!==true)return json(400,{error:'RELEASE_REVIEW_REQUIRED'});
+    if(releaseBusy)return json(409,{error:'RELEASE_DETECTIVE_BUSY'});
+    releaseBusy=true;
+    try{
+     const report=await inspectRelease(body,releaseFetch);
+     const {changes,checks,deployments}=report;
+     const partial=[changes,checks,deployments,...(deployments.records??[]).map(x=>x.statuses)].some(x=>x.state!=='observed'||x.possiblyTruncated);
+     const sources=[changes.url,...checks.runs?.map(x=>x.url)??[],...deployments.records?.map(x=>x.statuses.latestObserved?.source??x.statuses.source)??[]].filter(Boolean);
+     if(!res.destroyed)return json(200,{summary:renderRelease(report),partial,sources});
+    }catch{if(!res.destroyed)return json(400,{error:'INVALID_RELEASE_INPUT'});}
+    finally{releaseBusy=false;}
+    return;
+   }
    if(missionDemoAction!==null){const r=missionDemo.handle(missionDemoAction,body);return json(r.status,r.body);}
    if(account){const result=await account.handle(req.url,body);return json(result.status,result.body);}
    if(req.url.startsWith('/api/memory/')){
