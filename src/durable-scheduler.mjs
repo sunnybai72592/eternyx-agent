@@ -197,7 +197,23 @@ export function openDurableScheduler(path,{mode='locked',clock=Date.now,random=M
  // This report is for operator review; it never reopens a work item or
  // asserts that the underlying worker has stopped.
  function reconciliationStatus(){
-  return tx(()=>{const t=now();return {automaticRetry:false,reviewRequired:db.prepare("SELECT store,work_id,state,fence,attempts,last_error FROM work_items WHERE (state='leased' AND lease_until<=?) OR (state='pending' AND last_error='LEASE_EXPIRED') OR (state='dead' AND last_error='AMBIGUOUS_LEASE_EXPIRY') ORDER BY store,work_id").all(t)};});
+  return tx(()=>{
+   const t=now();
+   if(!verify().valid)deny('SCHEDULER_INTEGRITY_FAILED');
+   const rows=db.prepare("SELECT store,work_id,state,fence,attempts,last_error FROM work_items WHERE (state='leased' AND lease_until<=?) OR (state='pending' AND last_error='LEASE_EXPIRED') OR state='dead' ORDER BY store,work_id").all(t);
+   const recent=db.prepare("SELECT kind,detail FROM scheduler_events WHERE store=? AND work_id=? ORDER BY seq DESC LIMIT 2");
+   const reviewRequired=[];
+   for(const row of rows){
+    if(row.state!=='dead'){reviewRequired.push({...row,recoveryStage:'awaiting-quarantine',reconciliationHash:null});continue;}
+    const [head,previous]=recent.all(row.store,row.work_id);
+    const intent=head?.kind==='recovery_resume_intent'?JSON.parse(head.detail):null;
+    const quarantine=intent?previous:head;
+    const detail=quarantine&&JSON.parse(quarantine.detail);
+    if(!quarantine||!['lease_expired','dead_lettered'].includes(quarantine.kind)||detail?.reason!=='AMBIGUOUS_INTERRUPTION'||detail.fence!==row.fence)continue;
+    reviewRequired.push({...row,recoveryStage:intent?'intent-recorded':'awaiting-review',reconciliationHash:intent?.reconciliationHash??null});
+   }
+   return {automaticRetry:false,reviewRequired};
+  });
  }
  // Trusted local adapters are explicitly registered by the operator.
  // Only quarantined ambiguous work with a review-bound claim can be reviewed.
