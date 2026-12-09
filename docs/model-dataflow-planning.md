@@ -17,3 +17,11 @@ Structural validation does not establish semantic correctness or accuracy. Inspe
 ```sh
 node --test test/model-dataflow-planner.test.mjs
 ```
+
+## Adaptive decomposition and reviewed revision (v2)
+
+The preview now includes deterministic topology analysis over the validated plan: unique dependency edges, topological waves, graph depth, roots, terminal output tasks and each task's dependencies. It does not run tasks, predict output, or establish that a graph satisfies the natural-language objective.
+
+For a single explicit revision, use the same arguments with `--local-model-revise` instead of `--local-model-review`. The terminal shows the prior proposal, asks for bounded feedback, displays the objective and feedback to be sent to the same local model, and requires the exact `REVISE <previous proposal hash>`. The previous proposal is superseded before inference; a failed or unsupported revision cannot restore it. The revised objective is unchanged, and the previous plan and feedback are passed as data in bounded planning context. No new tools, execution authority, or automatic repair loop. A new event ID is derived from the old proposal hash and printed for subsequent review. Retention requires the new exact digest, then execution requires the separate existing durable review. Preview v2 binds the derived topology and revision lineage (previous proposal, feedback and context hashes); this provenance remains volatile, not part of the durable dataflow journal.
+
+The original mode still performs only one model call. Revision mode permits two attempts total. Existing pending and completed journal entries are unchanged. Synthetic tests cover actual local verified execution after independent approval, but no real-model revision acceptance or interactive PTY journey for the new mode has been run. No paid infrastructure, schema changes or production deployment.

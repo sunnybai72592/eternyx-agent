@@ -84,3 +84,81 @@ test('CLI refuses noninteractive model consent before creating a database or con
  const r=spawnSync(process.execPath,[cli,'--local-model-review','fixture:local',f.path,'one',file],{encoding:'utf8',input:'SEND_OBJECTIVE_TO_LOCAL_MODEL\n',timeout:10000});
  assert.equal(r.status,1);assert.match(r.stderr,/INTERACTIVE_APPROVAL_REQUIRED/);assert.equal(existsSync(f.path),false);
 });
+
+const revision=(p,feedback='Use separate literal tasks and combine their results',eventId='two')=>({eventId,previousEventId:p.manifest.eventId,proposalHash:p.proposalHash,feedback,confirmation:'REVISE '+p.proposalHash});
+test('topology is derived from validated dependencies even when input order is reversed',async t=>{
+ const f=fixture(t,async()=>JSON.stringify({status:'planned',tasks:tasks().reverse()}));
+ const p=await f.planner.propose(req()),a=p.manifest.analysis;
+ assert.equal(a.taskCount,3);assert.equal(a.dependencyCount,2);assert.equal(a.depth,2);
+ assert.deepEqual(a.waves,[['b','a'],['c']]);assert.deepEqual(a.outputs,['c']);assert.deepEqual(a.tasks[0].dependsOn,['a','b']);
+ a.waves[0].push('fake');assert.deepEqual(f.planner.inspect('one').manifest.analysis.waves,[['b','a'],['c']]);
+ assert.equal(existsSync(f.path),false);
+});
+test('revision requires exact consent and binds the same objective and prior plan to replacement',async t=>{
+ const seen=[];const f=fixture(t,async input=>{seen.push(input);return proposal();});
+ const p=await f.planner.propose(req());
+ await assert.rejects(f.planner.revise({...revision(p),confirmation:'yes'}),/REVISION_APPROVAL/);
+ assert.equal(f.router.status().calls,1);assert.equal(f.planner.inspect('one').state,'awaiting_retention');
+ const q=await f.planner.revise(revision(p));
+ assert.equal(seen[1].objective,p.manifest.objective);assert.deepEqual(JSON.parse(seen[1].context),{previousPlan:p.manifest.plan,feedback:revision(p).feedback});
+ assert.equal(q.manifest.revision.previousProposalHash,p.proposalHash);assert.equal(q.manifest.revision.previousEventId,'one');
+ assert.notEqual(q.proposalHash,p.proposalHash);assert.equal(f.planner.inspect('one').state,'superseded');
+ assert.throws(()=>f.planner.retain(retention(p),f.store),/INACTIVE/);
+ assert.equal(existsSync(f.path),false);assert.equal(q.executed,false);
+});
+test('revised valid graph is retained only under its new event and executes only after separate approval',async t=>{
+ let count=0;const f=fixture(t,async()=>{
+  if(++count===1)return proposal();
+  return JSON.stringify({status:'planned',tasks:[...tasks().slice(0,2),{id:'c',kind:'derived',tool:'math.summary',refs:[{taskId:'a',field:'sum'},{taskId:'b',field:'words'}]}]});
+ });
+ const p=await f.planner.propose(req()),q=await f.planner.revise(revision(p,'Report count, sum, minimum and maximum of the two intermediate results'));
+ assert.equal(q.manifest.analysis.tasks.at(-1).tool,'math.summary');
+ assert.throws(()=>f.planner.retain({...retention(q),proposalHash:p.proposalHash,confirmation:'RETAIN '+p.proposalHash},f.store),/RETENTION/);
+ const retained=f.planner.retain(retention(q),f.store);assert.equal(retained.state,'retained');
+ const store=f.store();try{
+  const pending=store.inspect('two');assert.equal(pending.state,'awaiting_review');assert.equal(pending.result,null);
+  const done=await store.execute({eventId:'two',reviewHash:pending.reviewHash,confirmation:'APPROVE '+pending.reviewHash});
+  assert.equal(done.state,'completed');assert.deepEqual(done.result.dataflowResult.tasks.at(-1).receipt.output,{count:2,sum:32,min:2,max:30});
+ }finally{store.close();}
+});
+for(const mode of ['invalid','unsupported','failure']){
+ test('revision '+mode+' never restores withdrawn proposal authority',async t=>{
+  let count=0;const f=fixture(t,async()=>{
+   if(++count===1)return proposal();
+   if(mode==='failure')throw Error('offline');
+   if(mode==='unsupported')return JSON.stringify({status:'unsupported',reason:'Cannot satisfy feedback'});
+   return JSON.stringify({status:'planned',tasks:[{id:'a',kind:'derived',tool:'math.sum',refs:[{taskId:'a',field:'sum'}]}]});
+  });
+  const p=await f.planner.propose(req());
+  if(mode==='unsupported')assert.equal((await f.planner.revise(revision(p))).state,'unsupported');
+  else await assert.rejects(f.planner.revise(revision(p)));
+  assert.equal(f.planner.inspect('one').state,'superseded');assert.throws(()=>f.planner.retain(retention(p),f.store),/INACTIVE/);
+  await assert.rejects(f.planner.revise(revision(p)),/EVENT_REPLAY/);
+  assert.equal(f.router.status().calls,2);assert.equal(existsSync(f.path),false);
+ });
+}
+test('expired and already retained proposals cannot be revised',async t=>{
+ let now=1000;const f=fixture(t,async()=>proposal(),{clock:()=>now});
+ const a=await f.planner.propose(req());now+=300000;await assert.rejects(f.planner.revise(revision(a)),/INACTIVE/);
+ const b=await f.planner.propose(req('three'));f.planner.retain(retention(b),f.store);
+ await assert.rejects(f.planner.revise(revision(b)),/INACTIVE/);assert.equal(f.router.status().calls,2);
+});
+test('revision shares model call budget and cannot replay existing event',async t=>{
+ const f=fixture(t,async()=>proposal(),{maxAttempts:2});
+ const p=await f.planner.propose(req());await assert.rejects(f.planner.revise(revision(p,'feedback','one')),/EVENT_REPLAY/);
+ const q=await f.planner.revise(revision(p));await assert.rejects(f.planner.revise(revision(q,'feedback','three')),/CAPACITY/);
+ assert.equal(f.planner.inspect('two').state,'awaiting_retention');assert.equal(f.router.status().calls,2);
+});
+test('oversized revision context is refused before withdrawing or contacting the model',async t=>{
+ const huge=Array.from({length:900},()=>123456);
+ const f=fixture(t,async()=>JSON.stringify({status:'planned',tasks:[{id:'a',kind:'literal',tool:'math.sum',input:{values:huge}}]}));
+ const p=await f.planner.propose(req());
+ await assert.rejects(f.planner.revise(revision(p)),/CONTEXT_LIMIT/);
+ assert.equal(f.planner.inspect('one').state,'awaiting_retention');assert.equal(f.router.status().calls,1);
+});
+test('revision CLI is opt-in and rejects noninteractive sessions before any persistence',t=>{
+ const f=fixture(t),file=join(f.dir,'objective.txt');writeFileSync(file,req().objective);
+ const cli=fileURLToPath(new URL('../src/model-dataflow-cli.mjs',import.meta.url));
+ const r=spawnSync(process.execPath,[cli,'--local-model-revise','fixture:local',f.path,'one',file],{encoding:'utf8',input:'SEND_OBJECTIVE_TO_LOCAL_MODEL\n',timeout:10000});
+ assert.equal(r.status,1);assert.match(r.stderr,/INTERACTIVE_APPROVAL_REQUIRED/);assert.equal(existsSync(f.path),false);
+});
