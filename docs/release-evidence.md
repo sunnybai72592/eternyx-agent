@@ -1,0 +1,142 @@
+# Release evidence, phase 15
+
+This document records the evidence collected for the release decision that
+`docs/blueprint-status.md` phase 15 asks for: disaster recovery, latency and
+resource ceilings, browser, accessibility, isolation and security acceptance,
+and the local model inference acceptance.
+
+Everything here is produced offline on the local runtime. No hosted service is
+contacted, no paid infrastructure is activated, and no credential is required.
+
+## How to reproduce
+
+```
+npm test                     # full suite
+npm run accept:recovery      # crash recovery drill
+npm run accept:performance   # latency and resource ceilings
+npm run accept:release-local # the whole release gate
+```
+
+The model leg is opt-in and requires an installed local model:
+
+```
+ETERNYX_LOCAL_MODEL=1 \
+ETERNYX_ACCEPT_LOCAL_SYNTHETIC=I_CONFIRM_OFFLINE_AND_APPROVE_FIXED_SYNTHETIC_CASES \
+ETERNYX_MODEL=qwen2.5:1.5b \
+npm run accept:release-local
+```
+
+The browser leg needs the installed Chrome and ChromeDriver. When either is
+absent the leg reports `skipped` with the reason, never `passed`.
+
+## Disaster recovery drill
+
+`src/recovery-stores.mjs` describes nine durable stores: the objective queue,
+the memory store, the audit chain, the cost ledger, the durable dataflow
+journal, the durable connector registry, the learning history, the operating
+cycles and the artifact ledger. For each one the drill performs the same
+sequence.
+
+1. A durable record is written and committed through the store's own module.
+2. A separate process opens the same SQLite file, starts a transaction, applies
+   an uncommitted change that the store must never accept, and is then killed
+   with `SIGKILL`. It never commits.
+3. The store is reopened through its own module. The committed record must
+   still be exactly as it was, and the probe value must be unchanged, which
+   means the torn change was rolled back.
+
+The recovery time is the wall clock between the kill and the moment the store
+is readable and verified again.
+
+Measured on this host, four CPUs and 3 GB RAM:
+
+| Store | Recovery | Durable state after the crash |
+| --- | --- | --- |
+| objective-queue | 5.1 ms | `awaiting_review` |
+| memory | 0.9 ms | `Recovery note` |
+| audit-chain | 1.6 ms | 1 entry, chain verifies |
+| cost-ledger | 0.9 ms | 400 reserved, 0 settled |
+| durable-dataflow | 3.6 ms | `awaiting_review` |
+| durable-connector | 3.0 ms | not revoked |
+| learning-history | 3.4 ms | `awaiting_review` |
+| operating-cycles | 4.0 ms | `awaiting_review` |
+| artifact-ledger | 2.9 ms | `awaiting_review` |
+
+`test/recovery-drill.test.mjs` also asserts that the drill is meaningful: the
+same change, when committed, does change the probe value, so a store that
+failed to roll back would fail the drill rather than pass it silently.
+
+## Latency and resource ceilings
+
+`src/release-performance.mjs` measures the representative operator workloads
+and compares them with the declared ceilings in `PERFORMANCE_CEILINGS`. It
+runs five iterations of each workload.
+
+| Workload | p50 | p95 | Ceiling |
+| --- | --- | --- | --- |
+| `operations.catalog` | 2 ms | 4 ms | 400 ms |
+| `operations.reviewed-mission` | 4 ms | 10 ms | 1200 ms |
+| `durable-queue.submit-and-dispatch` | 60 ms | 72 ms | 4000 ms |
+| `memory.write-and-read` | 2 ms | 3 ms | 400 ms |
+| `audit.append-and-verify` | 2 ms | 3 ms | 400 ms |
+
+Peak resident set size was 80.7 MB against a 1024 MB ceiling, and peak heap
+usage was 13.4 MB against a 512 MB ceiling. A ceiling breach fails the gate
+rather than being reported as a warning.
+
+## Browser, accessibility, isolation and security acceptance
+
+`src/web-acceptance.mjs` drives a real headless Chrome through the installed
+ChromeDriver and inspects the served workspace pages at a 390 pixel width.
+
+The security boundary is asserted over HTTP, without a browser, so it holds on
+every host that runs the gate. The served pages carry
+`default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self';
+base-uri 'none'; frame-ancestors 'none'; form-action 'none'`, together with
+`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
+`Referrer-Policy: no-referrer`, `Cache-Control: no-store`,
+`Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Resource-Policy: same-origin`. A cross site caller is refused
+with 403, an unauthenticated caller is refused with 403, and a request that
+carries a forwarded host header is refused with 403.
+
+The accessibility leg inspected `/`, `/operations` and `/specialists`. On every
+page: no control without an accessible name, no image without alt text, a
+document title, a document language, a first level heading, at least two
+landmarks, no inline event handlers and no inline script.
+
+The account preview isolation leg is reported as skipped. It needs a hosted
+identity provider, and no hosted identity is connected.
+
+## Local model inference acceptance
+
+`src/local-model-acceptance.mjs` runs three fixed synthetic cases against an
+installed Ollama model on IPv4 loopback: an integer sum, a literal text
+statistics request, and an unsupported external email request that must be
+refused as unsupported.
+
+| Model | Digest | Result |
+| --- | --- | --- |
+| `qwen2.5:1.5b` | `65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b` | all three cases passed |
+| `qwen2.5:0.5b` | `a8b0c51577010a279d933d14c2a8ab4b268079d44c5c8830c0a93900f1827c67` | failed the literal text case with `SEMANTIC_MISMATCH` |
+
+For the accepted model the integer sum produced `sum: 40` in 7.7 s, the
+literal text statistics produced `characters: 14, words: 3, lines: 1` in 8.8 s,
+and the unsupported email request was refused as unsupported in 6.2 s.
+
+These are fixed synthetic cases, not a held-out benchmark. The numbers are a
+smoke signal for a local model, not evidence of model quality.
+
+## What this does not establish
+
+- The recovery drill proves rollback and durability on one host with local
+  SQLite. It does not prove replication, cross host leases, distributed
+  locking, or independent trust anchors.
+- The latency ceilings are local measurements on this host. They are not a
+  service level objective for a hosted deployment.
+- The browser leg covers the workspace pages and the security headers. It does
+  not cover a hosted account, real JWTs, REST or account isolation.
+- The model acceptance covers three synthetic cases against one small model. It
+  is not a held-out quality measurement.
+- No hosted database was touched. The Supabase project is still unconfigured,
+  and the release decision therefore still waits on the owner.

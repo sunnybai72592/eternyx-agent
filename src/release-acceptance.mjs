@@ -18,9 +18,13 @@ import {receiptFreshness} from '../web/presentation.js';
 import {createAutonomyRuntime} from './autonomy-runtime.mjs';
 import {defineCommand} from './execution-runtime.mjs';
 import {randomBytes} from 'node:crypto';
+import {runRecoveryDrill} from './recovery-drill.mjs';
+import {measureReleasePerformance} from './release-performance.mjs';
+import {acceptWebBoundary} from './web-acceptance.mjs';
+import {runLocalModelAcceptance} from './local-model-acceptance.mjs';
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
- let queue=null,server=null,checks=[];
+ let queue=null,server=null,checks=[],modelEvaluated=false;
  const pass=(id,start)=>checks.push({id,state:'passed',durationMs:Math.round(performance.now()-start)});
  const start=()=>performance.now();
  try{
@@ -228,6 +232,43 @@ export async function acceptLocalRelease(){
     if(rehearsal.status==='skipped')checks.push({id:'hosted-migration-apply-rollback-reapply',state:'skipped',reason:rehearsal.reason});
     else pass('hosted-migration-apply-rollback-reapply',t);
    }
-   return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:false,hostedExecutionVerified:false,productionReady:false,externalActions:false};
+   t=start();{
+    // A crash during a write must never leave a partial record behind. Every
+    // durable store is killed mid transaction and must roll the torn change
+    // back while keeping the committed state readable.
+    const drill=await runRecoveryDrill();
+    assert.equal(drill.length,9);
+    for(const row of drill)assert.ok(row.recoveryMs<5000,`${row.name} recovery took ${row.recoveryMs}ms`);
+    pass('durable-store-crash-recovery',t);
+   }
+   t=start();{
+    // The operator workloads must stay inside the declared latency and
+    // resource ceilings, so a slow or heavy regression fails the gate.
+    const performance=await measureReleasePerformance();
+    if(performance.state==='failed')assert.fail('release performance ceiling exceeded: '+JSON.stringify(performance.violations));
+    pass('release-latency-and-resource-ceilings',t);
+   }
+   t=start();{
+    // The browser surfaces must be reachable by keyboard, name every control,
+    // and keep the declared security and origin isolation boundary.
+    const boundary=await acceptWebBoundary();
+    assert.equal(boundary.state,'passed');
+    pass('browser-accessibility-and-security-boundary',t);
+   }
+   t=start();{
+    // The local model acceptance runs only when an operator has installed a
+    // model and confirmed the offline synthetic cases. Without that
+    // confirmation the leg is reported as skipped, never as passed.
+    const enabled=process.env.ETERNYX_LOCAL_MODEL==='1';
+    const confirmed=process.env.ETERNYX_ACCEPT_LOCAL_SYNTHETIC==='I_CONFIRM_OFFLINE_AND_APPROVE_FIXED_SYNTHETIC_CASES';
+    if(!enabled||!confirmed||!process.env.ETERNYX_MODEL)checks.push({id:'local-model-synthetic-acceptance',state:'skipped',reason:'An operator must confirm the offline local model acceptance'});
+    else{
+     const report=await runLocalModelAcceptance({enabled:true,offlineConfirmed:true,model:process.env.ETERNYX_MODEL});
+     if(!report.passed)assert.fail('local model acceptance failed: '+JSON.stringify(report.cases));
+     modelEvaluated=true;
+     pass('local-model-synthetic-acceptance',t);
+    }
+   }
+   return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,hostedExecutionVerified:false,productionReady:false,externalActions:false};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}
 }

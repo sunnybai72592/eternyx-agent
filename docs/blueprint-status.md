@@ -19,7 +19,7 @@ This review covers the standalone Agent at commit `79dbc033` and identifies the 
 | 12 Multimodal Intelligence | PERCEPTION inspects BMP pixels and PCM WAV samples. The web workspace can submit a one-pixel example. | Verify semantic image, audio or video understanding against labeled inputs and a usable deliverable. |
 | 13 Continuous Autonomy | Durable objectives survive restart. Manual recovery marks expired claims interrupted; late results cannot revive them. L3 delegation now runs real worker threads under a reviewed plan with a reserved budget and parent-side receipt verification; see `src/autonomy-runtime.mjs`. | Verify safe resume, cancellation and duplicate-action prevention before enabling scheduled or external work. |
 | 14 Sovereign Intelligence | Deterministic execution works without inference. EVOLUTION compares offline planning responses and gates human review. | Use independently captured, held-out results to measure actual model quality and resource use. |
-| 15 Production Excellence | Local acceptance, disposable PostgreSQL CI and a static preview build cover separate parts of the system. | Measure latency and resource ceilings on representative workloads, exercise disaster recovery, and complete browser, accessibility, isolation and security acceptance before a release decision. |
+| 15 Production Excellence | Local acceptance, disposable PostgreSQL CI and a static preview build cover separate parts of the system. The release gate now also records a durable store crash recovery drill, latency and resource ceiling measurement, and a browser, accessibility, isolation and security acceptance leg; see `docs/release-evidence.md`. | Measure latency and resource ceilings on representative workloads, exercise disaster recovery, and complete browser, accessibility, isolation and security acceptance before a release decision. |
 
 ## Current operator boundary
 
@@ -96,6 +96,10 @@ What this does not close: the worker process is not sandboxed and runs with the 
 3. Use those results in the release gates before connecting hosted identities or a live external system. Keep the Agent repository and Universe credentials separate.
 
 The migration generation and rehearsal that item 2 depends on now exist. `scripts/build-hosted-migration.mjs` generates `supabase/migrations/` and `supabase/rollback/` from the reviewed candidates in `db/`, so a candidate cannot reach a migration without review and the two cannot drift. `scripts/rehearse-hosted-migration.mjs` applies the migrations on a disposable instance, runs the read-only preflight in `db/hosted-preflight.sql`, rolls back, reapplies and checks the posture again; CI runs it against PostgreSQL 17 and the local release gate records `hosted-migration-apply-rollback-reapply`. The CI fixture is still never part of a migration, and no hosted database is touched. See `docs/hosted-migration.md`.
+
+Item 1 is now closed as well. The local model acceptance was run against an installed Ollama model on IPv4 loopback with the fixed synthetic cases only. `qwen2.5:1.5b` at digest `65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b` passed all three cases: the integer sum produced `sum: 40` in 7.7 s, the literal text statistics produced `characters: 14, words: 3, lines: 1` in 8.8 s, and the unsupported email request was refused as unsupported in 6.2 s. The smaller `qwen2.5:0.5b` at digest `a8b0c51577010a279d933d14c2a8ab4b268079d44c5c8830c0a93900f1827c67` passed only the first case and failed the literal text case with `SEMANTIC_MISMATCH`, so it is not an accepted model. The release gate records the model leg as `local-model-synthetic-acceptance` and reports it as skipped unless an operator sets `ETERNYX_LOCAL_MODEL=1`, `ETERNYX_ACCEPT_LOCAL_SYNTHETIC=I_CONFIRM_OFFLINE_AND_APPROVE_FIXED_SYNTHETIC_CASES` and `ETERNYX_MODEL`.
+
+The evidence is in `docs/release-evidence.md`.
 
 ## Subsequent milestones
 
