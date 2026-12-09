@@ -84,3 +84,15 @@ the upstream cost is unknown. The command never retries. Inspect the provider's
 activity before repeating an ambiguous attempt. The printed report covers this
 one invocation. Shared quotas, production activation and customer traffic remain
 separate deployment work.
+
+### Offline review of the three Basic probe reports
+
+Save the JSON output of each staging invocation as UTF-8. Run
+`node scripts/basic-staging-review.mjs sum.json summary.json columns.json` to
+review the set. File order is arbitrary. You can supply fewer files to see
+which cases are missing. Exit code 0 means all three saved reports agree with
+the expected answers, independently checked local receipts and two reported zero
+costs per case. Exit code 1 indicates incomplete or inconsistent evidence and
+2 indicates unreadable or invalid input. Older reports without the verified
+answer return ANSWER_UNCONFIRMED if the other checks pass. Provider origin and
+billing require corroboration from the provider's own activity records.

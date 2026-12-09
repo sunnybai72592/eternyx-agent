@@ -4,15 +4,8 @@ import { parseToolCall } from './model-protocol.mjs';
 import { createAgentAuthorizer } from './agent-authorization.mjs';
 import { runVerifiedObjective } from './verified-objective.mjs';
 
-// Each case binds one registered tool to fixed synthetic inputs and a known answer.
-const cases = new Map([
-  ['sum', { objective: 'Sum [17,-4,9]', toolName: 'math.sum',
-    input: { values: [17,-4,9] }, expected: { sum: 22 } }],
-  ['summary', { objective: 'Summarize [8,-3,8,0]', toolName: 'math.summary',
-    input: { values: [8,-3,8,0] }, expected: { count: 4, sum: 13, min: -3, max: 8 } }],
-  ['columns', { objective: 'Total columns [[7,-4],[0,9],[-2,1]]', toolName: 'data.columnTotals',
-    input: { rows: [[7,-4],[0,9],[-2,1]] }, expected: { rowCount: 3, totals: [5,6] } }]
-]);
+import { getStagingCase } from './basic-staging-cases.mjs';
+
 const catalogUrl = 'https://openrouter.ai/api/v1/models/' + PROFILE.model + '/endpoints';
 
 async function readJson(fetcher, url, options = {}) {
@@ -36,8 +29,7 @@ async function readJson(fetcher, url, options = {}) {
 }
 
 export async function runBasicStagingProbe({ key, fetcher = fetch, caseId = 'sum' }) {
-  if (!cases.has(caseId)) throw Error('UNKNOWN_STAGING_CASE');
-  const { objective, toolName, input, expected } = cases.get(caseId);
+  const { objective, toolName, input, expected } = getStagingCase(caseId);
   const wireName = toolName.replace('.', '_');
   const args = JSON.stringify(input);
   if (typeof key !== 'string' || !key.trim()) throw Error('STAGING_KEY_REQUIRED');
@@ -91,5 +83,6 @@ export async function runBasicStagingProbe({ key, fetcher = fetch, caseId = 'sum
   };
   const run = await runVerifiedObjective(objective, { transport, authorizer: createAgentAuthorizer(), maxSteps: 2 });
   return { caseId, model: PROFILE.model, provider: PROFILE.providerSlug, objective, verified: run.objectiveVerified,
+    verifiedAnswer: run.objectiveVerified ? run.final.trim() : null,
     reason: run.reason ?? null, receipts: run.receipts, reportedCostPerAttempt: costs };
 }

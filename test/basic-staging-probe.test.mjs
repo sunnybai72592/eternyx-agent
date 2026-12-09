@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runBasicStagingProbe } from '../src/basic-staging-probe.mjs';
+import { reviewBasicStagingReports } from '../src/basic-staging-review.mjs';
 import { PROFILE, ENDPOINT } from '../src/openrouter-mock-transport.mjs';
 
 async function fixture({ cost = 0, wrongInput = false, wrongAnswer = false, unavailable = false, wrongProvider = false, caseId, wireName = 'math_sum', input = { values: [17,-4,9] }, answer = '{"sum":22}', wrongTool = false } = {}) {
@@ -39,6 +40,8 @@ async function fixture({ cost = 0, wrongInput = false, wrongAnswer = false, unav
 test('two zero-cost turns with an independently verified local receipt', async () => {
   const report = await fixture();
   assert.equal(report.verified, true);
+  const review = reviewBasicStagingReports([JSON.parse(JSON.stringify(report))]);
+  assert.equal(review.cases.find(c => c.caseId === report.caseId).status, 'CONSISTENT');
   assert.deepEqual(report.reportedCostPerAttempt, [0,0]);
   assert.equal(report.receipts.length, 1);
 });
@@ -62,6 +65,8 @@ for (const config of [
   const report = await fixture(config);
   assert.equal(report.caseId, config.caseId);
   assert.equal(report.verified, true);
+  const review = reviewBasicStagingReports([JSON.parse(JSON.stringify(report))]);
+  assert.equal(review.cases.find(c => c.caseId === report.caseId).status, 'CONSISTENT');
   assert.deepEqual(report.receipts[0].output, JSON.parse(config.answer));
   assert.deepEqual(report.reportedCostPerAttempt, [0,0]);
   for (const flag of ['wrongTool', 'wrongInput', 'wrongAnswer']) {
