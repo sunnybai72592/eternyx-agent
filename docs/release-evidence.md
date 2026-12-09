@@ -176,6 +176,20 @@ The check runs against local SQLite in the offline review mode. It is evidence
 about the registry's own behaviour, not about whether any candidate policy is a
 good idea.
 
+## Semantic memory and trajectory recall acceptance
+
+The local release gate records a `semantic-memory-and-trajectory-recall` check.
+It proves that a record is recalled by a query that shares no tokens with it,
+that the hit says the match was conceptual rather than lexical, that a query
+meaning nothing to the corpus returns nothing rather than a weak match, that
+the stored projection verifies against the stored body, that a recorded
+trajectory is recalled by objective similarity, and that the agent loop
+records what it actually did on a terminal run.
+
+The check runs entirely offline against local SQLite. It is evidence about the
+projection's own behaviour, not about whether a concept lexicon is the right
+one.
+
 ## What this does not establish
 
 - The scheduler acceptance proves fencing, classification and hash-chained
@@ -204,3 +218,9 @@ good idea.
   correct, that the gates are the right gates, or that an operator reviewing
   a candidate will notice a bad one. The gates reason only over the evidence
   fields the candidate supplies.
+- The semantic memory acceptance proves that a conceptual match is found where
+  a lexical one is impossible, that an unrelated query returns nothing, and
+  that the projection is verifiable against the stored body. It does not
+  prove that the fifteen-concept lexicon is a good one, that bag-of-concepts
+  matching handles negation, scope or word order, or that anything here
+  constitutes semantic understanding. `perception.semantic` stays locked.
