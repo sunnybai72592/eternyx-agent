@@ -40,13 +40,14 @@ const DEFAULT_SYSTEM = [
   'Be concise. Do not claim an action was performed unless a tool result says so.'
 ].join(' ');
 
-export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens = 1024, maxCalls = 32, allowedTools = null, system = DEFAULT_SYSTEM, ledger = null, runId = null, verifier = null, criteria = null } = {}) {
+export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens = 1024, maxCalls = 32, allowedTools = null, system = DEFAULT_SYSTEM, ledger = null, runId = null, verifier = null, criteria = null, trajectory = null } = {}) {
   if (!transport || typeof transport.complete !== 'function') deny('INVALID_TRANSPORT');
   if (!authorizer || typeof authorizer.authorize !== 'function') deny('INVALID_AUTHORIZER');
   if (ledger !== null && (typeof ledger.openRun !== 'function')) deny('INVALID_LEDGER');
   if (verifier !== null && typeof verifier.verify !== 'function') deny('INVALID_VERIFIER');
   if (verifier === null && criteria !== null) deny('INVALID_VERIFIER');
   if (verifier !== null && !Array.isArray(criteria)) deny('INVALID_VERIFIER');
+  if (trajectory !== null && typeof trajectory.recordTrajectory !== 'function') deny('INVALID_TRAJECTORY');
   if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 32) deny('INVALID_MAX_STEPS');
   if (!Number.isInteger(maxTokens) || maxTokens < 16 || maxTokens > 8192) deny('INVALID_MAX_TOKENS');
   if (!bounded(system, 10000)) deny('INVALID_SYSTEM_PROMPT');
@@ -84,6 +85,14 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
       if(verifier!==null&&status==='completed'){
         verification=await verifier.verify({objective,criteria,receipts,final});
         objectiveVerified=verification.objectiveVerified===true;
+      }
+      // The trajectory is optional and is recorded only for a terminal run.
+      // It records what was attempted and how it ended, so a later run of a
+      // similar objective can be answered from what actually happened.
+      if(trajectory!==null&&['completed','failed','incomplete'].includes(status)){
+        const steps=turns.flatMap(turn=>turn.calls.map(call=>({tool:call.tool,outcome:call.outcome})));
+        const outcome=status==='completed'?'completed':status==='failed'?'failed':status==='incomplete'?'incomplete':(refusals.length?'refused':'failed');
+        try{trajectory.recordTrajectory({objective,steps,outcome});}catch{}
       }
       return Object.freeze({status,...(reason?{reason}:{}),objective,turns:Object.freeze(turns),receipts:Object.freeze(receipts),refusals:Object.freeze(refusals),final,stepCount:turns.length,conversationComplete:status==='completed',objectiveVerified,evidence,...(verification?{verification:Object.freeze(verification)}:{}),...(runHandle?{ledger:Object.freeze(ledgerOutcomes.slice())}:{})});
     }
