@@ -1,3 +1,4 @@
+import { runVerifiedObjective } from './verified-objective.mjs';
 import { createOllamaTransport } from './ollama-transport.mjs';
 import { createOpenAICompatibleTransport } from './openai-compatible-transport.mjs';
 import { createAgentAuthorizer } from './agent-authorization.mjs';
@@ -17,11 +18,17 @@ import { openAgentMissionLedger } from './agent-mission-ledger.mjs';
 // every refusal.
 const deny = code => { throw new Error(code); };
 
-function readStdin() {
-  return new Promise(resolve => {
+function readStdin(strict) {
+  return new Promise((resolve, reject) => {
     let data = '';
     process.stdin.setEncoding('utf8');
-    process.stdin.on('data', chunk => { data += chunk; if (data.length > 65536) { data = data.slice(0, 65536); } });
+    process.stdin.on('data', chunk => {
+      data += chunk;
+      if (data.length > 65536) {
+        if (strict) reject(new Error('INVALID_OBJECTIVE'));
+        data = data.slice(0, 65536);
+      }
+    });
     process.stdin.on('end', () => resolve(data));
     process.stdin.on('error', () => resolve(''));
   });
@@ -31,7 +38,9 @@ async function main() {
   const args = process.argv.slice(2);
   const json = args.includes('--json');
   const objectiveArgs = args.filter(a => a !== '--json');
-  const objective = objectiveArgs.length > 0 ? objectiveArgs.join(' ') : (await readStdin()).trim();
+  const verify = objectiveArgs[0] === '--verify';
+  if (verify) objectiveArgs.shift();
+  const objective = objectiveArgs.length > 0 ? objectiveArgs.join(' ') : (await readStdin(verify)).trim();
   if (!objective) deny('INVALID_OBJECTIVE');
 
   const kind = process.env.ETERNYX_AGENT_TRANSPORT || 'ollama';
@@ -67,15 +76,17 @@ async function main() {
   const ledger = ledgerPath
     ? openAgentMissionLedger({ path: ledgerPath, scope: { actor: 'local-operator', tenant: 'local' } })
     : null;
-  const loop = createAgentLoop({
+  const options = {
     transport,
     authorizer,
     maxSteps: Number(process.env.ETERNYX_AGENT_MAX_STEPS || 8),
     ledger
-  });
+  };
 
   try {
-    const result = await loop.run(objective);
+    const result = verify
+      ? await runVerifiedObjective(objective, options)
+      : await createAgentLoop(options).run(objective);
     const payload = {
       ...result,
       digest: runDigest(result),
