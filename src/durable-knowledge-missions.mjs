@@ -95,6 +95,13 @@ function openDurableMissions(path,{mode='locked',memoryStore,cognitiveMemory,sco
      if(!columns.includes('last_error'))db.exec('ALTER TABLE mission_runs ADD COLUMN last_error TEXT;');
      if(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='mission_approvals'").get().n===0)
       db.exec("CREATE TABLE mission_approvals(event_id TEXT PRIMARY KEY REFERENCES mission_runs(event_id),review_hash TEXT NOT NULL,approved_at INTEGER NOT NULL) STRICT; CREATE TABLE mission_dead_letters(event_id TEXT PRIMARY KEY REFERENCES mission_runs(event_id),error TEXT NOT NULL,attempts INTEGER NOT NULL,created_at INTEGER NOT NULL) STRICT; CREATE INDEX mission_dead_letter_created ON mission_dead_letters(created_at);");
+     // Preserve legacy claims as in-flight, not newly approved or retryable.
+     const running=db.prepare("SELECT 1 FROM mission_runs WHERE state='running'").get();
+     if(running){
+      const t=clock(),last=db.prepare('SELECT last_ms FROM mission_meta WHERE id=1').get()?.last_ms;
+      if(!integer(t,0,Number.MAX_SAFE_INTEGER-TTL)||t<last)deny('INVALID_CLOCK');
+      db.prepare("UPDATE mission_runs SET lease_until=?,fence=1,attempts=1 WHERE state='running'").run(t+LEASE);
+     }
      db.exec('PRAGMA user_version=2;');
     }
    if(!same(parse(db.prepare('SELECT scope FROM mission_meta WHERE id=1').get()?.scope),owner))deny('DURABLE_KNOWLEDGE_SCOPE');
@@ -153,7 +160,9 @@ function openDurableMissions(path,{mode='locked',memoryStore,cognitiveMemory,sco
    }
    return rows;
   }
-  const publicView=({input,claimId,ownerPid,...r})=>structuredClone(r);
+  // The operator record is consumed by strict receipt verifiers. Scheduler
+  // bookkeeping is available through the approval, lease and dead-letter APIs.
+  const publicView=({eventId,manifest,reviewHash,state,result})=>structuredClone({eventId,manifest,reviewHash,state,result});
   function outcome(fn){const r=tx(fn);if(r.error)deny(r.error);return r.record;}
   // Record an approval durably. The approval is bound to the review hash, so
   // it can only ever authorise exactly the manifest that was reviewed.

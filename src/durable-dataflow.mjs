@@ -80,8 +80,8 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000,ran
      // Schema 5 adds claim fencing, attempt accounting, a lease and a
      // dead-letter ledger. Existing rows keep their meaning: they were never
      // retried, so their attempt count starts at zero and they have no dead
-     // letter. A row that was running when the queue was upgraded keeps its
-     // claim but is given a fresh lease period.
+     // letter. A legacy running row retains its claim and starts at attempt
+     // one with a valid fence and lease; it is not returned to the queue.
      const columns=db.prepare('PRAGMA table_info(dataflow_runs)').all().map(c=>c.name);
      if(!columns.includes('lease_until'))db.exec('ALTER TABLE dataflow_runs ADD COLUMN lease_until INTEGER;');
      if(!columns.includes('fence'))db.exec('ALTER TABLE dataflow_runs ADD COLUMN fence INTEGER NOT NULL DEFAULT 0;');
@@ -90,7 +90,12 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000,ran
      if(!columns.includes('last_error'))db.exec('ALTER TABLE dataflow_runs ADD COLUMN last_error TEXT;');
      if(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='dataflow_dead_letters'").get().n===0)
       db.exec("CREATE TABLE dataflow_dead_letters(event_id TEXT PRIMARY KEY REFERENCES dataflow_runs(event_id),error TEXT NOT NULL,attempts INTEGER NOT NULL,created_at INTEGER NOT NULL) STRICT; CREATE INDEX dataflow_dead_letter_created ON dataflow_dead_letters(created_at);");
-     db.prepare("UPDATE dataflow_runs SET lease_until=? WHERE state='running' AND lease_until IS NULL").run(clock()+LEASE);
+     const running=db.prepare("SELECT 1 FROM dataflow_runs WHERE state='running' AND lease_until IS NULL").get();
+     if(running){
+      const t=clock(),last=db.prepare('SELECT last_ms FROM dataflow_meta WHERE id=1').get()?.last_ms;
+      if(!int(t,0,Number.MAX_SAFE_INTEGER-TTL)||t<last)deny('INVALID_CLOCK');
+      db.prepare("UPDATE dataflow_runs SET lease_until=?,fence=1,attempts=1 WHERE state='running' AND lease_until IS NULL").run(t+LEASE);
+     }
      db.exec('PRAGMA user_version=5;');
     }
    if(db.prepare('PRAGMA foreign_key_check').all().length)deny('DURABLE_DATAFLOW_INTEGRITY');
