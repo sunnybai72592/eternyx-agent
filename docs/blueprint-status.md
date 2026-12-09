@@ -109,6 +109,16 @@ The documented detail is in `docs/objective-verification.md`. The release gate r
 
 What this does not close: the criteria are asserted by the operator and are not themselves verified, the bundled adjudicator settles only one explicit statement form and reasons about nothing, and a verdict is a statement about recorded evidence rather than about the world.
 
+## Seventh gap addressed after this review
+
+Four separate promotion paths in the runtime ended in a hard denial: `HYPOTHESIS_PROMOTION_LOCKED`, `GENERATION_PROMOTION_LOCKED`, `LEARNING_PROMOTION_LOCKED` and `EVOLUTION_PROMOTION_LOCKED`. Each subsystem gathered prospective evidence, reported `candidate_for_manual_review`, and then refused the promotion outright. Collecting evidence you are structurally forbidden to act on is not learning; it is a growing pile of unreviewed guesses.
+
+`src/policy-artifacts.mjs` is the governed alternative. A policy change is not a mutation of running behaviour and not an automatic consequence of a good score. It is a versioned artifact with a hash-chained append-only event record, an immutable version history, a rollback path, and a kind-specific acceptance gate that the evidence must pass before a candidate may be activated at all. A candidate that does not beat its baseline is refused by the system itself, before any operator sees it; activation then requires the exact typed confirmation `APPROVE <reviewHash>` over the candidate's own manifest, and a rollback is itself a recorded activation of an earlier version. The retry-policy kind is the sharpest case, because a widened retryable set is exactly the kind of change that makes a runtime look more reliable by making it retry more.
+
+The documented detail is in `docs/governed-policy-artifacts.md`. The release gate records the check as `governed-policy-promotion`, and `src/policy-artifacts-cli.mjs` lets an operator list candidates, inspect the active policy for a kind, read the event chain and check the effective retry policy.
+
+What this does not close: the gates reason only over the evidence fields the candidate supplies, so a candidate that presents flattering evidence still passes; the gates are the ones this review chose; and no hosted reviewer has yet looked at a real candidate. The registry is local SQLite on one host, and the four old promotion locks are still locked — this is an alternative path, not a replacement.
+
 ## Order of the next acceptance work
 
 1. Run the existing inference acceptance on an approved local model. Record model digest, held-out task quality, elapsed time and failures alongside the deterministic replay baseline.

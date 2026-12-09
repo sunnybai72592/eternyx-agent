@@ -28,6 +28,7 @@ import {runMission} from './mission-runner.mjs';
 import {createObjectiveVerifier,createToolEvidenceAdjudicator} from './objective-verifier.mjs';
 import {createAgentLoop} from './agent-loop.mjs';
 import {createAgentAuthorizer} from './agent-authorization.mjs';
+import {openPolicyArtifacts,effectiveRetryPolicy} from './policy-artifacts.mjs';
 import {randomBytes as randomBytesSecret} from 'node:crypto';
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
@@ -193,6 +194,44 @@ export async function acceptLocalRelease(){
     assert.equal(bare.reason,'NO_VERIFIED_RECEIPTS');
    }
    pass('objective-verification-against-receipts',t);
+   t=start();{
+    // Governed self-improvement. A policy change is a versioned artifact with
+    // a hash-chained record, not a mutation of running behaviour. The gate
+    // proves that a candidate which lost on the evidence can never be
+    // activated, that activation needs the exact typed review, that an
+    // earlier version can be rolled back, and that a retry policy may narrow
+    // the retryable set but never widen it.
+    const artifacts=openPolicyArtifacts(join(dir,'policy.sqlite'),{mode:'offline-review',scope:{actor:'release-operator',tenant:'local'}});
+    try{
+     const metrics={paired:10,candidateWins:8,candidateLosses:2,baselineError:100,candidateError:40};
+     const sourceHash='a'.repeat(64);
+     // A candidate that lost on the evidence is refused by the system itself.
+     const losing=artifacts.propose({kind:'hypothesis.rule',payload:{rule:'mean3'},evidence:{source:'learning-history',sourceHash,metrics:{...metrics,candidateWins:1,candidateLosses:9}}});
+     assert.equal(losing.gatePassed,false);
+     assert.throws(()=>artifacts.activate({id:losing.id,reviewHash:losing.reviewHash,confirmation:'APPROVE '+losing.reviewHash}),/POLICY_GATE_REFUSED/);
+     assert.equal(artifacts.active('hypothesis.rule'),null);
+     // A candidate that won is activated, and only with the exact review.
+     const winner=artifacts.propose({kind:'hypothesis.rule',payload:{rule:'mean3'},evidence:{source:'learning-history',sourceHash,metrics}});
+     assert.equal(winner.gatePassed,true);
+     assert.throws(()=>artifacts.activate({id:winner.id,reviewHash:winner.reviewHash,confirmation:'APPROVE'}),/POLICY_APPROVAL_REQUIRED/);
+     artifacts.activate({id:winner.id,reviewHash:winner.reviewHash,confirmation:'APPROVE '+winner.reviewHash});
+     assert.equal(artifacts.active('hypothesis.rule').version,winner.version);
+     // A retry policy may narrow the retryable set but never widen it.
+     const widened=artifacts.propose({kind:'retry.policy',payload:{maxAttempts:3,baseDelayMs:1000,maxDelayMs:30000,jitter:0.2,retryableCodes:['WORKER_CRASHED','POLICY_DENIED']},evidence:{source:'scheduler',sourceHash,metrics:{attempts:4}}});
+     assert.equal(widened.gatePassed,false);
+     assert.equal(widened.gateReason,'RETRYABLE_SET_WIDENED');
+     // An earlier version is still there and can be rolled back to.
+     const second=artifacts.propose({kind:'hypothesis.rule',payload:{rule:'median3'},evidence:{source:'learning-history',sourceHash,metrics}});
+     artifacts.activate({id:second.id,reviewHash:second.reviewHash,confirmation:'APPROVE '+second.reviewHash});
+     assert.equal(artifacts.active('hypothesis.rule').version,second.version);
+     artifacts.rollback({kind:'hypothesis.rule',version:winner.version,reviewHash:winner.reviewHash,confirmation:'ROLLBACK '+winner.reviewHash});
+     assert.equal(artifacts.active('hypothesis.rule').version,winner.version);
+     assert.equal(artifacts.verify().valid,true);
+     assert.ok(artifacts.events(50).some(e=>e.event==='activation_refused'));
+     assert.equal(effectiveRetryPolicy(artifacts).maxAttempts,3);
+    }finally{artifacts.close();}
+   }
+   pass('governed-policy-promotion',t);
    t=start();{
     // The supervised runtime runs the reviewed graph in a separate OS worker
     // process. A crash is ambiguous, so it interrupts, keeps the durable
