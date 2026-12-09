@@ -107,10 +107,68 @@ export function executeMission(m) {
 
 // Parent-side receipt verification for the fixed local worker runtime.
 export function verifyLocalReceipt(task,receipt){
-  const tool=registry.get(task?.tool);
-  return Boolean(tool && tool.validate(task.input) &&
-    exact(receipt,['taskId','tool','inputHash','outputHash','output','status']) &&
-    receipt.taskId===task.id && receipt.tool===task.tool && receipt.status==='verified' &&
-    receipt.inputHash===digest(task.input) && receipt.outputHash===digest(receipt.output) &&
-    tool.verify(task.input,receipt.output));
+ const tool=registry.get(task?.tool);
+ return Boolean(tool && tool.validate(task.input) &&
+   exact(receipt,['taskId','tool','inputHash','outputHash','output','status']) &&
+   receipt.taskId===task.id && receipt.tool===task.tool && receipt.status==='verified' &&
+   receipt.inputHash===digest(task.input) && receipt.outputHash===digest(receipt.output) &&
+   tool.verify(task.input,receipt.output));
+}
+
+// Machine-readable descriptions of the private registry. The registry stays
+// private: a caller can learn which tools exist and what shape their input
+// takes, but it still cannot introduce a program, an argument or a path.
+// This is what lets a model be told about the tools without being trusted to
+// define them.
+const TOOL_DESCRIPTIONS = Object.freeze({
+ 'text.stats': {
+   description:'Count characters, words and lines in a literal string.',
+   schema:{type:'object',properties:{text:{type:'string',description:'The literal text to measure.'}},required:['text'],additionalProperties:false}
+ },
+ 'math.sum': {
+   description:'Sum a bounded array of integers.',
+   schema:{type:'object',properties:{values:{type:'array',items:{type:'integer'},description:'Between 1 and 1000 integers.'}},required:['values'],additionalProperties:false}
+ },
+ 'math.summary': {
+   description:'Report count, sum, minimum and maximum of a bounded array of integers.',
+   schema:{type:'object',properties:{values:{type:'array',items:{type:'integer'},description:'Between 1 and 1000 integers.'}},required:['values'],additionalProperties:false}
+ },
+ 'text.find': {
+   description:'Count case-sensitive non-overlapping occurrences of a literal substring.',
+   schema:{type:'object',properties:{text:{type:'string',description:'The literal text to search.'},query:{type:'string',description:'The literal substring to count.'}},required:['text','query'],additionalProperties:false}
+ },
+ 'data.columnTotals': {
+   description:'Sum each column of a rectangular integer table.',
+   schema:{type:'object',properties:{rows:{type:'array',items:{type:'array',items:{type:'integer'}},description:'A rectangular table of at most 100 rows and 20 columns.'}},required:['rows'],additionalProperties:false}
+ }
+});
+export function toolCatalog(){
+ return Object.freeze(localPolicy.allowed.map(name=>{
+  const meta=TOOL_DESCRIPTIONS[name];
+  if(!meta) deny('TOOL_CATALOG_INCOMPLETE');
+  return Object.freeze({name,description:meta.description,inputSchema:Object.freeze({...meta.schema})});
+ }));
+}
+
+// Validate a proposed tool input without running anything. Model output is
+// untrusted data: a proposal is checked here before any authorization is
+// asked for, so an invalid proposal is rejected without ever consuming a
+// grant or reaching the registry.
+export function toolInputValid(name,input){
+ const tool=registry.get(name);
+ if(!tool||!localPolicy.allowed.includes(name)) return false;
+ try { return tool.validate(input)===true; } catch { return false; }
+}
+
+// Execute exactly one registered tool and return its verified receipt.
+// The caller supplies the tool name and input; the registry decides what is
+// actually run. A failed verification is a denial, never a partial result.
+export function runVerifiedTool(name,input,taskId='t1'){
+ const tool=registry.get(name);
+ if(!tool||!localPolicy.allowed.includes(name)) deny('TOOL_DENIED');
+ if(!id(taskId)) deny('INVALID_TASK');
+ if(!tool.validate(input)) deny('INVALID_INPUT');
+ const output=tool.run(input);
+ if(!tool.verify(input,output)) deny('VERIFICATION_FAILED');
+ return Object.freeze({taskId,tool:name,inputHash:digest(input),outputHash:digest(output),output,status:'verified'});
 }

@@ -1,0 +1,95 @@
+import { createOllamaTransport } from './ollama-transport.mjs';
+import { createOpenAICompatibleTransport } from './openai-compatible-transport.mjs';
+import { createAgentAuthorizer } from './agent-authorization.mjs';
+import { createAgentLoop, runDigest } from './agent-loop.mjs';
+
+// Local agent CLI.
+//
+// Two transports are supported and both are loopback-only:
+//   ETERNYX_AGENT_TRANSPORT=ollama       (default) uses the Ollama native
+//                                         /api/chat tool_calls shape.
+//   ETERNYX_AGENT_TRANSPORT=openai       uses the OpenAI-compatible
+//                                         /v1/chat/completions shape.
+//
+// The objective is read from argv or stdin. The run prints the full turn
+// record: every proposal, every authorization decision, every receipt and
+// every refusal.
+const deny = code => { throw new Error(code); };
+
+function readStdin() {
+  return new Promise(resolve => {
+    let data = '';
+    process.stdin.setEncoding('utf8');
+    process.stdin.on('data', chunk => { data += chunk; if (data.length > 65536) { data = data.slice(0, 65536); } });
+    process.stdin.on('end', () => resolve(data));
+    process.stdin.on('error', () => resolve(''));
+  });
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+  const json = args.includes('--json');
+  const objectiveArgs = args.filter(a => a !== '--json');
+  const objective = objectiveArgs.length > 0 ? objectiveArgs.join(' ') : (await readStdin()).trim();
+  if (!objective) deny('INVALID_OBJECTIVE');
+
+  const kind = process.env.ETERNYX_AGENT_TRANSPORT || 'ollama';
+  const model = process.env.ETERNYX_MODEL;
+  if (!model) deny('MODEL_REQUIRED');
+
+  let transport;
+  if (kind === 'ollama') {
+    transport = createOllamaTransport({
+      enabled: process.env.ETERNYX_LOCAL_MODEL === '1',
+      model,
+      port: Number(process.env.ETERNYX_MODEL_PORT || 11434),
+      timeoutMs: Number(process.env.ETERNYX_MODEL_TIMEOUT_MS || 120000)
+    });
+  } else if (kind === 'openai') {
+    transport = createOpenAICompatibleTransport({
+      enabled: process.env.ETERNYX_LOCAL_MODEL === '1',
+      model,
+      host: process.env.ETERNYX_MODEL_HOST || '127.0.0.1',
+      port: Number(process.env.ETERNYX_MODEL_PORT || 8080),
+      path: process.env.ETERNYX_MODEL_PATH || '/v1/chat/completions',
+      timeoutMs: Number(process.env.ETERNYX_MODEL_TIMEOUT_MS || 120000)
+    });
+  } else {
+    deny('UNKNOWN_TRANSPORT');
+  }
+
+  const authorizer = createAgentAuthorizer();
+  const loop = createAgentLoop({
+    transport,
+    authorizer,
+    maxSteps: Number(process.env.ETERNYX_AGENT_MAX_STEPS || 8)
+  });
+
+  const result = await loop.run(objective);
+  const payload = {
+    ...result,
+    digest: runDigest(result),
+    grants: authorizer.stats().grants
+  };
+  if (json) {
+    console.log(JSON.stringify(payload, null, 2));
+  } else {
+    console.log(`status: ${result.status}${result.reason ? ` (${result.reason})` : ''}`);
+    for (const turn of result.turns) {
+      console.log(`\nstep ${turn.step} [${turn.kind}]`);
+      if (turn.text) console.log(`  model: ${turn.text}`);
+      for (const call of turn.calls) {
+        console.log(`  call ${call.tool} -> ${call.outcome}${call.reason ? ` (${call.reason})` : ''}`);
+      }
+    }
+    if (result.final) console.log(`\nfinal: ${result.final}`);
+    console.log(`\nreceipts: ${result.receipts.length}  refusals: ${result.refusals.length}  grants: ${authorizer.stats().grants}`);
+    console.log(`digest: ${payload.digest}`);
+  }
+  process.exitCode = result.status === 'completed' ? 0 : 1;
+}
+
+main().catch(e => {
+  console.error(JSON.stringify({ status: 'failed', error: e instanceof Error ? e.message : 'UNKNOWN_ERROR' }));
+  process.exitCode = 2;
+});

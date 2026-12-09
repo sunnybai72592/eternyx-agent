@@ -1,0 +1,101 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  validateMessage, validateTurn, parseToolCall, toolDefinitions,
+  buildRequest, toolResultMessage
+} from '../src/model-protocol.mjs';
+
+test('a plain message carries exactly a role and content', () => {
+  assert.equal(validateMessage({ role: 'user', content: 'hello' }), true);
+  assert.throws(() => validateMessage({ role: 'user', content: 'hello', extra: 1 }), /INVALID_MESSAGE/);
+  assert.throws(() => validateMessage({ role: 'developer', content: 'x' }), /INVALID_MESSAGE_ROLE/);
+});
+
+test('a tool message must name the call it answers', () => {
+  assert.equal(validateMessage({ role: 'tool', content: '3', toolCallId: 'call_1', name: 'text.find' }), true);
+  assert.throws(() => validateMessage({ role: 'tool', content: '3', toolCallId: 'call_1' }), /INVALID_MESSAGE/);
+  assert.throws(() => validateMessage({ role: 'tool', content: '3', toolCallId: 'bad id', name: 'text.find' }), /INVALID_MESSAGE/);
+});
+
+test('a tool message may not carry a tool name with a path separator', () => {
+  assert.throws(() => validateMessage({ role: 'tool', content: '3', toolCallId: 'call_1', name: '../etc/passwd' }), /INVALID_MESSAGE/);
+  assert.throws(() => validateMessage({ role: 'tool', content: '3', toolCallId: 'call_1', name: 'a/b' }), /INVALID_MESSAGE/);
+});
+
+test('tool call arguments parse from an object or a JSON string', () => {
+  assert.deepEqual(parseToolCall({ id: 'call_1', name: 'math.sum', arguments: { values: [1, 2] } }).arguments, { values: [1, 2] });
+  assert.deepEqual(parseToolCall({ id: 'call_1', name: 'math.sum', arguments: '{"values":[1,2]}' }).arguments, { values: [1, 2] });
+});
+
+test('malformed tool arguments are denied rather than treated as empty', () => {
+  assert.throws(() => parseToolCall({ id: 'call_1', name: 'math.sum', arguments: 'not json' }), /INVALID_TOOL_ARGUMENTS/);
+  assert.throws(() => parseToolCall({ id: 'call_1', name: 'math.sum', arguments: '[1,2]' }), /INVALID_TOOL_ARGUMENTS/);
+  assert.throws(() => parseToolCall({ id: 'call_1', name: 'math.sum', arguments: 'null' }), /INVALID_TOOL_ARGUMENTS/);
+});
+
+test('a tool name may be dotted but never a path or a program', () => {
+  assert.equal(parseToolCall({ id: 'call_1', name: 'text.find', arguments: {} }).name, 'text.find');
+  assert.throws(() => parseToolCall({ id: 'call_1', name: '../../bin/sh', arguments: {} }), /INVALID_TOOL_CALL/);
+  assert.throws(() => parseToolCall({ id: 'call_1', name: 'rm -rf', arguments: {} }), /INVALID_TOOL_CALL/);
+  assert.throws(() => parseToolCall({ id: 'call_1', name: 'a/b', arguments: {} }), /INVALID_TOOL_CALL/);
+});
+
+// The grammar check above only constrains the SHAPE of a name. Whether a
+// name is actually registered is a separate question, answered by the
+// registry through the authorizer. A bare program name is grammatically
+// fine and is still refused, because it is not in the registry.
+test('a grammatically valid but unregistered name is refused at authorization', async () => {
+  const { createAgentAuthorizer } = await import('../src/agent-authorization.mjs');
+  const decision = createAgentAuthorizer().authorize({ id: 'call_1', name: 'sh', arguments: { cmd: 'id' } });
+  assert.equal(decision.decision, 'denied');
+  assert.equal(decision.reason, 'INVALID_TOOL_INPUT');
+});
+
+test('a turn accepts at most eight calls with unique ids', () => {
+  assert.equal(validateTurn({ text: null, toolCalls: [] }), true);
+  const call = { id: 'call_1', name: 'math.sum', arguments: { values: [1] } };
+  assert.equal(validateTurn({ text: 'x', toolCalls: [call] }), true);
+  assert.throws(() => validateTurn({ text: null, toolCalls: [call, { ...call }] }), /DUPLICATE_TOOL_CALL_ID/);
+  assert.throws(() => validateTurn({ text: null, toolCalls: Array.from({ length: 9 }, (_, i) => ({ ...call, id: `call_${i}` })) }), /TOO_MANY_TOOL_CALLS/);
+});
+
+test('a turn must be exactly a text and a call list', () => {
+  assert.throws(() => validateTurn({ text: null, toolCalls: [], extra: 1 }), /INVALID_TURN/);
+  assert.throws(() => validateTurn({ text: 5, toolCalls: [] }), /INVALID_TURN/);
+});
+
+test('tool definitions describe the catalog without extending it', () => {
+  const defs = toolDefinitions([
+    { name: 'math.sum', description: 'Sum integers.', inputSchema: { type: 'object' } }
+  ]);
+  assert.equal(defs.length, 1);
+  assert.equal(defs[0].name, 'math.sum');
+  assert.deepEqual(Object.keys(defs[0]).sort(), ['description', 'name', 'parameters']);
+});
+
+test('a request is bounded in every direction', () => {
+  const ok = buildRequest({
+    system: 'sys',
+    messages: [{ role: 'user', content: 'go' }],
+    tools: [],
+    maxTokens: 256
+  });
+  assert.equal(ok.messages.length, 1);
+  assert.throws(() => buildRequest({ system: 'sys', messages: [], tools: [], maxTokens: 1 }), /INVALID_MAX_TOKENS/);
+  assert.throws(() => buildRequest({ system: 'sys', messages: 'nope', tools: [], maxTokens: 256 }), /INVALID_MESSAGES/);
+  assert.throws(() => buildRequest({ system: 'x'.repeat(10001), messages: [], tools: [], maxTokens: 256 }), /INVALID_SYSTEM_PROMPT/);
+});
+
+test('a tool result is bound to the call that produced it', () => {
+  const call = { id: 'call_1', name: 'math.sum', arguments: { values: [1] } };
+  const msg = toolResultMessage(call, { sum: 1 });
+  assert.equal(msg.role, 'tool');
+  assert.equal(msg.toolCallId, 'call_1');
+  assert.equal(msg.name, 'math.sum');
+  assert.equal(validateMessage(msg), true);
+});
+
+test('an oversized tool result is refused', () => {
+  const call = { id: 'call_1', name: 'math.sum', arguments: { values: [1] } };
+  assert.throws(() => toolResultMessage(call, 'x'.repeat(70000)), /TOOL_RESULT_TOO_LARGE/);
+});
