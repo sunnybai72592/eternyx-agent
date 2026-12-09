@@ -3,6 +3,7 @@ import {mkdtempSync,rmSync} from 'node:fs';import {tmpdir} from 'node:os';import
 import {spawn,spawnSync} from 'node:child_process';import {DatabaseSync} from 'node:sqlite';
 import {once} from 'node:events';
 import {openObjectiveQueue} from '../src/objective-queue.mjs';
+import {runVerifiedTool} from '../src/core.mjs';
 const owner={actor:'owner',tenant:'local'},options={mode:'local-rehearsal'};
 const graph={objective:'Independent reviewed sums',tasks:[{id:'a',tool:'math.sum',input:{values:[2,3]},dependsOn:[]},{id:'b',tool:'math.sum',input:{values:[10,20]},dependsOn:['a']}]};
 const req=(eventId='e',priority=1)=>({eventId,priority,graph});
@@ -314,5 +315,65 @@ test('older queues migrate forward without losing objectives',t=>{
  assert.equal(upgraded.listCancellations().length,0);
  assert.deepEqual(upgraded.checkpoints(record.id),[]);
  const version=new DatabaseSync(path).prepare('PRAGMA user_version').get().user_version;
- assert.equal(version,3);
+ assert.equal(version,4);
+});
+
+test('a renewed lease keeps a live claim alive past its original deadline',t=>{
+ let time=1000;
+ const {q,reopen}=fixture(t,{clock:()=>time});
+ const record=q.submit(req('renew',1));
+ q.approve(approval(record));
+ const claim=q.claimNext();
+ assert.equal(claim.id,record.id);
+ assert.equal(claim.attempts,1);
+ // The lease is renewed by its holder, so the claim outlives one period.
+ time+=50000;
+ const renewed=q.renewLease({id:claim.id,token:claim.token});
+ assert.equal(renewed.leaseUntil,time+60000);
+ time+=50000;
+ assert.equal(reopen().scope(owner).recoverExpired().interrupted,0);
+ assert.equal(q.inspect(record.id).state,'running');
+ // A claim that was taken over cannot renew.
+ assert.throws(()=>q.renewLease({id:claim.id,token:'someone-else'}),/CLAIM_NOT_OWNED/);
+});
+test('a retryable failure before any work is retried, a terminal failure is dead-lettered',t=>{
+ let time=1000;
+ const {q}=fixture(t,{clock:()=>time,random:()=>0.5});
+ const record=q.submit(req('fail',1));
+ q.approve(approval(record));
+ const claim=q.claimNext();
+ // A transient failure before any task was verified may run again.
+ const retry=q.failAttempt({id:claim.id,token:claim.token,error:'WORKER_TRANSIENT'});
+ assert.equal(retry.retry,true);
+ assert.equal(retry.state,'approved');
+ assert.equal(q.inspect(record.id).state,'approved');
+ // The retry is not claimable until its backoff has elapsed.
+ assert.equal(q.claimNext(),null);
+ time=retry.nextAttemptAt;
+ const second=q.claimNext();
+ assert.equal(second.id,record.id);
+ assert.equal(second.attempts,2);
+ assert.equal(second.fence,2);
+ // A governance refusal is never retried.
+ const dead=q.failAttempt({id:second.id,token:second.token,error:'POLICY_DENIED'});
+ assert.equal(dead.retry,false);
+ assert.equal(dead.reason,'TERMINAL_FAILURE');
+ assert.equal(q.inspect(record.id).state,'failed');
+ assert.equal(q.deadLetters()[0].error,'TERMINAL_FAILURE');
+ assert.equal(q.deadLetters()[0].attempts,2);
+});
+test('a failure after partial work is never retried, because the work is ambiguous',t=>{
+ const {q}=fixture(t);
+ const record=q.submit(req('partial',1));
+ q.approve(approval(record));
+ const claim=q.claimNext();
+ // A verified checkpoint means a task really ran. The receipt is produced by
+ // the registry itself, so the checkpoint is evidence and not a hand-written
+ // claim about work that happened.
+ const receipt=runVerifiedTool('math.sum',{values:[2,3]},'a');
+ q.recordCheckpoint({id:claim.id,token:claim.token,taskId:'a',receipt,threadId:1});
+ const dead=q.failAttempt({id:claim.id,token:claim.token,error:'WORKER_TRANSIENT'});
+ assert.equal(dead.retry,false);
+ assert.equal(dead.reason,'PARTIAL_WORK_NOT_RETRYABLE');
+ assert.equal(q.deadLetters()[0].error,'PARTIAL_WORK_NOT_RETRYABLE');
 });
