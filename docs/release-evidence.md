@@ -146,6 +146,20 @@ that both verify.
 The check runs against local SQLite in the local rehearsal mode. It is a local
 durability and classification signal, not evidence of a hosted deployment.
 
+## Whole-objective verification acceptance
+
+The local release gate records an `objective-verification-against-receipts`
+check. It proves that a criterion satisfied by a verified receipt produces a
+`verified` verdict, that a receipt contradicting the criterion produces
+`not_verified`, that a criterion the adjudicator cannot settle produces
+`insufficient_evidence` rather than a pass, that a criterion list larger than
+the adjudication budget is refused before a single adjudication is spent, and
+that a run with no verified receipts is refused for the same reason.
+
+The check runs entirely offline against the local deterministic adjudicator. It
+is evidence about the verifier's own behaviour, not about the quality of any
+model's judgement.
+
 ## What this does not establish
 
 - The scheduler acceptance proves fencing, classification and hash-chained
@@ -162,3 +176,8 @@ durability and classification signal, not evidence of a hosted deployment.
   is not a held-out quality measurement.
 - No hosted database was touched. The Supabase project is still unconfigured,
   and the release decision therefore still waits on the owner.
+- The objective verification acceptance proves the verifier's three verdicts,
+  its hard adjudication budget and its refusal to treat absent evidence as a
+  pass. It does not prove that any reviewed criteria are the right criteria,
+  and it does not use a model adjudicator: the bundled one settles only one
+  explicit statement form.

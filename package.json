@@ -27,6 +27,7 @@
     "accept:performance": "node src/release-performance-cli.mjs",
     "governance": "node src/governance-cli.mjs",
     "scheduler": "node src/mission-scheduler-cli.mjs",
+    "verify:objective": "node src/objective-verifier-cli.mjs",
     "autonomy": "node src/autonomy-cli.mjs",
     "execution": "node src/execution-cli.mjs",
     "migrate:hosted": "node scripts/build-hosted-migration.mjs",

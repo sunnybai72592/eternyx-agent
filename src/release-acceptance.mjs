@@ -25,6 +25,9 @@ import {runLocalModelAcceptance} from './local-model-acceptance.mjs';
 import {openDurableScheduler} from './durable-scheduler.mjs';
 import {openAgentMissionLedger} from './agent-mission-ledger.mjs';
 import {runMission} from './mission-runner.mjs';
+import {createObjectiveVerifier,createToolEvidenceAdjudicator} from './objective-verifier.mjs';
+import {createAgentLoop} from './agent-loop.mjs';
+import {createAgentAuthorizer} from './agent-authorization.mjs';
 import {randomBytes as randomBytesSecret} from 'node:crypto';
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
@@ -144,6 +147,52 @@ export async function acceptLocalRelease(){
     assert.equal(missionReport.schedulerValid,true);
    }
    pass('durable-mission-scheduler-crash-and-retry',t);
+   t=start();{
+    // Whole-objective verification. A receipt proves one deterministic
+    // action; the objective is only fulfilled when every reviewed criterion
+    // is met by the recorded evidence. The gate proves the three outcomes
+    // that matter: a real pass, a contradiction, and an honest refusal to
+    // pass when the evidence is absent.
+    const scope={actor:'release-operator',tenant:'local'};
+    const verifier=createObjectiveVerifier({mode:'offline-rehearsal',scope,adjudicator:createToolEvidenceAdjudicator(),maxAdjudications:2});
+    const script=turns=>{const calls=[];return{async complete(request){calls.push(request);return turns[Math.min(calls.length-1,turns.length-1)];}};};
+    const good=await createAgentLoop({
+     transport:script([{text:null,toolCalls:[{id:'call_1',name:'math.sum',arguments:{values:[2,3,5]}}]},{text:'The sum is 10.',toolCalls:[]}]),
+     authorizer:createAgentAuthorizer(),verifier,
+     criteria:[{id:'sum',statement:'tool:math.sum.sum == 10'}]
+    }).run('add 2, 3 and 5');
+    assert.equal(good.objectiveVerified,true);
+    assert.equal(good.verification.state,'verified');
+    assert.equal(good.verification.met,1);
+    // A receipt that contradicts the criterion is not a pass.
+    const wrong=await createAgentLoop({
+     transport:script([{text:null,toolCalls:[{id:'call_1',name:'math.sum',arguments:{values:[1,1]}}]},{text:'done',toolCalls:[]}]),
+     authorizer:createAgentAuthorizer(),verifier,
+     criteria:[{id:'sum',statement:'tool:math.sum.sum == 10'}]
+    }).run('add 1 and 1');
+    assert.equal(wrong.objectiveVerified,false);
+    assert.equal(wrong.verification.state,'not_verified');
+    // A criterion the evidence cannot settle is insufficient, never a pass.
+    const vague=await createAgentLoop({
+     transport:script([{text:null,toolCalls:[{id:'call_1',name:'math.sum',arguments:{values:[2,3,5]}}]},{text:'done',toolCalls:[]}]),
+     authorizer:createAgentAuthorizer(),verifier,
+     criteria:[{id:'sum',statement:'the answer is correct'}]
+    }).run('add 2, 3 and 5');
+    assert.equal(vague.objectiveVerified,false);
+    assert.equal(vague.verification.state,'insufficient_evidence');
+    assert.equal(vague.verification.reason,'ADJUDICATOR_INCONCLUSIVE');
+    // A budget too small to adjudicate every criterion refuses the whole
+    // request rather than adjudicating part of it.
+    const exhausted=await verifier.verify({objective:'add 2, 3 and 5',criteria:[{id:'a',statement:'tool:math.sum.sum == 10'},{id:'b',statement:'tool:math.sum.sum == 10'},{id:'c',statement:'tool:math.sum.sum == 10'}],receipts:[{taskId:'t1',tool:'math.sum',status:'verified',output:{sum:10}}],final:'done'});
+    assert.equal(exhausted.state,'insufficient_evidence');
+    assert.equal(exhausted.reason,'ADJUDICATION_BUDGET_EXHAUSTED');
+    assert.equal(exhausted.objectiveVerified,false);
+    // No receipts is no evidence.
+    const bare=await verifier.verify({objective:'add 2, 3 and 5',criteria:[{id:'a',statement:'tool:math.sum.sum == 10'}],receipts:[],final:'done'});
+    assert.equal(bare.state,'insufficient_evidence');
+    assert.equal(bare.reason,'NO_VERIFIED_RECEIPTS');
+   }
+   pass('objective-verification-against-receipts',t);
    t=start();{
     // The supervised runtime runs the reviewed graph in a separate OS worker
     // process. A crash is ambiguous, so it interrupts, keeps the durable

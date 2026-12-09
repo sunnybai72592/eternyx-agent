@@ -40,10 +40,13 @@ const DEFAULT_SYSTEM = [
   'Be concise. Do not claim an action was performed unless a tool result says so.'
 ].join(' ');
 
-export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens = 1024, maxCalls = 32, allowedTools = null, system = DEFAULT_SYSTEM, ledger = null, runId = null } = {}) {
+export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens = 1024, maxCalls = 32, allowedTools = null, system = DEFAULT_SYSTEM, ledger = null, runId = null, verifier = null, criteria = null } = {}) {
   if (!transport || typeof transport.complete !== 'function') deny('INVALID_TRANSPORT');
   if (!authorizer || typeof authorizer.authorize !== 'function') deny('INVALID_AUTHORIZER');
   if (ledger !== null && (typeof ledger.openRun !== 'function')) deny('INVALID_LEDGER');
+  if (verifier !== null && typeof verifier.verify !== 'function') deny('INVALID_VERIFIER');
+  if (verifier === null && criteria !== null) deny('INVALID_VERIFIER');
+  if (verifier !== null && !Array.isArray(criteria)) deny('INVALID_VERIFIER');
   if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 32) deny('INVALID_MAX_STEPS');
   if (!Number.isInteger(maxTokens) || maxTokens < 16 || maxTokens > 8192) deny('INVALID_MAX_TOKENS');
   if (!bounded(system, 10000)) deny('INVALID_SYSTEM_PROMPT');
@@ -68,9 +71,21 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
     // becomes a fenced work item in the shared durable scheduler.
     const runHandle = ledger ? ledger.openRun(runId ?? undefined) : null;
     const ledgerOutcomes = [];
-    function result(status,reason=null) {
+    // The verifier is optional and only ever consulted once the conversation
+    // is complete. Without it the loop keeps its historical behaviour and
+    // never claims the objective was fulfilled: receipts prove individual
+    // actions, not the whole objective. With it, the reviewed criteria are
+    // adjudicated against the recorded receipts and the verdict replaces the
+    // flat flag. An inconclusive verdict stays inconclusive.
+    async function result(status,reason=null){
       const evidence=refusals.length?'contains-refusals':receipts.length?'verified-tool-receipts':'no-tool-evidence';
-      return Object.freeze({status,...(reason?{reason}:{}),objective,turns:Object.freeze(turns),receipts:Object.freeze(receipts),refusals:Object.freeze(refusals),final,stepCount:turns.length,conversationComplete:status==='completed',objectiveVerified:false,evidence,...(runHandle?{ledger:Object.freeze(ledgerOutcomes.slice())}:{})});
+      let objectiveVerified=false;
+      let verification=null;
+      if(verifier!==null&&status==='completed'){
+        verification=await verifier.verify({objective,criteria,receipts,final});
+        objectiveVerified=verification.objectiveVerified===true;
+      }
+      return Object.freeze({status,...(reason?{reason}:{}),objective,turns:Object.freeze(turns),receipts:Object.freeze(receipts),refusals:Object.freeze(refusals),final,stepCount:turns.length,conversationComplete:status==='completed',objectiveVerified,evidence,...(verification?{verification:Object.freeze(verification)}:{}),...(runHandle?{ledger:Object.freeze(ledgerOutcomes.slice())}:{})});
     }
 
     for (let step = 0; step < maxSteps; step++) {
@@ -79,10 +94,10 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
         const request = buildRequest({ system, messages, tools, maxTokens });
         turn = snapshotTurn(await transport.complete(request));
       } catch (e) {
-        return result('failed',e instanceof Error ? e.message : 'TRANSPORT_FAILED');
+        return await result('failed',e instanceof Error ? e.message : 'TRANSPORT_FAILED');
       }
-      if(turn.toolCalls.some(c=>seenIds.has(c.id))) return result('failed','DUPLICATE_TOOL_CALL_ID');
-      if(proposedCount+turn.toolCalls.length>maxCalls) return result('incomplete','CALL_LIMIT_REACHED');
+      if(turn.toolCalls.some(c=>seenIds.has(c.id))) return await result('failed','DUPLICATE_TOOL_CALL_ID');
+      if(proposedCount+turn.toolCalls.length>maxCalls) return await result('incomplete','CALL_LIMIT_REACHED');
       for(const c of turn.toolCalls) seenIds.add(c.id);
       proposedCount+=turn.toolCalls.length;
 
@@ -97,9 +112,9 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
       if (turn.toolCalls.length === 0) {
         record.kind = 'final';
         turns.push(Object.freeze(record));
-        if(!turn.text?.trim()) return result('failed','EMPTY_FINAL_ANSWER');
+        if(!turn.text?.trim()) return await result('failed','EMPTY_FINAL_ANSWER');
         final=turn.text;
-        return result('completed');
+        return await result('completed');
       }
 
       record.kind = 'tool';
@@ -177,7 +192,7 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
 
     // The step ceiling was reached without a final answer. The work done so
     // far is still reported; the run is not silently successful.
-    return result('incomplete','STEP_LIMIT_REACHED');
+    return await result('incomplete','STEP_LIMIT_REACHED');
   }
 
   return Object.freeze({ run, tools, maxSteps, maxCalls });
@@ -195,6 +210,7 @@ export function runDigest(result) {
     refusals: result.refusals,
     final: result.final,
     reason: result.reason ?? null,
-    objectiveVerified: result.objectiveVerified ?? false
+    objectiveVerified: result.objectiveVerified ?? false,
+    verificationHash: result.verification?.verificationHash ?? null
   });
 }

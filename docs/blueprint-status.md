@@ -99,6 +99,16 @@ The same semantics exist as a review-only PostgreSQL candidate in `db/scheduler-
 
 What this does not close: the local ledger is plaintext SQLite on one host with no independent trust anchor, the candidate has not been applied to any hosted database, there is no cross-host lease or distributed lock, and the PostgreSQL canonical digest is not interchangeable with the local rehearsal digest.
 
+## Sixth gap addressed after this review
+
+The agent loop proved that each individual tool call was authorised and that each receipt was verified, and then reported `objectiveVerified: false` for every run, forever. Receipts are per-action evidence; the objective is a whole-objective claim. The runtime had no way to say anything about the second, so it said nothing, which was the honest behaviour but not a capability.
+
+`src/objective-verifier.mjs` makes the whole-objective claim possible without making it cheap. The operator states the acceptance criteria before the run, so the agent cannot invent the bar it is judged against. A trusted adjudicator scores each criterion against the recorded receipts and may answer `unknown`. The verdict has three states and no fourth: `verified`, `not_verified`, and `insufficient_evidence`. An unknown criterion is never rounded up to a pass, absent receipts are never read as a pass, and the adjudication budget is checked before the first adjudication is spent, so a request that cannot be fully adjudicated is refused rather than partially answered. The agent loop now derives `objectiveVerified` from that verdict and folds it into the run digest, and the synthetic intelligence rehearsal reports a real verdict instead of a hardcoded `false`.
+
+The documented detail is in `docs/objective-verification.md`. The release gate records the check as `objective-verification-against-receipts`, and `src/objective-verifier-cli.mjs` lets an operator verify a recorded run against a reviewed criteria file.
+
+What this does not close: the criteria are asserted by the operator and are not themselves verified, the bundled adjudicator settles only one explicit statement form and reasons about nothing, and a verdict is a statement about recorded evidence rather than about the world.
+
 ## Order of the next acceptance work
 
 1. Run the existing inference acceptance on an approved local model. Record model digest, held-out task quality, elapsed time and failures alongside the deterministic replay baseline.
