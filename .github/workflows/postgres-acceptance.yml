@@ -38,6 +38,17 @@ jobs:
           done
           bash db/quota-rehearsal-concurrency.sh
 
+      - name: Rehearse rollback-only quota installation with restricted installer
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d agent_ci < db/quota-hosted-installer-fixture.sql
+          for attempt in 1 2; do
+            { printf '%s\n' 'SET SESSION AUTHORIZATION eternyx_quota_restricted_installer;'; cat db/quota-hosted-rollback-rehearsal.sql; } |
+              docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d agent_ci
+          done
+
   hosted-migration-rehearsal:
     runs-on: ubuntu-latest
     timeout-minutes: 10
