@@ -117,6 +117,7 @@ test('the OpenAI-compatible transport sends a tool result bound to its call', as
     system: 's',
     messages: [
       { role: 'user', content: 'x' },
+      { role: 'assistant', content: null, toolCalls: [{id:'call_1',name:'math.sum',arguments:{values:[1,2]}}] },
       { role: 'tool', content: '3', toolCallId: 'call_1', name: 'math.sum' }
     ],
     tools: [],
@@ -131,4 +132,23 @@ test('the OpenAI-compatible transport rejects a malformed response', async t => 
   const f = await fixture(t, () => ({ choices: [{ message: { role: 'not-assistant' } }] }));
   const transport = createOpenAICompatibleTransport({ enabled: true, model: 'local-model', port: f.port });
   await assert.rejects(transport.complete(request()), /INVALID_MODEL_RESPONSE/);
+});
+
+test('both transports preserve assistant tool-call history on the wire',async t=>{
+ const messages=[{role:'user',content:'x'},{role:'assistant',content:null,toolCalls:[{id:'call_1',name:'math.sum',arguments:{values:[1,2]}}]},{role:'tool',content:'3',toolCallId:'call_1',name:'math.sum'}];
+ const req=buildRequest({system:'s',messages,tools:toolDefinitions(toolCatalog()),maxTokens:64});
+ const f=await fixture(t,()=>({choices:[{finish_reason:'stop',message:{role:'assistant',content:'done'}}]}));
+ await createOpenAICompatibleTransport({enabled:true,model:'local-model',port:f.port}).complete(req);
+ assert.deepEqual(f.seen[0].body.messages[2],{role:'assistant',content:null,tool_calls:[{id:'call_1',type:'function',function:{name:'math.sum',arguments:'{"values":[1,2]}'}}]});
+ assert.equal(f.seen[0].body.messages[3].tool_call_id,'call_1');
+ const g=await fixture(t,()=>({model:'qwen2.5:1.5b',done:true,message:{role:'assistant',content:'done'}}));
+ await createOllamaTransport({enabled:true,model:'qwen2.5:1.5b',port:g.port}).complete(req);
+ assert.deepEqual(g.seen[0].body.messages[2],{role:'assistant',content:'',tool_calls:[{function:{name:'math.sum',arguments:{values:[1,2]}}}]});
+ assert.equal(g.seen[0].body.messages[3].tool_name,'math.sum');
+});
+test('OpenAI-compatible transport rejects absent call ID and truncation',async t=>{
+ const f=await fixture(t,()=>({choices:[{message:{role:'assistant',content:null,tool_calls:[{function:{name:'math.sum',arguments:'{"values":[1]}'}}]}}]}));
+ await assert.rejects(createOpenAICompatibleTransport({enabled:true,model:'local-model',port:f.port}).complete(request()),/INVALID_MODEL_RESPONSE/);
+ const g=await fixture(t,()=>({choices:[{finish_reason:'length',message:{role:'assistant',content:'partial'}}]}));
+ await assert.rejects(createOpenAICompatibleTransport({enabled:true,model:'local-model',port:g.port}).complete(request()),/INVALID_MODEL_RESPONSE/);
 });
