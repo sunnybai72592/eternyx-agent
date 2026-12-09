@@ -36,7 +36,11 @@ export function createOllamaTransport({ enabled = false, model, port = 11434, ti
     const out = [];
     for (const m of messages) {
       if (m.role === 'tool') {
-        out.push({ role: 'tool', content: m.content });
+        out.push({ role: 'tool', content: m.content, tool_name: m.name });
+        continue;
+      }
+      if(m.role==='assistant'&&m.toolCalls) {
+        out.push({role:'assistant',content:m.content??'',tool_calls:m.toolCalls.map(c=>({function:{name:c.name,arguments:c.arguments}}))});
         continue;
       }
       out.push({ role: m.role, content: m.content });
@@ -118,7 +122,7 @@ export function createOllamaTransport({ enabled = false, model, port = 11434, ti
                 const fn = c.function;
                 if (!fn || typeof fn.name !== 'string') { finish('INVALID_MODEL_RESPONSE'); return; }
                 // Ollama's native arguments are already an object.
-                calls.push({ id: typeof c.id === 'string' && c.id ? c.id : `call_${calls.length}`, name: fn.name, arguments: fn.arguments });
+                calls.push({ id: typeof c.id === 'string' && c.id ? c.id : `local_${request.messages.length}_${calls.length}`, name: fn.name, arguments: fn.arguments });
               }
             }
             try {

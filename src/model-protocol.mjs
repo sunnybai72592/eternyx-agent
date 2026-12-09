@@ -40,6 +40,10 @@ export function validateMessage(m) {
     if (typeof content !== 'string' || content.length > 65536) deny('INVALID_MESSAGE');
     return true;
   }
+  if (role === 'assistant' && Object.hasOwn(m, 'toolCalls')) {
+    if (!exact(m, ['role', 'content', 'toolCalls']) || !m.toolCalls?.length) deny('INVALID_MESSAGE');
+    return validateTurn({ text: m.content, toolCalls: m.toolCalls });
+  }
   if (!exact(m, ['role', 'content'])) deny('INVALID_MESSAGE');
   if (typeof content !== 'string' || content.length > 65536) deny('INVALID_MESSAGE');
   return true;
@@ -102,7 +106,24 @@ export function toolDefinitions(catalog) {
 export function buildRequest({ system, messages, tools, maxTokens }) {
   if (typeof system !== 'string' || system.length > 10000) deny('INVALID_SYSTEM_PROMPT');
   if (!Array.isArray(messages) || messages.length > 64) deny('INVALID_MESSAGES');
-  for (const m of messages) validateMessage(m);
+  const pending = new Map(), seen = new Set();
+  for (const m of messages) {
+    validateMessage(m);
+    if (m.role === 'tool') {
+      if (pending.get(m.toolCallId) !== m.name) deny('INVALID_TOOL_HISTORY');
+      pending.delete(m.toolCallId);
+      continue;
+    }
+    if (pending.size) deny('INVALID_TOOL_HISTORY');
+    if (m.role === 'assistant' && m.toolCalls) {
+      for (const c of m.toolCalls) {
+        if (seen.has(c.id)) deny('DUPLICATE_TOOL_CALL_ID');
+        seen.add(c.id);
+        pending.set(c.id, c.name);
+      }
+    }
+  }
+  if (pending.size) deny('INVALID_TOOL_HISTORY');
   if (!Array.isArray(tools)) deny('INVALID_TOOLS');
   if (!Number.isInteger(maxTokens) || maxTokens < 16 || maxTokens > 8192) deny('INVALID_MAX_TOKENS');
   return Object.freeze({ system, messages: Object.freeze(messages.map(m => Object.freeze(m))), tools: Object.freeze(tools), maxTokens });
@@ -117,11 +138,40 @@ export function toolResultMessage(call, output) {
   return Object.freeze({ role: 'tool', content: text, toolCallId: call.id, name: call.name });
 }
 
+// Bounded immutable JSON snapshot of untrusted model output.
+export function snapshotTurn(turn) {
+  validateTurn(turn);
+  let nodes=0;
+  function copy(v, depth=0) {
+    if (++nodes>16384 || depth>16) deny('TOOL_ARGUMENT_LIMIT');
+    if (v===null || typeof v==='boolean') return v;
+    if (typeof v==='number' && Number.isFinite(v)) return v;
+    if (typeof v==='string' && bounded(v,65536)) return v;
+    if (Array.isArray(v) && v.length<=4096) return Object.freeze(v.map(x=>copy(x,depth+1)));
+    if (record(v)) {
+      const entries=Object.entries(v);
+      if(entries.length>256 || entries.some(([k])=>!bounded(k,256))) deny('TOOL_ARGUMENT_LIMIT');
+      return Object.freeze(Object.fromEntries(entries.map(([k,x])=>[k,copy(x,depth+1)])));
+    }
+    deny('INVALID_TOOL_ARGUMENTS');
+  }
+  const out=copy(turn);
+  if (Buffer.byteLength(JSON.stringify(out),'utf8')>262144) deny('TOOL_ARGUMENT_LIMIT');
+  return out;
+}
+export function assistantCallMessage(turn) {
+  const v=snapshotTurn(turn);
+  if (!v.toolCalls.length) deny('INVALID_MESSAGE');
+  return Object.freeze({role:'assistant',content:v.text,toolCalls:v.toolCalls});
+}
+
 export const MODEL_PROTOCOL = Object.freeze({
-  version: 'eternyx-model-protocol-v1',
+  version: 'eternyx-model-protocol-v2',
   roles: ROLES,
   validateMessage,
   validateTurn,
+  snapshotTurn,
+  assistantCallMessage,
   parseToolCall,
   toolDefinitions,
   buildRequest,

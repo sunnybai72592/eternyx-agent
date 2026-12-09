@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
-import { toolCatalog, runVerifiedTool } from './core.mjs';
-import { buildRequest, toolDefinitions, toolResultMessage, validateTurn } from './model-protocol.mjs';
+import { toolCatalog, toolInputValid, runVerifiedTool } from './core.mjs';
+import { buildRequest, toolDefinitions, toolResultMessage, snapshotTurn, assistantCallMessage } from './model-protocol.mjs';
 
 // The agent loop.
 //
@@ -40,14 +40,19 @@ const DEFAULT_SYSTEM = [
   'Be concise. Do not claim an action was performed unless a tool result says so.'
 ].join(' ');
 
-export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens = 1024, system = DEFAULT_SYSTEM } = {}) {
+export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens = 1024, maxCalls = 32, allowedTools = null, system = DEFAULT_SYSTEM } = {}) {
   if (!transport || typeof transport.complete !== 'function') deny('INVALID_TRANSPORT');
   if (!authorizer || typeof authorizer.authorize !== 'function') deny('INVALID_AUTHORIZER');
   if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 32) deny('INVALID_MAX_STEPS');
   if (!Number.isInteger(maxTokens) || maxTokens < 16 || maxTokens > 8192) deny('INVALID_MAX_TOKENS');
   if (!bounded(system, 10000)) deny('INVALID_SYSTEM_PROMPT');
 
-  const tools = toolDefinitions(toolCatalog());
+  const catalog=toolCatalog();
+  if (!Number.isInteger(maxCalls)||maxCalls<1||maxCalls>64) deny('INVALID_MAX_CALLS');
+  const names=allowedTools===null?catalog.map(t=>t.name):allowedTools;
+  if (!Array.isArray(names)||names.length>catalog.length||new Set(names).size!==names.length||names.some(n=>!catalog.some(t=>t.name===n))) deny('INVALID_ALLOWED_TOOLS');
+  const permitted=new Set(names);
+  const tools=toolDefinitions(catalog.filter(t=>permitted.has(t.name)));
 
   async function run(objective) {
     if (!bounded(objective, 2000) || !objective.trim()) deny('INVALID_OBJECTIVE');
@@ -56,20 +61,25 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
     const receipts = [];
     const refusals = [];
     let final = null;
+    const seenIds=new Set(), grantIds=new Set();
+    let proposedCount=0;
+    function result(status,reason=null) {
+      const evidence=refusals.length?'contains-refusals':receipts.length?'verified-tool-receipts':'no-tool-evidence';
+      return Object.freeze({status,...(reason?{reason}:{}),objective,turns:Object.freeze(turns),receipts:Object.freeze(receipts),refusals:Object.freeze(refusals),final,stepCount:turns.length,conversationComplete:status==='completed',objectiveVerified:false,evidence});
+    }
 
     for (let step = 0; step < maxSteps; step++) {
       let turn;
       try {
         const request = buildRequest({ system, messages, tools, maxTokens });
-        turn = await transport.complete(request);
+        turn = snapshotTurn(await transport.complete(request));
       } catch (e) {
-        return Object.freeze({
-          status: 'failed',
-          reason: e instanceof Error ? e.message : 'TRANSPORT_FAILED',
-          objective, turns, receipts, refusals, final: null
-        });
+        return result('failed',e instanceof Error ? e.message : 'TRANSPORT_FAILED');
       }
-      validateTurn(turn);
+      if(turn.toolCalls.some(c=>seenIds.has(c.id))) return result('failed','DUPLICATE_TOOL_CALL_ID');
+      if(proposedCount+turn.toolCalls.length>maxCalls) return result('incomplete','CALL_LIMIT_REACHED');
+      for(const c of turn.toolCalls) seenIds.add(c.id);
+      proposedCount+=turn.toolCalls.length;
 
       const record = {
         step: step + 1,
@@ -82,21 +92,28 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
       if (turn.toolCalls.length === 0) {
         record.kind = 'final';
         turns.push(Object.freeze(record));
-        final = turn.text ?? '';
-        return Object.freeze({
-          status: 'completed',
-          objective, turns, receipts, refusals, final,
-          stepCount: turns.length
-        });
+        if(!turn.text?.trim()) return result('failed','EMPTY_FINAL_ANSWER');
+        final=turn.text;
+        return result('completed');
       }
 
       record.kind = 'tool';
       // The model's own text accompanies its calls and is preserved, so the
       // record shows the reasoning that produced the calls.
-      if (turn.text) messages.push({ role: 'assistant', content: turn.text });
+      messages.push(assistantCallMessage(turn));
 
       for (const call of turn.toolCalls) {
-        const decision = authorizer.authorize(call);
+        let decision;
+        if(!permitted.has(call.name)||!toolInputValid(call.name,call.arguments)) decision={decision:'denied',reason:'INVALID_TOOL_INPUT'};
+        else {
+          try {
+            decision=authorizer.authorize(call);
+            if(decision?.decision==='approved'){
+              if(decision.callId!==call.id||decision.tool!==call.name||digest(decision.arguments)!==digest(call.arguments)||typeof decision.grantId!=='string'||!decision.grantId||grantIds.has(decision.grantId)) decision={decision:'denied',reason:'AUTHORIZATION_BINDING_DENIED'};
+              else grantIds.add(decision.grantId);
+            } else if(decision?.decision!=='denied'||!bounded(decision.reason,256)) decision={decision:'denied',reason:'AUTHORIZATION_FAILED'};
+          } catch { decision={decision:'denied',reason:'AUTHORIZATION_FAILED'}; }
+        }
         if (decision.decision !== 'approved') {
           const refusal = { callId: call.id, tool: call.name, reason: decision.reason };
           refusals.push(Object.freeze(refusal));
@@ -129,15 +146,10 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
 
     // The step ceiling was reached without a final answer. The work done so
     // far is still reported; the run is not silently successful.
-    return Object.freeze({
-      status: 'incomplete',
-      reason: 'STEP_LIMIT_REACHED',
-      objective, turns, receipts, refusals, final: null,
-      stepCount: turns.length
-    });
+    return result('incomplete','STEP_LIMIT_REACHED');
   }
 
-  return Object.freeze({ run, tools, maxSteps });
+  return Object.freeze({ run, tools, maxSteps, maxCalls });
 }
 
 // A stable digest of a completed run, so an operator can tell two runs apart
@@ -148,6 +160,10 @@ export function runDigest(result) {
     objective: result.objective,
     status: result.status,
     turns: result.turns,
-    receipts: result.receipts
+    receipts: result.receipts,
+    refusals: result.refusals,
+    final: result.final,
+    reason: result.reason ?? null,
+    objectiveVerified: result.objectiveVerified ?? false
   });
 }
