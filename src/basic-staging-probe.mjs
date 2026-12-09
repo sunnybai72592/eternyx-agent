@@ -1,3 +1,4 @@
+import { readJson, validGenerationId } from './basic-provider-http.mjs';
 import { checkBasicProvider } from './basic-provider-preflight.mjs';
 import { PROFILE, ENDPOINT, buildMockRequest } from './openrouter-mock-transport.mjs';
 import { parseToolCall } from './model-protocol.mjs';
@@ -7,26 +8,6 @@ import { runVerifiedObjective } from './verified-objective.mjs';
 import { getStagingCase } from './basic-staging-cases.mjs';
 
 const catalogUrl = 'https://openrouter.ai/api/v1/models/' + PROFILE.model + '/endpoints';
-
-async function readJson(fetcher, url, options = {}) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25000);
-  try {
-    const response = await fetcher(url, { ...options, redirect: 'error', signal: controller.signal });
-    if (!response.ok) throw Error('HTTP_' + response.status);
-    const chunks = [];
-    let size = 0;
-    for await (const chunk of response.body) {
-      size += chunk.length;
-      if (size > 1048576) throw Error('RESPONSE_TOO_LARGE');
-      chunks.push(chunk);
-    }
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  } finally {
-    clearTimeout(timer);
-    controller.abort();
-  }
-}
 
 export async function runBasicStagingProbe({ key, fetcher = fetch, caseId = 'sum' }) {
   const { objective, toolName, input, expected } = getStagingCase(caseId);
@@ -38,6 +19,7 @@ export async function runBasicStagingProbe({ key, fetcher = fetch, caseId = 'sum
   const policy = buildMockRequest({ mode: 'mock-only', requestId: 'staging', modelAlias: PROFILE.alias,
     fixtureId: 'synthetic-greeting-v1' }).request.body.provider;
   const costs = [];
+  const generationIds = [];
   let acceptedCall;
   const transport = {
     async complete(request) {
@@ -54,6 +36,7 @@ export async function runBasicStagingProbe({ key, fetcher = fetch, caseId = 'sum
         messages, tools: [{ type: 'function', function: { name: wireName, description: tool.description,
           parameters: tool.parameters } }], tool_choice: 'auto' };
       costs.push(null);
+      generationIds.push(null);
       let response;
       try {
         response = await readJson(fetcher, ENDPOINT, { method: 'POST', headers: {
@@ -61,6 +44,7 @@ export async function runBasicStagingProbe({ key, fetcher = fetch, caseId = 'sum
       } catch (error) {
         throw Error(/^HTTP_\d{3}$/.test(error.message) ? error.message : 'PROVIDER_RESPONSE_UNAVAILABLE');
       }
+      if (validGenerationId(response?.id)) generationIds[generationIds.length - 1] = response.id;
       const cost = response?.usage?.cost;
       if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) costs[costs.length - 1] = cost;
       if (cost !== 0) throw Error('ZERO_COST_UNCONFIRMED');
@@ -84,5 +68,5 @@ export async function runBasicStagingProbe({ key, fetcher = fetch, caseId = 'sum
   const run = await runVerifiedObjective(objective, { transport, authorizer: createAgentAuthorizer(), maxSteps: 2 });
   return { caseId, model: PROFILE.model, provider: PROFILE.providerSlug, objective, verified: run.objectiveVerified,
     verifiedAnswer: run.objectiveVerified ? run.final.trim() : null,
-    reason: run.reason ?? null, receipts: run.receipts, reportedCostPerAttempt: costs };
+    reason: run.reason ?? null, receipts: run.receipts, reportedCostPerAttempt: costs, generationIds };
 }
