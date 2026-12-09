@@ -51,3 +51,13 @@ OpenRouter's free-model collection documents 20 requests/minute and 50/day for :
 - https://dev.meta.ai/legal/acceptable-use-policy (indexed oversight restrictions)
 
 These are public-source observations as of the review date, not contractual approval or durable price promises. Model and provider terms may change. The machine-readable research record is docs/provider-qualification/openrouter-muse-2026-12-09.json. It is documentation, not a runtime allowlist. All ten live gates remain pending. Subsequent approval must be explicit, evidence-backed and tied to the specific route and release revision. No secrets, runtime changes, database changes, deployment or expenditure.
+
+### Basic plan endpoint preflight
+
+From the repository root, check the reviewed OpenRouter candidate against its current public listing. On Windows PowerShell:
+
+```powershell
+curl.exe -fsS "https://openrouter.ai/api/v1/models/meta/muse-ember-1.1:free/endpoints" | node scripts/basic-provider-preflight.mjs
+```
+
+On Linux or macOS use `curl` in the same command. This reads public metadata without credentials. The preflight checks exact model and provider identity, endpoint status, listed zero prices and tool-call support. A passing result permits consideration for a synthetic probe. Live inference, actual account quotas, geographic and commercial eligibility, and model answer quality require separate evidence.
