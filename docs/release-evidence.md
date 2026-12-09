@@ -127,8 +127,30 @@ and the unsupported email request was refused as unsupported in 6.2 s.
 These are fixed synthetic cases, not a held-out benchmark. The numbers are a
 smoke signal for a local model, not evidence of model quality.
 
+## Durable mission scheduler acceptance
+
+The local release gate records a `durable-mission-scheduler-crash-and-retry`
+check. It opens the durable ledger, claims a work item exclusively, and shows
+that a second claim on the same item is refused. A holder whose lease expired
+cannot renew or settle, because the fence it holds is no longer current. A
+transient failure is scheduled for a later attempt and the item is reported as
+`WORK_ITEM_NOT_YET_DUE` rather than written off. A terminal failure on a
+separate item becomes a dead letter with `TERMINAL_FAILURE`. The event chain
+verifies afterwards.
+
+The same gate drives the agent bridge: an authorized tool call is claimed under
+a fence before the tool runs and settled afterwards, a denied proposal is never
+claimed, and the mission runner leaves an audit trail and a scheduler ledger
+that both verify.
+
+The check runs against local SQLite in the local rehearsal mode. It is a local
+durability and classification signal, not evidence of a hosted deployment.
+
 ## What this does not establish
 
+- The scheduler acceptance proves fencing, classification and hash-chained
+  events in a plaintext single-file ledger on one host. It does not prove
+  cross-host leases, distributed locking, or a hosted PostgreSQL deployment.
 - The recovery drill proves rollback and durability on one host with local
   SQLite. It does not prove replication, cross host leases, distributed
   locking, or independent trust anchors.
