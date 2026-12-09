@@ -71,7 +71,7 @@ The OpenAI-compatible transport is **loopback-only by construction**: the host m
 ## Running it
 
 ```sh
-npm test                                  # 1472 tests, synthetic transports
+npm test                                  # 1476 tests, synthetic transports
 ETERNYX_LOCAL_MODEL=1 ETERNYX_MODEL=qwen2.5:1.5b \
   node --test test/agent-live-model.test.mjs   # live acceptance, opt-in
 ```

@@ -1,6 +1,6 @@
 # ETERNYX Agent — local autonomous mission platform
 
-A standalone, local-first agent runtime built around a governance spine: a signed principal, a validated mission contract, an independent cost ledger, a single-use approval and a tamper-evident audit chain. The repository contains **216 runtime modules**, **181 test files (1472 tests, 11 skipped)** and **152 design documents**.
+A standalone, local-first agent runtime built around a governance spine: a signed principal, a validated mission contract, an independent cost ledger, a single-use approval and a tamper-evident audit chain. The repository contains **216 runtime modules**, **182 test files (1476 tests, 11 skipped)** and **154 design documents**.
 
 This is **trusted, single-user, local code**. It runs on loopback, stores state in plaintext SQLite outside the repository, and has no hosted deployment, no public egress and no paid provider. Do not expose it as an API or point it at untrusted files without further isolation.
 
@@ -10,7 +10,7 @@ Node.js 22.13+ (latest 22.x patch recommended) and npm required. No third-party 
 
 ```sh
 npm ci --ignore-scripts
-npm test          # 1472 tests
+npm test          # 1476 tests
 npm run demo      # two-tool deterministic mission
 npm start -- examples/mission.json
 npm run web       # local Mission Control on http://127.0.0.1:4173
