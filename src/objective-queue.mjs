@@ -5,8 +5,13 @@ import {lstatSync} from 'node:fs';
 import {isDeepStrictEqual} from 'node:util';
 import {createGraphSession,validateGraph} from './graph.mjs';
 import {validateMission,verifyLocalReceipt} from './core.mjs';
-const APP=1163152729,LEASE=60000,REVIEW=300000,SCHEMA=3;
+import {backoffMs,classifyFailure,defaultRetryPolicy,validateRetryPolicy} from './retry-policy.mjs';
+const APP=1163152729,LEASE=60000,REVIEW=300000,HEARTBEAT=20000,SCHEMA=4;
 const deny=code=>{throw Error(code);};
+// Failures that may be retried without a new review. Everything else is
+// terminal: retrying a governance denial would be exactly the wrong answer.
+const RETRYABLE=new Set(['WORKER_SPAWN_FAILED','WORKER_TRANSIENT','DISPATCH_TRANSIENT','LEASE_LOST_RETRYABLE']);
+const DEFAULT_RETRY={maxAttempts:3,baseDelayMs:1000,maxDelayMs:30000,jitter:0.2};
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const label=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(v);
 const integer=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
@@ -23,9 +28,10 @@ function verifiedTasks(graph, records) {
 }
 // Dedicated private local database. No public service, remote actions or implicit
 // approvals. All dispatches claim persistent state before starting fixed workers.
-export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
+export function openObjectiveQueue(path,{mode='locked',clock=Date.now,random=Math.random,retryPolicy}={}){
  if(mode!=='local-rehearsal')deny('OBJECTIVE_QUEUE_LOCKED');
- if(typeof path!=='string'||!isAbsolute(path)||path.includes('\0')||typeof clock!=='function')deny('INVALID_QUEUE_CONFIG');
+ if(typeof path!=='string'||!isAbsolute(path)||path.includes('\0')||typeof clock!=='function'||typeof random!=='function')deny('INVALID_QUEUE_CONFIG');
+ const policy=validateRetryPolicy(retryPolicy===undefined?defaultRetryPolicy():retryPolicy);
  try{if(!lstatSync(path).isFile())deny('INVALID_QUEUE_PATH');}catch(e){if(e.code!=='ENOENT')throw e;}
  const db=new DatabaseSync(path,{allowExtension:false,enableDoubleQuotedStringLiterals:false});
  const active = new Map();
@@ -47,22 +53,40 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
      if(existing===0)db.exec("CREATE TABLE task_checkpoints (objective_id TEXT NOT NULL REFERENCES objectives(id), task_id TEXT NOT NULL, receipt TEXT NOT NULL, thread_id INTEGER NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY(objective_id,task_id)) STRICT; CREATE INDEX checkpoint_objective ON task_checkpoints(objective_id);");
      db.exec('PRAGMA user_version=3;');
     };
+    // Schema 4 adds claim fencing, attempt accounting and a dead-letter
+    // ledger. Existing rows keep their meaning: they were never retried, so
+    // their attempt count starts at zero and they have no dead letter.
+    const migrateToSchema4=()=>{
+     const columns=db.prepare('PRAGMA table_info(objectives)').all().map(c=>c.name);
+     if(!columns.includes('fence'))db.exec("ALTER TABLE objectives ADD COLUMN fence INTEGER NOT NULL DEFAULT 0;");
+     if(!columns.includes('attempts'))db.exec("ALTER TABLE objectives ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;");
+     if(!columns.includes('next_attempt_at'))db.exec("ALTER TABLE objectives ADD COLUMN next_attempt_at INTEGER;");
+     if(!columns.includes('last_error'))db.exec("ALTER TABLE objectives ADD COLUMN last_error TEXT;");
+     if(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE type='table' AND name='dead_letters'").get().n===0)
+      db.exec("CREATE TABLE dead_letters (objective_id TEXT PRIMARY KEY REFERENCES objectives(id), error TEXT NOT NULL, attempts INTEGER NOT NULL, created_at INTEGER NOT NULL) STRICT; CREATE INDEX dead_letter_created ON dead_letters(created_at);");
+     db.exec('PRAGMA user_version=4;');
+    };
     tx(()=>{
-     const app=db.prepare('PRAGMA application_id').get().application_id,version=db.prepare('PRAGMA user_version').get().user_version;
-     if(app===0&&version===0){
-      if(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get().n!==0)deny('FOREIGN_QUEUE_DATABASE');
-      db.exec("CREATE TABLE queue_clock (id INTEGER PRIMARY KEY CHECK(id=1), last_ms INTEGER NOT NULL) STRICT; INSERT INTO queue_clock VALUES(1,0); CREATE TABLE objectives (id TEXT PRIMARY KEY, actor TEXT NOT NULL, tenant TEXT NOT NULL, event_id TEXT NOT NULL, priority INTEGER NOT NULL CHECK(priority BETWEEN 0 AND 2), graph TEXT NOT NULL, graph_hash TEXT NOT NULL, review_hash TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('awaiting_review','approved','running','completed','failed','cancelled','expired','interrupted')), created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, claim_id TEXT, lease_until INTEGER, result TEXT, error TEXT, UNIQUE(actor,tenant,event_id)) STRICT; CREATE INDEX objective_ready ON objectives(tenant,actor,state,priority,created_at,id); PRAGMA application_id=1163152729; PRAGMA user_version=1;");
-      migrateToSchema2();
-      migrateToSchema3();
-     }else if(app===APP&&version===1){
-      // Schema 2 adds the durable cancellation ledger. Existing rows keep their
-      // meaning: no cancellation was ever acknowledged for them.
-      migrateToSchema2();
-      migrateToSchema3();
-     }else if(app===APP&&version===2){
-      migrateToSchema3();
-     }else if(app!==APP||version!==SCHEMA)deny('UNSUPPORTED_QUEUE_SCHEMA');
-     if(db.prepare('PRAGMA quick_check').get().quick_check!=='ok')deny('QUEUE_INTEGRITY_FAILED');
+      const app=db.prepare('PRAGMA application_id').get().application_id,version=db.prepare('PRAGMA user_version').get().user_version;
+      if(app===0&&version===0){
+       if(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get().n!==0)deny('FOREIGN_QUEUE_DATABASE');
+       db.exec("CREATE TABLE queue_clock (id INTEGER PRIMARY KEY CHECK(id=1), last_ms INTEGER NOT NULL) STRICT; INSERT INTO queue_clock VALUES(1,0); CREATE TABLE objectives (id TEXT PRIMARY KEY, actor TEXT NOT NULL, tenant TEXT NOT NULL, event_id TEXT NOT NULL, priority INTEGER NOT NULL CHECK(priority BETWEEN 0 AND 2), graph TEXT NOT NULL, graph_hash TEXT NOT NULL, review_hash TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('awaiting_review','approved','running','completed','failed','cancelled','expired','interrupted')), created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, claim_id TEXT, lease_until INTEGER, result TEXT, error TEXT, UNIQUE(actor,tenant,event_id)) STRICT; CREATE INDEX objective_ready ON objectives(tenant,actor,state,priority,created_at,id); PRAGMA application_id=1163152729; PRAGMA user_version=1;");
+       migrateToSchema2();
+       migrateToSchema3();
+       migrateToSchema4();
+      }else if(app===APP&&version===1){
+       // Schema 2 adds the durable cancellation ledger. Existing rows keep their
+       // meaning: no cancellation was ever acknowledged for them.
+       migrateToSchema2();
+       migrateToSchema3();
+       migrateToSchema4();
+      }else if(app===APP&&version===2){
+       migrateToSchema3();
+       migrateToSchema4();
+      }else if(app===APP&&version===3){
+       migrateToSchema4();
+      }else if(app!==APP||version!==SCHEMA)deny('UNSUPPORTED_QUEUE_SCHEMA');
+      if(db.prepare('PRAGMA quick_check').get().quick_check!=='ok')deny('QUEUE_INTEGRITY_FAILED');
     });
    }catch(e){db.close();throw e;}
   // Persist clock high-water in the same transaction as each state transition.
@@ -120,7 +144,7 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
      deny('QUEUE_RESULT_INTEGRITY');
     }
    }
-   return {id:r.id,manifest,reviewHash:r.review_hash,state:r.state,createdAt:r.created_at,updatedAt:r.updated_at,expiresAt:r.expires_at,leaseUntil:r.lease_until,result,error:r.error};
+    return {id:r.id,manifest,reviewHash:r.review_hash,state:r.state,createdAt:r.created_at,updatedAt:r.updated_at,expiresAt:r.expires_at,leaseUntil:r.lease_until,result,error:r.error,fence:r.fence,attempts:r.attempts,nextAttemptAt:r.next_attempt_at};
   }
   function scope(ownerInput){
    open();if(!scopeOK(ownerInput))deny('INVALID_QUEUE_SCOPE');const owner=structuredClone(ownerInput);
@@ -251,7 +275,49 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
      return view(row(r.id));
     });
    }
-   function recoverExpired(){
+    // Renew the lease of a live claim. A worker that is healthy but slow must
+    // not be interrupted just because it takes longer than one lease period.
+    // Only the current claim owner may renew, and a claim whose fence was
+    // taken over is refused.
+    function renewLease(req){
+     if(!exact(req,['id','token']))deny('INVALID_LEASE_RENEWAL');
+     return tx(()=>{
+      const t=now(),r=requireRow(req.id);
+      if(r.state!=='running'||r.claim_id!==req.token)deny('CLAIM_NOT_OWNED');
+      const until=t+LEASE;
+      db.prepare('UPDATE objectives SET lease_until=?,updated_at=? WHERE id=?').run(until,t,r.id);
+      return {id:r.id,leaseUntil:until,fence:r.fence,attempts:r.attempts};
+     });
+    }
+    // Record a failed attempt. A failure that happened before any task was
+    // verified may be retried under the same review, because nothing was
+    // executed. A failure after partial work is terminal: repeating it would
+    // be the runtime re-authorising reviewed work on its own.
+    function failAttempt(req){
+     if(!exact(req,['id','token','error'])||typeof req.error!=='string'||req.error.length===0||req.error.length>128)deny('INVALID_QUEUE_FAILURE');
+     return tx(()=>{
+      const t=now(),r=requireRow(req.id);
+      if(r.state!=='running'||r.claim_id!==req.token)return view(r);
+      const kind=classifyFailure(req.error);
+      const executed=checkpointCount(r.id)>0;
+      const retryable=kind==='retryable'&&!executed&&r.attempts<policy.maxAttempts;
+      if(retryable){
+       const delay=backoffMs(r.attempts,policy,random);
+       db.prepare("UPDATE objectives SET state='approved',updated_at=?,error=?,claim_id=NULL,lease_until=NULL,next_attempt_at=? WHERE id=?").run(t,req.error,t+delay,r.id);
+       return {id:r.id,state:'approved',retry:true,delayMs:delay,nextAttemptAt:t+delay,error:req.error};
+      }
+      const reason=executed?'PARTIAL_WORK_NOT_RETRYABLE':kind==='terminal'?'TERMINAL_FAILURE':'RETRY_BUDGET_EXHAUSTED';
+      db.prepare("UPDATE objectives SET state='failed',updated_at=?,error=?,claim_id=NULL,lease_until=NULL,last_error=? WHERE id=?").run(t,req.error,req.error,r.id);
+      db.prepare('INSERT OR REPLACE INTO dead_letters(objective_id,error,attempts,created_at) VALUES(?,?,?,?)').run(r.id,reason,r.attempts,t);
+      return {id:r.id,state:'failed',retry:false,reason,error:req.error};
+     });
+    }
+    // Dead-lettered objectives. Each row records why the work stopped and how
+    // many attempts it consumed, so a human can review it without guessing.
+    function deadLetters(){
+     return tx(()=>{const t=now();expire(owner,t);return db.prepare('SELECT objective_id,error,attempts,created_at FROM dead_letters WHERE objective_id IN (SELECT id FROM objectives WHERE actor=? AND tenant=?) ORDER BY created_at,objective_id').all(owner.actor,owner.tenant);});
+    }
+    function recoverExpired(){
     return tx(()=>{
      const t=now();expire(owner,t);
      const expired = db.prepare("SELECT id,claim_id FROM objectives WHERE actor=? AND tenant=? AND state='running' AND lease_until<=?").all(owner.actor,owner.tenant,t);
@@ -274,22 +340,28 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
      return {interrupted,retried:0};
     });
    }
-   // Claim the next approved objective for this owner. The claim is durable
-   // before any worker starts, and it is the only way to hold a slot.
-   function claimNext(){
-    return tx(()=>{
+    // Claim the next approved objective for this owner. The claim is durable
+    // before any worker starts, and it is the only way to hold a slot.
+    // A retry that is waiting out its backoff is not claimable yet.
+    function takeClaim(targetId){
      const t=now();expire(owner,t);
      // Fixed two running claims across the entire database; no automatic
      // reclamation or retries. Expired claims occupy slots until reviewed recovery.
      if(db.prepare("SELECT count(*) AS n FROM objectives WHERE state='running'").get().n>=2)deny('OBJECTIVE_QUEUE_BUSY');
-     const r=db.prepare("SELECT * FROM objectives WHERE actor=? AND tenant=? AND state='approved' ORDER BY priority DESC,created_at,id LIMIT 1").get(owner.actor,owner.tenant);
+     const r=targetId===undefined
+      ? db.prepare("SELECT * FROM objectives WHERE actor=? AND tenant=? AND state='approved' AND (next_attempt_at IS NULL OR next_attempt_at<=?) ORDER BY priority DESC,created_at,id LIMIT 1").get(owner.actor,owner.tenant,t)
+      : db.prepare("SELECT * FROM objectives WHERE actor=? AND tenant=? AND id=? AND state='approved' AND (next_attempt_at IS NULL OR next_attempt_at<=?)").get(owner.actor,owner.tenant,targetId,t);
      if(!r)return null;
      const v=view(r);validateGraph(v.manifest.graph);
-     const token=process.pid+':'+randomUUID();
-     db.prepare("UPDATE objectives SET state='running',claim_id=?,lease_until=?,updated_at=? WHERE id=?").run(token,t+LEASE,t,r.id);
-     return {id:r.id,token,graph:v.manifest.graph,graphHash:r.graph_hash,reviewHash:r.review_hash,deadline:t+LEASE,checkpoints:checkpointMap(r.id,v.manifest.graph)};
-    });
-   }
+     // The fence is monotonic per objective. A claim that was taken over can
+     // never be written by the previous holder again.
+     const token=process.pid+':'+randomUUID(),fence=r.fence+1;
+     db.prepare("UPDATE objectives SET state='running',claim_id=?,lease_until=?,updated_at=?,fence=?,attempts=attempts+1,next_attempt_at=NULL WHERE id=?").run(token,t+LEASE,t,fence,r.id);
+     return {id:r.id,token,graph:v.manifest.graph,graphHash:r.graph_hash,reviewHash:r.review_hash,deadline:t+LEASE,checkpoints:checkpointMap(r.id,v.manifest.graph),fence,attempts:r.attempts+1};
+    }
+    function claimNext(targetId){
+     return tx(()=>takeClaim(targetId));
+    }
    // Terminal settlement of a claim. The slot is only released by this
    // durable write, so replacement work is admitted afterwards, never before.
    function settle(req){
@@ -327,70 +399,75 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now}={}){
      return view(row(r.id));
     });
    }
-   async function dispatchNext(){
-    const claim=tx(()=>{
-     const t=now();expire(owner,t);
-     // Fixed two running claims across the entire database; no automatic
-     // reclamation or retries. Expired claims occupy slots until reviewed recovery.
-     if(db.prepare("SELECT count(*) AS n FROM objectives WHERE state='running'").get().n>=2)deny('OBJECTIVE_QUEUE_BUSY');
-     const r=db.prepare("SELECT * FROM objectives WHERE actor=? AND tenant=? AND state='approved' ORDER BY priority DESC,created_at,id LIMIT 1").get(owner.actor,owner.tenant);
-     if(!r)return null;
-     const v=view(r);validateGraph(v.manifest.graph);
-     const token=process.pid+':'+randomUUID();
-     db.prepare("UPDATE objectives SET state='running',claim_id=?,lease_until=?,updated_at=? WHERE id=?").run(token,t+LEASE,t,r.id);
-     return {id:r.id,token,graph:v.manifest.graph,graphHash:r.graph_hash,reviewHash:r.review_hash,deadline:t+LEASE,checkpoints:checkpointMap(r.id,v.manifest.graph)};
-    });
-    if(!claim)return null;
-    localActive++;let result=null,error=null,cancelled=false,cleanupFailed=false,timer=null;
-    let finish;
-    const settled = new Promise(resolve => { finish = resolve; });
-    try{
-     const worker=createGraphSession(claim.graph,{context:{...owner,resource:'local-compute'},maxParallel:1,timeoutMs:5000,clock,
-      checkpoints:claim.checkpoints,
-      onTaskVerified:async(taskId,receipt,threadId)=>{
-       // Each verified task is durably checkpointed before the next task runs.
-       recordCheckpoint({id:claim.id,token:claim.token,taskId,receipt,threadId});
+    // Run a claim that was already taken. The claim is the authority: only
+    // its holder may write, and only until its lease is lost.
+    async function runClaim(claim){
+     localActive++;let result=null,error=null,cancelled=false,cleanupFailed=false,timer=null,heartbeat=null;
+     let finish;
+     const settled = new Promise(resolve => { finish = resolve; });
+     try{
+      const worker=createGraphSession(claim.graph,{context:{...owner,resource:'local-compute'},maxParallel:1,timeoutMs:5000,clock,
+       checkpoints:claim.checkpoints,
+       onTaskVerified:async(taskId,receipt,threadId)=>{
+        // Each verified task is durably checkpointed before the next task runs.
+        recordCheckpoint({id:claim.id,token:claim.token,taskId,receipt,threadId});
+       }});
+      // Prior durable approval is bound to graph, scope, event and priority.
+      worker.approve(claim.graphHash,LEASE);
+      active.set(claim.id, {token:claim.token, stop() {
+       if (!cancelled) { cancelled=true; if(['approved','executing'].includes(worker.snapshot().state))worker.cancel(); }
+       return settled;
       }});
-     // Prior durable approval is bound to graph, scope, event and priority.
-     worker.approve(claim.graphHash,LEASE);
-     active.set(claim.id, {token:claim.token, stop() {
-      if (!cancelled) { cancelled=true; if(['approved','executing'].includes(worker.snapshot().state))worker.cancel(); }
-      return settled;
-     }});
-     const observe=()=>{try{
-      const r=requireRow(claim.id);
-      if(r.state!=='running'||r.claim_id!==claim.token||r.error==='CANCEL_REQUESTED')active.get(claim.id)?.stop();
-     }catch{active.get(claim.id)?.stop();}};
-     const execution=worker.execute();
-     timer=setInterval(observe,20);observe();
-     const done=await execution;
-     cleanupFailed=done.tasks.some(t=>t.error==='WORKER_CLEANUP_FAILED');
-     if(cleanupFailed)deny('OBJECTIVE_WORKER_CLEANUP_FAILED');
-     if(done.state!=='completed'||done.reviewHash!==claim.graphHash||!verifiedTasks(claim.graph,done.tasks))deny('OBJECTIVE_WORKER_FAILED');
-     const body={schema:'eternyx-durable-objective-result-v1',runId:claim.id,reviewHash:claim.reviewHash,graphHash:claim.graphHash,tasks:done.tasks,peakWorkers:done.peakWorkers,externalActions:false};
-     result=encode({...body,resultHash:hash(body)},131072);
-    }catch{error='OBJECTIVE_WORKER_FAILED';}
-    finally{if(timer!==null)clearInterval(timer);}
-    try{
-     return tx(()=>{
-      const t=now(),r=requireRow(claim.id);
-      // Late completion never revives a recovered or expired claim.
-      if(r.state!=='running'||r.claim_id!==claim.token)return view(r);
-      if(cleanupFailed)return view(r); // Retain the slot while cleanup is uncertain.
-       if(r.error==='CANCEL_REQUESTED'){
-        db.prepare("UPDATE objectives SET state='cancelled',updated_at=?,error='CANCELLED',claim_id=NULL,lease_until=NULL WHERE id=?").run(t,r.id);
-        // The request is acknowledged only now: the worker stopped, cleanup
-        // finished and the durable state is terminal.
-        db.prepare("UPDATE cancellations SET state='acknowledged',acknowledged_at=? WHERE objective_id=? AND state='requested'").run(t,r.id);
-       }
-      else if(cancelled){db.prepare("UPDATE objectives SET state='failed',updated_at=?,error='OBJECTIVE_WORKER_FAILED',claim_id=NULL WHERE id=?").run(t,r.id);}
-      else if(t>=claim.deadline){db.prepare("UPDATE objectives SET state='interrupted',updated_at=?,error='CLAIM_EXPIRED',claim_id=NULL WHERE id=?").run(t,r.id);}
-      else db.prepare("UPDATE objectives SET state=?,updated_at=?,result=?,error=?,claim_id=NULL WHERE id=?").run(error?'failed':'completed',t,result,error,r.id);
-      return view(row(r.id));
-     });
-    }finally{active.delete(claim.id);finish();localActive--;}
-   }
-   return Object.freeze({submit,submitMission,approve,cancel,cancelRunning,requestCancellation,cancellation,listCancellations,list,listByCreation,inspect,recoverExpired,dispatchNext,claimNext,settle,recordCheckpoint,checkpoints,resume});
+      const observe=()=>{try{
+       const r=requireRow(claim.id);
+       if(r.state!=='running'||r.claim_id!==claim.token||r.error==='CANCEL_REQUESTED')active.get(claim.id)?.stop();
+      }catch{active.get(claim.id)?.stop();}};
+      // The lease is renewed while the worker runs, so a healthy long task is
+      // not interrupted merely because it outlived one lease period.
+      heartbeat=setInterval(()=>{try{renewLease({id:claim.id,token:claim.token});}catch{}},HEARTBEAT);heartbeat.unref();
+      const execution=worker.execute();
+      timer=setInterval(observe,20);observe();
+      const done=await execution;
+      cleanupFailed=done.tasks.some(t=>t.error==='WORKER_CLEANUP_FAILED');
+      if(cleanupFailed)deny('OBJECTIVE_WORKER_CLEANUP_FAILED');
+      if(done.state!=='completed'||done.reviewHash!==claim.graphHash||!verifiedTasks(claim.graph,done.tasks))deny('OBJECTIVE_WORKER_FAILED');
+      const body={schema:'eternyx-durable-objective-result-v1',runId:claim.id,reviewHash:claim.reviewHash,graphHash:claim.graphHash,tasks:done.tasks,peakWorkers:done.peakWorkers,externalActions:false};
+      result=encode({...body,resultHash:hash(body)},131072);
+     }catch{error='OBJECTIVE_WORKER_FAILED';}
+     finally{if(timer!==null)clearInterval(timer);if(heartbeat!==null)clearInterval(heartbeat);}
+     try{
+      return tx(()=>{
+       const t=now(),r=requireRow(claim.id);
+       // Late completion never revives a recovered or expired claim.
+       if(r.state!=='running'||r.claim_id!==claim.token)return view(r);
+       if(cleanupFailed)return view(r); // Retain the slot while cleanup is uncertain.
+        if(r.error==='CANCEL_REQUESTED'){
+         db.prepare("UPDATE objectives SET state='cancelled',updated_at=?,error='CANCELLED',claim_id=NULL,lease_until=NULL WHERE id=?").run(t,r.id);
+         // The request is acknowledged only now: the worker stopped, cleanup
+         // finished and the durable state is terminal.
+         db.prepare("UPDATE cancellations SET state='acknowledged',acknowledged_at=? WHERE objective_id=? AND state='requested'").run(t,r.id);
+        }
+       else if(cancelled){db.prepare("UPDATE objectives SET state='failed',updated_at=?,error='OBJECTIVE_WORKER_FAILED',claim_id=NULL WHERE id=?").run(t,r.id);}
+       else if(t>=claim.deadline){db.prepare("UPDATE objectives SET state='interrupted',updated_at=?,error='CLAIM_EXPIRED',claim_id=NULL WHERE id=?").run(t,r.id);}
+       else db.prepare("UPDATE objectives SET state=?,updated_at=?,result=?,error=?,claim_id=NULL WHERE id=?").run(error?'failed':'completed',t,result,error,r.id);
+       return view(row(r.id));
+      });
+     }finally{active.delete(claim.id);finish();localActive--;}
+    }
+    async function dispatchNext(){
+     const claim=tx(takeClaim);
+     if(!claim)return null;
+     return runClaim(claim);
+    }
+    // Run a specific claimed objective. Used by the shared scheduler, which
+    // decides which queue gets the next slot.
+    async function dispatchClaim(claim){
+     if(!claim||typeof claim.id!=='string'||typeof claim.token!=='string')deny('INVALID_QUEUE_CLAIM');
+     const held=tx(()=>{const r=requireRow(claim.id);return r.state==='running'&&r.claim_id===claim.token;});
+     if(!held)deny('CLAIM_NOT_OWNED');
+     return runClaim(claim);
+    }
+    return Object.freeze({submit,submitMission,approve,cancel,cancelRunning,requestCancellation,cancellation,listCancellations,list,listByCreation,inspect,recoverExpired,dispatchNext,dispatchClaim,claimNext,settle,recordCheckpoint,checkpoints,resume,renewLease,failAttempt,deadLetters});
   }
   function close(){if(closed)return;if(localActive)deny('OBJECTIVE_QUEUE_ACTIVE');db.close();closed=true;}
   return Object.freeze({scope,close});
