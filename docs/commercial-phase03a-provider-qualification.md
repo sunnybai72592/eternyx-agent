@@ -68,8 +68,16 @@ With the staging OpenRouter credential supplied to the operator process as
 `ETERNYX_STAGING_OPENROUTER_KEY`, run `node scripts/basic-staging-probe.mjs --staging`.
 This is a standalone operator command. It checks the public catalog first, then
 requests at most two completions from the pinned free model and provider per invocation.
-The only objective is `Sum [17,-4,9]`. The only executable call is that exact input
-to the local sum tool. The provider receives the synthetic objective, tool schema
+Choose one fixed synthetic case with the optional argument after `--staging`:
+
+| Case | Objective | Expected local result |
+| --- | --- | --- |
+| `sum` (default) | Sum `[17,-4,9]` | 22 |
+| `summary` | Summarize `[8,-3,8,0]` | Count 4, sum 13, minimum -3, maximum 8 |
+| `columns` | Total columns of `[[7,-4],[0,9],[-2,1]]` | Three rows, totals 5 and 6 |
+
+For example, run `node scripts/basic-staging-probe.mjs --staging columns`.
+Each invocation permits only its case's tool and exact inputs. The provider receives the synthetic objective, tool schema
 and verified tool result. A second call asks for the final JSON answer. Both
 responses must report zero cost and match the pinned identities. Null cost means
 the upstream cost is unknown. The command never retries. Inspect the provider's
