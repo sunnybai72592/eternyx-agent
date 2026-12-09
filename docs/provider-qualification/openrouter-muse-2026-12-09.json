@@ -1,0 +1,106 @@
+{
+  "schema": "eternyx-provider-qualification-v1",
+  "reviewedOn": "2026-12-09",
+  "status": "research-only",
+  "baselines": {
+    "agent": "2dd5b3b36b0c94a7666f57686b503540d43a0750",
+    "universe": "1944dbe16f74c2808da2b592e76183b94508c7f6"
+  },
+  "candidate": {
+    "alias": "muse-ember",
+    "modelId": "meta/muse-ember-1.1:free",
+    "gateway": "openrouter",
+    "proposedProvider": "meta",
+    "endpoint": "https://openrouter.ai/api/v1/chat/completions",
+    "listingPricing": "zero-listed-not-endpoint-verified",
+    "providerRetention": "30-days-provider-directory-not-endpoint-attestation",
+    "liveQualification": "pending",
+    "commercialEligibility": "pending",
+    "geographicEligibility": "pending",
+    "endpointPrivacyEligibility": "pending"
+  },
+  "limits": {
+    "documentedFreeVariantRequestsPerMinute": 20,
+    "documentedFreeVariantRequestsPerDay": 50,
+    "documentedPurchasedCreditThresholdUsd": 10,
+    "documentedHigherDailyLimit": 1000,
+    "planningRequestsPerDay": 40,
+    "planningRequestsPerMinute": 10,
+    "planningConcurrentRequests": 1,
+    "approvedSpendMicroUsd": 0,
+    "creditPurchaseAuthorized": false,
+    "autoRechargeAuthorized": false,
+    "actualAccountQuotaVerified": false
+  },
+  "activation": {
+    "mockTransportReviewAllowed": true,
+    "liveInferenceAuthorized": false,
+    "customerTrafficAuthorized": false,
+    "privateDataAuthorized": false,
+    "toolExecutionAuthorized": false,
+    "paidFallbackAuthorized": false,
+    "modelFallbackAuthorized": false,
+    "providerFallbackAuthorized": false,
+    "rawApiResaleAuthorized": false,
+    "redTeamAuthorized": false
+  },
+  "gates": [
+    {
+      "id": "exact-model-and-endpoint-verification",
+      "status": "pending"
+    },
+    {
+      "id": "applicable-model-terms-and-geography",
+      "status": "pending"
+    },
+    {
+      "id": "endpoint-price-and-privacy-verification",
+      "status": "pending"
+    },
+    {
+      "id": "trusted-synthetic-provenance",
+      "status": "pending"
+    },
+    {
+      "id": "account-quota-and-billing-settings",
+      "status": "pending"
+    },
+    {
+      "id": "mock-transport-acceptance",
+      "status": "pending"
+    },
+    {
+      "id": "atomic-quota-and-cost-reservations",
+      "status": "pending"
+    },
+    {
+      "id": "explicit-staging-approval",
+      "status": "pending"
+    },
+    {
+      "id": "independent-execution-authorization",
+      "status": "pending"
+    },
+    {
+      "id": "customer-privacy-and-commercial-review",
+      "status": "pending"
+    }
+  ],
+  "sources": {
+    "openRouterTerms": "https://openrouter.ai/terms",
+    "openRouterPrivacy": "https://openrouter.ai/privacy",
+    "freeModels": "https://openrouter.ai/collections/free-models",
+    "modelListing": "https://openrouter.ai/meta/muse-ember-1.1:free",
+    "providerDirectory": "https://openrouter.ai/providers",
+    "routing": "https://openrouter.ai/docs/guides/routing/provider-selection",
+    "metaTerms": "https://dev.meta.ai/legal/terms-of-service",
+    "metaGeography": "https://dev.meta.ai/legal/geographic-use-policy",
+    "metaAup": "https://dev.meta.ai/legal/acceptable-use-policy"
+  },
+  "evidenceLimits": [
+    "Model listing search excerpt confirms identifier; full model page unavailable in research tool.",
+    "Provider-directory retention is not proof of exact endpoint practices.",
+    "Meta hosted-platform terms and geographic policy applicability not resolved.",
+    "No account access, live quota measurement, provider request or legal approval performed."
+  ]
+}
