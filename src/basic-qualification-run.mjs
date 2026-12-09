@@ -14,11 +14,19 @@ export async function runBasicQualification({ directory, key, fetcher = fetch })
     await writeFile(target + '.tmp', JSON.stringify(data, null, 2) + '\n', { flag: 'wx', mode: 0o600 });
     await rename(target + '.tmp', target);
   }
+  async function recordAttempt(event) {
+    try {
+      await save(event.caseId + '-attempt-' + event.attempt + '-' + event.phase,
+        { ...event, recordedAt: new Date().toISOString() });
+    } catch {
+      throw Error('ATTEMPT_EVIDENCE_WRITE_FAILED');
+    }
+  }
   const reports = [];
   const ids = new Set();
   for (const caseId of stagingCaseIds) {
     await save(caseId + '-started', { caseId, startedAt: new Date().toISOString() });
-    const report = await runBasicStagingProbe({ key, fetcher, caseId });
+    const report = await runBasicStagingProbe({ key, fetcher, caseId, recordAttempt });
     await save(caseId, report);
     reports.push(report);
     let reason = report.reason;
