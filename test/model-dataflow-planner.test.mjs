@@ -162,3 +162,77 @@ test('revision CLI is opt-in and rejects noninteractive sessions before any pers
  const r=spawnSync(process.execPath,[cli,'--local-model-revise','fixture:local',f.path,'one',file],{encoding:'utf8',input:'SEND_OBJECTIVE_TO_LOCAL_MODEL\n',timeout:10000});
  assert.equal(r.status,1);assert.match(r.stderr,/INTERACTIVE_APPROVAL_REQUIRED/);assert.equal(existsSync(f.path),false);
 });
+
+const alternativeRequest=(p,eventId='alt')=>({eventId,previousEventId:p.manifest.eventId,proposalHash:p.proposalHash,confirmation:'ALTERNATIVE '+p.proposalHash});
+const selection=(c,id)=>({originalEventId:c.original.eventId,alternativeEventId:c.alternative.eventId,selectedEventId:id,comparisonHash:c.comparisonHash,confirmation:'SELECT '+id+' '+c.comparisonHash});
+const simpler=()=>JSON.stringify({status:'planned',tasks:[{id:'x',kind:'literal',tool:'math.sum',input:{values:[10,20]}}]});
+test('alternative requires explicit consent and sends prior graph only to same planning route',async t=>{
+ const seen=[];const f=fixture(t,async input=>{seen.push(input);return proposal();});
+ const p=await f.planner.propose(req());
+ await assert.rejects(f.planner.proposeAlternative({...alternativeRequest(p),confirmation:'yes'}),/ALTERNATIVE_APPROVAL/);
+ assert.equal(seen.length,1);
+ const a=await f.planner.proposeAlternative(alternativeRequest(p));
+ assert.equal(a.state,'awaiting_comparison');assert.equal(f.planner.inspect('one').state,'awaiting_comparison');
+ assert.equal(seen[1].objective,p.manifest.objective);assert.deepEqual(JSON.parse(seen[1].context),{previousPlan:p.manifest.plan});
+ assert.throws(()=>f.planner.retain(retention(p),f.store),/INACTIVE/);assert.throws(()=>f.planner.retain(retention(a),f.store),/INACTIVE/);
+ assert.equal(existsSync(f.path),false);
+});
+test('structural dominance cannot establish correctness or execution authority',async t=>{
+ let i=0;const f=fixture(t,async()=>++i===1?proposal():simpler());
+ const p=await f.planner.propose(req());await f.planner.proposeAlternative(alternativeRequest(p));
+ const c=f.planner.compare('one','alt');assert.equal(c.structuralPreference,'alt');assert.equal(c.relationship,'structural-dominance');
+ assert.equal(c.original.estimatedBatches,2);assert.equal(c.alternative.estimatedBatches,1);
+ assert.equal(c.original.referenceCount,2);assert.equal(c.semanticEquivalenceVerified,false);assert.equal(c.executionAuthorized,false);
+ assert.equal(existsSync(f.path),false);assert.deepEqual(f.planner.compare('one','alt'),c);
+});
+test('identical graphs tie without automatic selection',async t=>{
+ const f=fixture(t),p=await f.planner.propose(req());await f.planner.proposeAlternative(alternativeRequest(p));
+ const c=f.planner.compare('one','alt');assert.equal(c.relationship,'tie');assert.equal(c.structuralPreference,null);
+ assert.equal(f.planner.inspect('one').state,'awaiting_comparison');
+});
+test('trade-offs have no structural winner',async t=>{
+ let i=0;const f=fixture(t,async()=>++i===1?proposal():JSON.stringify({status:'planned',tasks:[{id:'x',kind:'literal',tool:'math.sum',input:{values:Array.from({length:100},()=>100)}}]}));
+ const p=await f.planner.propose(req());await f.planner.proposeAlternative(alternativeRequest(p));
+ const c=f.planner.compare('one','alt');assert.equal(c.relationship,'trade-off');assert.equal(c.structuralPreference,null);
+});
+test('select exact pair, preserve earliest expiry, invalidate loser and require fresh retention and execution review',async t=>{
+ let i=0,now=1000;const f=fixture(t,async()=>++i===1?proposal():simpler(),{clock:()=>now});
+ const p=await f.planner.propose(req());now+=1000;
+ const a=await f.planner.proposeAlternative(alternativeRequest(p)),c=f.planner.compare('one','alt');
+ assert.throws(()=>f.planner.select({...selection(c,'one'),confirmation:'yes'}),/SELECTION_APPROVAL/);
+ assert.throws(()=>f.planner.select(selection(c,'unknown')),/SELECTION_APPROVAL/);
+ // Operator can choose the more complete original despite lower structural score.
+ const selected=f.planner.select(selection(c,'one'));
+ assert.equal(selected.manifest.expiresAt,p.manifest.expiresAt);
+ assert.notEqual(selected.proposalHash,p.proposalHash);assert.equal(selected.manifest.selection.comparisonHash,c.comparisonHash);
+ assert.equal(f.planner.inspect('alt').state,'not_selected');
+ assert.throws(()=>f.planner.select(selection(c,'one')),/COMPARISON_INACTIVE/);
+ assert.throws(()=>f.planner.retain(retention(a),f.store),/INACTIVE/);
+ assert.throws(()=>f.planner.retain(retention(p),f.store),/RETENTION/);
+ f.planner.retain(retention(selected),f.store);
+ const store=f.store();try{
+  const pending=store.inspect('one');assert.equal(pending.state,'awaiting_review');assert.equal(pending.result,null);
+  const done=await store.execute({eventId:'one',reviewHash:pending.reviewHash,confirmation:'APPROVE '+pending.reviewHash});
+  assert.equal(done.state,'completed');assert.equal(done.result.dataflowResult.tasks.at(-1).receipt.output.sum,32);
+ }finally{store.close();}
+});
+test('expired original prevents selection even when alternative is still fresh',async t=>{
+ let now=1000;const f=fixture(t,async()=>proposal(),{clock:()=>now});const p=await f.planner.propose(req());now+=1000;
+ await f.planner.proposeAlternative(alternativeRequest(p));const c=f.planner.compare('one','alt');now=p.manifest.expiresAt;
+ assert.throws(()=>f.planner.select(selection(c,'alt')),/COMPARISON_INACTIVE/);assert.equal(existsSync(f.path),false);
+});
+for(const mode of ['invalid','unsupported','failure']){
+ test('alternative '+mode+' cannot create retention authority',async t=>{
+  let i=0;const f=fixture(t,async()=>{if(++i===1)return proposal();if(mode==='failure')throw Error('offline');return mode==='unsupported'?JSON.stringify({status:'unsupported',reason:'No alternative'}):'{}';});
+  const p=await f.planner.propose(req());
+  if(mode==='unsupported')assert.equal((await f.planner.proposeAlternative(alternativeRequest(p))).state,'unsupported');
+  else await assert.rejects(f.planner.proposeAlternative(alternativeRequest(p)));
+  assert.equal(f.planner.inspect('one').state,'cancelled');assert.throws(()=>f.planner.retain(retention(p),f.store),/INACTIVE/);assert.equal(existsSync(f.path),false);
+ });
+}
+test('comparison CLI rejects noninteractive sessions before persistence',t=>{
+ const f=fixture(t),file=join(f.dir,'objective.txt');writeFileSync(file,req().objective);
+ const cli=fileURLToPath(new URL('../src/model-dataflow-cli.mjs',import.meta.url));
+ const r=spawnSync(process.execPath,[cli,'--local-model-compare','fixture:local',f.path,'one',file],{encoding:'utf8',input:'SEND_OBJECTIVE_TO_LOCAL_MODEL\n',timeout:10000});
+ assert.equal(r.status,1);assert.match(r.stderr,/INTERACTIVE_APPROVAL_REQUIRED/);assert.equal(existsSync(f.path),false);
+});
