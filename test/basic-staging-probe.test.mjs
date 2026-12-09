@@ -30,7 +30,7 @@ async function fixture({ cost = 0, wrongInput = false, wrongAnswer = false, unav
       function: { name: wrongTool ? 'math_sum' : wireName, arguments: JSON.stringify(wrongInput ? { values: [22] } : input) } }] }
       : { role: 'assistant', content: wrongAnswer ? '{"sum":23}' : answer };
     if (!first) assert.deepEqual(body.messages.at(-1), { role: 'tool', tool_call_id: 'sum1', content: answer });
-    return Response.json({ provider: wrongProvider ? 'other' : PROFILE.providerLabel, model: PROFILE.model, usage: { cost },
+    return Response.json({ id: 'gen-fixture-' + requests.length, provider: wrongProvider ? 'other' : PROFILE.providerLabel, model: PROFILE.model, usage: { cost },
       choices: [{ finish_reason: first ? 'tool_calls' : 'stop', message }] });
   } });
   assert.ok(!JSON.stringify(report).includes('test-secret'));
@@ -40,6 +40,7 @@ async function fixture({ cost = 0, wrongInput = false, wrongAnswer = false, unav
 test('two zero-cost turns with an independently verified local receipt', async () => {
   const report = await fixture();
   assert.equal(report.verified, true);
+  assert.deepEqual(report.generationIds, ['gen-fixture-1','gen-fixture-2']);
   const review = reviewBasicStagingReports([JSON.parse(JSON.stringify(report))]);
   assert.equal(review.cases.find(c => c.caseId === report.caseId).status, 'CONSISTENT');
   assert.deepEqual(report.reportedCostPerAttempt, [0,0]);
@@ -65,6 +66,7 @@ for (const config of [
   const report = await fixture(config);
   assert.equal(report.caseId, config.caseId);
   assert.equal(report.verified, true);
+  assert.deepEqual(report.generationIds, ['gen-fixture-1','gen-fixture-2']);
   const review = reviewBasicStagingReports([JSON.parse(JSON.stringify(report))]);
   assert.equal(review.cases.find(c => c.caseId === report.caseId).status, 'CONSISTENT');
   assert.deepEqual(report.receipts[0].output, JSON.parse(config.answer));

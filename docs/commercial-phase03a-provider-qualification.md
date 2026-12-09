@@ -96,3 +96,17 @@ costs per case. Exit code 1 indicates incomplete or inconsistent evidence and
 2 indicates unreadable or invalid input. Older reports without the verified
 answer return ANSWER_UNCONFIRMED if the other checks pass. Provider origin and
 billing require corroboration from the provider's own activity records.
+
+### Corroborate provider activity
+
+New probe reports record one OpenRouter generation ID per completion attempt.
+A missing ID stays null. With the staging key available, run
+`node scripts/basic-staging-review.mjs --activity sum.json summary.json columns.json`.
+After local review, this checks all six IDs for uniqueness before issuing up to
+six authenticated GET requests to the fixed OpenRouter generation metadata endpoint.
+Each record must match its submitted ID, the pinned model and provider, a completed
+tool-call or final-answer turn as appropriate, and numeric zero total cost.
+An unavailable or mismatched record stops the check. The command never replays
+inference. Metadata corroborates the submitted IDs and their costs; it cannot
+establish which prompt or local receipt produced them. Old reports remain
+readable offline but need independently captured IDs for activity review.
