@@ -151,3 +151,12 @@ test('the loop refuses an empty objective and an unbounded step count', async ()
   assert.throws(() => createAgentLoop({ transport: scripted([]), authorizer: null }), /INVALID_AUTHORIZER/);
   assert.throws(() => createAgentLoop({ transport: scripted([]), authorizer: createAgentAuthorizer(), maxSteps: 0 }), /INVALID_MAX_STEPS/);
 });
+
+test('trusted call guard fails closed on denial, exception or asynchronous response',async()=>{
+ for(const callGuard of [()=>false,()=>{throw Error('guard failure')},async()=>true]){
+  const transport=scripted([{text:null,toolCalls:[call('c','math.sum',{values:[1]})]},{text:'refused',toolCalls:[]}]);
+  const authorizer=createAgentAuthorizer();
+  const result=await createAgentLoop({transport,authorizer,callGuard}).run('sum');
+  assert.equal(result.receipts.length,0);assert.equal(result.refusals[0].reason,'OBJECTIVE_CALL_DENIED');assert.equal(authorizer.stats().grants,0);
+ }
+});
