@@ -83,6 +83,7 @@ async function main() {
       }
     }
     if (result.final) console.log(`\nfinal: ${result.final}`);
+    console.log(`objective verified: ${result.objectiveVerified} (${result.evidence})`);
     console.log(`\nreceipts: ${result.receipts.length}  refusals: ${result.refusals.length}  grants: ${authorizer.stats().grants}`);
     console.log(`digest: ${payload.digest}`);
   }

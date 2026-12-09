@@ -94,7 +94,7 @@ test('the model is offered the registry tools and nothing else', async () => {
 
 test('the step ceiling stops the loop and the run is not reported as successful', async () => {
   const transport = scripted([
-    { text: null, toolCalls: [call('call_1', 'math.sum', { values: [1] })] }
+    ...Array.from({length:3},(_,i)=>({text:null,toolCalls:[call('call_'+i,'math.sum',{values:[1]})]}))
   ]);
   const result = await createAgentLoop({ transport, authorizer: createAgentAuthorizer(), maxSteps: 3 }).run('loop forever');
   assert.equal(result.status, 'incomplete');

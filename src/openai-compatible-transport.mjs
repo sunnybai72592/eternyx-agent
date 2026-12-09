@@ -39,6 +39,7 @@ export function createOpenAICompatibleTransport({
   function toWire(messages) {
     return messages.map(m => {
       if (m.role === 'tool') return { role: 'tool', content: m.content, tool_call_id: m.toolCallId };
+      if(m.role==='assistant'&&m.toolCalls) return {role:'assistant',content:m.content,tool_calls:m.toolCalls.map(c=>({id:c.id,type:'function',function:{name:c.name,arguments:JSON.stringify(c.arguments)}}))};
       return { role: m.role, content: m.content };
     });
   }
@@ -99,7 +100,9 @@ export function createOpenAICompatibleTransport({
             try {
               parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts)));
             } catch { finish('INVALID_MODEL_RESPONSE'); return; }
-            const choice = parsed?.choices?.[0];
+            if(parsed?.error || !Array.isArray(parsed?.choices) || parsed.choices.length!==1) { finish('INVALID_MODEL_RESPONSE'); return; }
+            const choice = parsed.choices[0];
+            if(choice.finish_reason!==undefined && !['stop','tool_calls'].includes(choice.finish_reason)) { finish('INVALID_MODEL_RESPONSE'); return; }
             const message = choice?.message;
             if (!message || message.role !== 'assistant') { finish('INVALID_MODEL_RESPONSE'); return; }
             const content = message.content;
@@ -111,7 +114,7 @@ export function createOpenAICompatibleTransport({
               for (const c of rawCalls) {
                 if (!c || typeof c !== 'object' || !c.function || typeof c.function.name !== 'string') { finish('INVALID_MODEL_RESPONSE'); return; }
                 calls.push({
-                  id: typeof c.id === 'string' && c.id ? c.id : `call_${calls.length}`,
+                  id: c.id,
                   name: c.function.name,
                   // The OpenAI shape carries arguments as a JSON string.
                   arguments: c.function.arguments
