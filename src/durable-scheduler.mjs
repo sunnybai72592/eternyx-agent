@@ -94,8 +94,9 @@ export function openDurableScheduler(path,{mode='locked',clock=Date.now,random=M
    if(row.next_attempt_at!==null&&row.next_attempt_at>t)deny('WORK_ITEM_NOT_YET_DUE');
    // A reviewed resume is pinned to the same reviewed mission. Never
    // substitute another review or allow an unbound caller to take its slot.
-   const previous=db.prepare("SELECT kind,detail FROM scheduler_events WHERE store=? AND work_id=? ORDER BY seq DESC LIMIT 1").get(store,workId);
-   if(previous?.kind==='reconciled_resume'&&JSON.parse(previous.detail).reviewHash!==reviewHash)deny('SCHEDULER_REVIEW_MISMATCH');
+   const previous=db.prepare("SELECT detail FROM scheduler_events WHERE store=? AND work_id=? AND kind='claimed' ORDER BY seq DESC LIMIT 1").get(store,workId);
+   const pinned=previous&&JSON.parse(previous.detail).reviewHash;
+   if(digest(pinned)&&pinned!==reviewHash)deny('SCHEDULER_REVIEW_MISMATCH');
    const fence=row.fence+1,claimId=randomUUID(),leaseUntil=t+LEASE;
    db.prepare("UPDATE work_items SET state='leased',fence=?,attempts=attempts+1,lease_until=?,claim_id=?,updated_at=? WHERE store=? AND work_id=?").run(fence,leaseUntil,claimId,t,store,workId);
    appendEvent(store,workId,'claimed',{fence,claimId,leaseUntil,attempt:row.attempts+1,reviewHash});
