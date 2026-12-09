@@ -34,3 +34,11 @@ test('dedicated installer is non-superuser, and CI never targets a hosted databa
  assert.match(workflow,/db\/quota-hosted-rollback-rehearsal\.sql/);
  assert.match(workflow,/for attempt in 1 2/);
 });
+
+test('disposable fixture includes the API gateway role checked by rollback rehearsal',()=>{
+ const fixture=read('db/quota-hosted-installer-fixture.sql');
+ assert.match(fixture,/CREATE ROLE authenticator NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE NOINHERIT;/);
+ assert.match(fixture,/GRANT anon, authenticated, service_role TO authenticator WITH INHERIT FALSE, SET TRUE;/);
+ assert.equal((rehearsal.match(/^REVOKE ALL ON .* FROM PUBLIC,anon,authenticated,service_role,authenticator;$/gm)||[]).length,3);
+ assert.match(rehearsal,/FOREACH r IN ARRAY ARRAY\['anon','authenticated','service_role','authenticator'\]/);
+});
