@@ -89,6 +89,16 @@ The backend direction is the hosted Supabase project, so the same semantics exis
 
 What this does not close: the worker process is not sandboxed and runs with the operator's privileges; the local store is plaintext SQLite on one host with a process-scoped claim token rather than an authenticated principal; there is no cross-host lease, no distributed lock, no automatic crash repair and no independent trust anchor. The PostgreSQL candidate has not been applied to any hosted database, and hosted settings, real JWTs, REST and account isolation remain unverified.
 
+## Fifth gap addressed after this review
+
+The durable mission scheduler was a ledger with no operator surface, no named gate and no bridge to the governed agent loop. A scheduler that nothing reads is a claim about durability rather than evidence of it, and an agent tool call that runs outside the ledger has no fence and no retry classification at all.
+
+The scheduler now has an operator CLI (`src/mission-scheduler-cli.mjs`) that exposes only what an operator may read or repair, a named release gate check (`durable-mission-scheduler-crash-and-retry`) that proves a stale claim is fenced out, a transient failure is rescheduled instead of written off, a terminal failure is dead-lettered with its reason and the event chain verifies, and a bridge (`src/agent-mission-ledger.mjs`) that claims every authorized agent tool call under a fence before the tool runs and settles it afterwards. A denied proposal is never claimed. The loop still never re-runs a call on the model's behalf: a classified transient failure becomes a durable scheduled attempt for a later run, not a second execution in the same turn.
+
+The same semantics exist as a review-only PostgreSQL candidate in `db/scheduler-candidate.sql` with an acceptance script in `db/scheduler-acceptance.sql`, in the same posture as the supervised runtime candidate: default deny, forced RLS, revoked grants, no policies, not generated into `supabase/migrations/`, not deployed. CI runs both scripts in PostgreSQL 17. The documented detail is in `docs/durable-mission-scheduler.md`.
+
+What this does not close: the local ledger is plaintext SQLite on one host with no independent trust anchor, the candidate has not been applied to any hosted database, there is no cross-host lease or distributed lock, and the PostgreSQL canonical digest is not interchangeable with the local rehearsal digest.
+
 ## Order of the next acceptance work
 
 1. Run the existing inference acceptance on an approved local model. Record model digest, held-out task quality, elapsed time and failures alongside the deterministic replay baseline.
