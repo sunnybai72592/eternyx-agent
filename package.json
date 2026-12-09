@@ -13,6 +13,7 @@
     "demo": "node src/cli.mjs examples/mission.json",
     "start": "node src/cli.mjs",
     "plan": "node src/plan-cli.mjs",
+    "agent": "node src/agent-cli.mjs",
     "mission": "node src/mission-cli.mjs",
     "runtime": "node src/runtime-cli.mjs",
     "web": "node src/web-cli.mjs",

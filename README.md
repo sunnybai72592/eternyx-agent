@@ -1,6 +1,6 @@
 # ETERNYX Agent — local autonomous mission platform
 
-A standalone, local-first agent runtime built around a governance spine: a signed principal, a validated mission contract, an independent cost ledger, a single-use approval and a tamper-evident audit chain. The repository contains **210 runtime modules**, **177 test files (1435 tests, 9 skipped)** and **151 design documents**.
+A standalone, local-first agent runtime built around a governance spine: a signed principal, a validated mission contract, an independent cost ledger, a single-use approval and a tamper-evident audit chain. The repository contains **216 runtime modules**, **181 test files (1472 tests, 11 skipped)** and **152 design documents**.
 
 This is **trusted, single-user, local code**. It runs on loopback, stores state in plaintext SQLite outside the repository, and has no hosted deployment, no public egress and no paid provider. Do not expose it as an API or point it at untrusted files without further isolation.
 
@@ -10,7 +10,7 @@ Node.js 22.13+ (latest 22.x patch recommended) and npm required. No third-party 
 
 ```sh
 npm ci --ignore-scripts
-npm test          # 1435 tests
+npm test          # 1472 tests
 npm run demo      # two-tool deterministic mission
 npm start -- examples/mission.json
 npm run web       # local Mission Control on http://127.0.0.1:4173
@@ -55,7 +55,11 @@ Cognitive decision memory, unified cognitive strategy review, causal reasoning, 
 
 ### Model access
 
-The only reachable model is a **local Ollama server on IPv4 loopback**, sending one prompt and receiving JSON. No tool calling, no streaming, no cloud provider anywhere in the code. `src/model-router.mjs` routes by purpose with per-provider call, concurrency and byte budgets. Plans are proposals that require human review before anything runs. See [awakening](docs/awakening.md).
+The only reachable model is a **local Ollama server on IPv4 loopback**, sending one prompt and receiving JSON. `src/model-router.mjs` routes by purpose with per-provider call, concurrency and byte budgets. Plans are proposals that require human review before anything runs. See [awakening](docs/awakening.md).
+
+### Tool-calling agent loop
+
+The model may **propose** a tool call; the runtime decides whether it happens. `src/model-protocol.mjs` defines a provider-neutral envelope, `src/ollama-transport.mjs` and `src/openai-compatible-transport.mjs` carry it, `src/agent-authorization.mjs` turns each proposal into a one-use sentinel grant, and `src/agent-loop.mjs` runs propose → validate → authorize → execute → verify. Model output is untrusted data: it can never define a tool, widen its scope or decide that a call succeeded. The five deterministic local tools are the only things it can reach. See [model protocol](docs/model-protocol.md).
 
 ### Intelligence OS, engineering, enterprise and commerce
 
@@ -73,7 +77,7 @@ A dormant private PostgreSQL schema with generated Supabase migrations, rollback
 
 Four gaps stand between this repository and a fully functional multitasking agent. Three are already scaffolded.
 
-1. **The model is one-shot.** The only model reachable is the loopback Ollama adapter, and it returns a single JSON object. An agent that cannot call a tool and read the result can only propose a plan for a human to approve. Tool calling, streaming and a provider-neutral adapter are the missing pieces.
+1. **The model is one-shot.** Closed. The model can now propose tool calls and the runtime executes them under a one-use grant; see [model protocol](docs/model-protocol.md). What is still missing is streaming and a provider-neutral adapter with credentials.
 2. **Workers die with the parent.** Parallel graph execution and priority queues run in worker threads owned by one process. Durable engines exist per feature, but there is no single scheduler with leases, retries and restart recovery that the agent runs on.
 3. **There is nothing to multitask over yet.** A delegated worker receives a reviewed task list and no filesystem, no network and no credentials. The execution runtime that could grant real capability is well built, but only operator-registered programs use it; the browser and connector pieces are candidates.
 4. **It still asks permission every step.** Sentinel approvals are one-time per mission. Autonomy needs policy-bound budgets — what may be done unattended, for how long, at what cost — rather than a human click per step.
@@ -98,6 +102,14 @@ Every subsystem has a design document under `docs/`. Start with:
 
 ## CLI surface
 
-`npm run` exposes the local operators: `demo`, `start`, `plan`, `mission`, `runtime`, `web`, `governance`, `autonomy`, `execution`, `build:edge-preview`, `accept:local-model`, `accept:release-local`, `accept:recovery`, `accept:performance`, `audit:offline`, `enterprise:offline`, `commerce:offline`, `migrate:hosted` and `rehearse:hosted`.
+`npm run` exposes the local operators: `demo`, `start`, `plan`, `agent`, `mission`, `runtime`, `web`, `governance`, `autonomy`, `execution`, `build:edge-preview`, `accept:local-model`, `accept:release-local`, `accept:recovery`, `accept:performance`, `audit:offline`, `enterprise:offline`, `commerce:offline`, `migrate:hosted` and `rehearse:hosted`.
+
+`npm run agent` is the tool-calling loop and needs a local model:
+
+```sh
+ETERNYX_LOCAL_MODEL=1 ETERNYX_MODEL=qwen2.5:1.5b npm run agent -- "count the words in 'red blue green'"
+```
+
+It prints every proposal, authorization decision, receipt and refusal, so the run is reconstructable from its own output.
 
 Nothing in this package deploys to, or modifies, the existing Eternyx Universe.
