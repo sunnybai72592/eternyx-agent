@@ -28,6 +28,16 @@ jobs:
             docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d agent_ci < "$script"
           done
 
+      - name: Rehearse dormant shared quota authority in disposable PostgreSQL 17
+        env:
+          PG_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          for script in db/quota-rehearsal-fixture.sql db/quota-rehearsal-candidate.sql db/quota-rehearsal-acceptance.sql; do
+            docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d agent_ci < "$script"
+          done
+          bash db/quota-rehearsal-concurrency.sh
+
   hosted-migration-rehearsal:
     runs-on: ubuntu-latest
     timeout-minutes: 10
