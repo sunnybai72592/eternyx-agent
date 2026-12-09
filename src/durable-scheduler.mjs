@@ -11,6 +11,7 @@ const label=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(v);
 const integer=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
 const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const GENESIS='0'.repeat(64);
+const digest=v=>typeof v==='string'&&/^[a-f0-9]{64}$/.test(v);
 const sha=v=>createHash('sha256').update(v).digest('hex');
 
 // One scheduler owns every durable queue. Each queue keeps its own truth about
@@ -81,8 +82,8 @@ export function openDurableScheduler(path,{mode='locked',clock=Date.now,random=M
  }
  // Claim a work item. The fence increments on every claim, so a previous
  // holder of the same item can never renew or settle it again.
- function claim(store,workId){
-  if(!label(store)||!label(workId))deny('INVALID_SCHEDULER_WORK');
+ function claim(store,workId,reviewHash=null){
+  if(!label(store)||!label(workId)||(reviewHash!==null&&!digest(reviewHash)))deny('INVALID_SCHEDULER_WORK');
   return tx(()=>{
    const t=now(),row=upsertPending(store,workId,t);
    if(row.state==='dead')deny('WORK_ITEM_DEAD_LETTERED');
@@ -91,10 +92,27 @@ export function openDurableScheduler(path,{mode='locked',clock=Date.now,random=M
    if(row.attempts>=retryPolicy.maxAttempts&&row.state==='pending')deny('RETRY_BUDGET_EXHAUSTED');
    if(row.state==='settled')deny('WORK_ITEM_ALREADY_SETTLED');
    if(row.next_attempt_at!==null&&row.next_attempt_at>t)deny('WORK_ITEM_NOT_YET_DUE');
+   // A reviewed resume is pinned to the same reviewed mission. Never
+   // substitute another review or allow an unbound caller to take its slot.
+   const previous=db.prepare("SELECT kind,detail FROM scheduler_events WHERE store=? AND work_id=? ORDER BY seq DESC LIMIT 1").get(store,workId);
+   if(previous?.kind==='reconciled_resume'&&JSON.parse(previous.detail).reviewHash!==reviewHash)deny('SCHEDULER_REVIEW_MISMATCH');
    const fence=row.fence+1,claimId=randomUUID(),leaseUntil=t+LEASE;
    db.prepare("UPDATE work_items SET state='leased',fence=?,attempts=attempts+1,lease_until=?,claim_id=?,updated_at=? WHERE store=? AND work_id=?").run(fence,leaseUntil,claimId,t,store,workId);
-   appendEvent(store,workId,'claimed',{fence,claimId,leaseUntil,attempt:row.attempts+1});
+   appendEvent(store,workId,'claimed',{fence,claimId,leaseUntil,attempt:row.attempts+1,reviewHash});
    return {store,workId,fence,claimId,leaseUntil,attempt:row.attempts+1};
+  });
+ }
+ // Record the actual inner objective fence before dispatch. This binds
+ // checkpoint recovery to a particular claimed attempt, not just an ID.
+ function bindInner(claim,innerFence){
+  if(!claim||!integer(innerFence,1,Number.MAX_SAFE_INTEGER))deny('INVALID_INNER_FENCE');
+  return tx(()=>{
+   const t=now(),row=item(claim.store,claim.workId);
+   if(!row||row.state!=='leased'||row.fence!==claim.fence||row.claim_id!==claim.claimId||t>=row.lease_until)deny('SCHEDULER_CLAIM_LOST');
+   const prior=db.prepare("SELECT detail FROM scheduler_events WHERE store=? AND work_id=? AND kind='inner_bound' ORDER BY seq DESC LIMIT 1").get(claim.store,claim.workId);
+   if(prior&&JSON.parse(prior.detail).fence===claim.fence)deny('SCHEDULER_INNER_ALREADY_BOUND');
+   appendEvent(claim.store,claim.workId,'inner_bound',{fence:claim.fence,innerFence});
+   return true;
   });
  }
  // Renew a lease. A claim that lost its fence is refused: the work it was
@@ -180,6 +198,53 @@ export function openDurableScheduler(path,{mode='locked',clock=Date.now,random=M
  function reconciliationStatus(){
   return tx(()=>{const t=now();return {automaticRetry:false,reviewRequired:db.prepare("SELECT store,work_id,state,fence,attempts,last_error FROM work_items WHERE (state='leased' AND lease_until<=?) OR (state='pending' AND last_error='LEASE_EXPIRED') OR (state='dead' AND last_error='AMBIGUOUS_LEASE_EXPIRY') ORDER BY store,work_id").all(t)};});
  }
+ // Trusted local adapters are explicitly registered by the operator.
+ // Only quarantined ambiguous work with a review-bound claim can be reviewed.
+ function recoveryPlan(store,workId,t){
+  if(!label(store)||!label(workId))deny('INVALID_SCHEDULER_WORK');
+  if(!verify().valid)deny('SCHEDULER_INTEGRITY_FAILED');
+  const row=item(store,workId);
+  if(!row||row.state!=='dead')deny('SCHEDULER_RECOVERY_INACTIVE');
+  const events=db.prepare("SELECT kind,detail,entry_hash FROM scheduler_events WHERE store=? AND work_id=? ORDER BY seq DESC").all(store,workId);
+  const last=events[0],lastDetail=last&&JSON.parse(last.detail);
+  if(!last||!['lease_expired','dead_lettered'].includes(last.kind)||lastDetail.reason!=='AMBIGUOUS_INTERRUPTION'||lastDetail.fence!==row.fence)deny('SCHEDULER_RECOVERY_NOT_AMBIGUOUS');
+  const claimEvent=events.find(e=>e.kind==='claimed'),binding=claimEvent&&JSON.parse(claimEvent.detail);
+  if(!binding||binding.fence!==row.fence||!digest(binding.reviewHash))deny('SCHEDULER_RECOVERY_UNBOUND');
+  const adapter=adapters.get(store);
+  if(typeof adapter?.recoveryEvidence!=='function')deny('SCHEDULER_RECOVERY_ADAPTER_REQUIRED');
+  const e=adapter.recoveryEvidence(workId);
+  if(!e||e.id!==workId||e.reviewHash!==binding.reviewHash)deny('SCHEDULER_RECOVERY_EVIDENCE_MISMATCH');
+  const inner=events.find(x=>x.kind==='inner_bound'),innerBinding=inner&&JSON.parse(inner.detail);
+  let action='hold';
+  if(e.state==='completed'&&digest(e.resultHash))action='record-completed';
+  else if(e.state==='interrupted'&&e.error==='CLAIM_EXPIRED'&&innerBinding?.fence===row.fence&&innerBinding.innerFence===e.innerFence&&digest(e.checkpointHash)&&integer(e.checkpointCount,1,1024)&&row.attempts<retryPolicy.maxAttempts&&typeof adapter.resumeReviewed==='function')action='reviewed-resume';
+  const body={schema:'eternyx-mission-reconciliation-v1',store,workId,fence:row.fence,attempts:row.attempts,reviewHash:binding.reviewHash,quarantineEventHash:last.entry_hash,innerState:e.state,innerFence:e.innerFence??null,resultHash:e.resultHash??null,checkpointHash:e.checkpointHash??null,checkpointCount:e.checkpointCount??0,action,automaticRetry:false};
+  return {body,reviewHash:hash(body),adapter};
+ }
+ function previewReconciliation(store,workId){
+  return tx(()=>{const p=recoveryPlan(store,workId,now());return {...p.body,reconciliationHash:p.reviewHash};});
+ }
+ function reconcile(req){
+  if(!exact(req,['store','workId','reconciliationHash','confirmation'])||!digest(req.reconciliationHash)||req.confirmation!=='RECONCILE '+req.reconciliationHash)deny('SCHEDULER_RECOVERY_APPROVAL_REQUIRED');
+  return tx(()=>{
+   const t=now(),p=recoveryPlan(req.store,req.workId,t),b=p.body;
+   if(p.reviewHash!==req.reconciliationHash)deny('SCHEDULER_RECOVERY_REVIEW_CHANGED');
+   if(b.action==='hold')deny('SCHEDULER_RECOVERY_HELD');
+   if(b.action==='reviewed-resume'){
+    // Inner resume is independently verified in its own transaction. If
+    // outer commit fails afterwards, the outer row remains quarantined.
+    // No execution is performed by this reconciliation operation.
+    const resumed=p.adapter.resumeReviewed(b);
+    if(resumed?.state!=='approved'||resumed.id!==b.workId||resumed.reviewHash!==b.reviewHash||resumed.fence!==b.innerFence)deny('SCHEDULER_RECOVERY_INNER_MISMATCH');
+    db.prepare("UPDATE work_items SET state='pending',next_attempt_at=?,last_error=NULL,updated_at=? WHERE store=? AND work_id=?").run(t,t,b.store,b.workId);
+    appendEvent(b.store,b.workId,'reconciled_resume',{...b,reconciliationHash:p.reviewHash});
+    return {state:'pending',action:b.action,executionPerformed:false};
+   }
+   db.prepare("UPDATE work_items SET state='settled',last_error=NULL,updated_at=? WHERE store=? AND work_id=?").run(t,b.store,b.workId);
+   appendEvent(b.store,b.workId,'reconciled_completed',{...b,reconciliationHash:p.reviewHash});
+   return {state:'settled',action:b.action,executionPerformed:false};
+  });
+ }
  function admissionTime(){return tx(()=>now());}
  function status(){
   return tx(()=>{
@@ -214,5 +279,5 @@ export function openDurableScheduler(path,{mode='locked',clock=Date.now,random=M
   return {valid:true,brokenAt:null,reason:null,entries:rows.length,headHash:prev};
  }
  function close(){if(closed)return;db.close();closed=true;}
- return Object.freeze({register,claim,renew,release,settle,recoverExpired,reconciliationStatus,admissionTime,status,deadLetters,events,verify,close,adapters:()=>[...adapters.keys()],leaseMs:LEASE,heartbeatMs:HEARTBEAT});
+ return Object.freeze({register,claim,bindInner,renew,release,settle,recoverExpired,reconciliationStatus,previewReconciliation,reconcile,admissionTime,status,deadLetters,events,verify,close,adapters:()=>[...adapters.keys()],leaseMs:LEASE,heartbeatMs:HEARTBEAT});
 }
