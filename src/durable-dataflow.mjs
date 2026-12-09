@@ -9,7 +9,7 @@ import {createNativeDataflow,verifyDataflowResult} from './native-dataflow.mjs';
 import {createConditionalMission,verifyConditionalResult} from './conditional-mission.mjs';
 import {buildMissionSchedule,validateSchedulePolicy} from './unified-mission-scheduler.mjs';
 import {buildAdaptiveSchedule,validateAdaptivePolicy} from './adaptive-queue-scheduling.mjs';
-const TTL=300000,MAX=16;
+const TTL=300000,MAX=16,LEASE_MS=10000,HEARTBEAT_MS=1000;
 const deny=c=>{throw Error(c);};
 const exact=(v,k)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const label=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(v);
@@ -62,7 +62,7 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
     if(db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get().n!==0)deny('DURABLE_DATAFLOW_FOREIGN_DB');
     db.exec("CREATE TABLE dataflow_meta(id INTEGER PRIMARY KEY CHECK(id=1),config TEXT NOT NULL,last_ms INTEGER NOT NULL) STRICT; CREATE TABLE dataflow_runs(event_id TEXT PRIMARY KEY,manifest TEXT NOT NULL,review_hash TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('awaiting_review','running','completed','failed','cancelled','expired','interrupted')),claim_id TEXT,owner_pid INTEGER,result TEXT) STRICT; PRAGMA user_version=1; PRAGMA application_id="+APP+";");
     db.prepare('INSERT INTO dataflow_meta VALUES(1,?,0)').run(config);
-   }else if(app!==APP||!(unified?[1,2,3,4]:[1,2,3]).includes(v))deny('DURABLE_DATAFLOW_FOREIGN_DB');
+   }else if(app!==APP||!(unified?[1,2,3,4,5]:[1,2,3]).includes(v))deny('DURABLE_DATAFLOW_FOREIGN_DB');
    if(db.prepare('SELECT config FROM dataflow_meta WHERE id=1').get()?.config!==config)deny('DURABLE_DATAFLOW_SCOPE_OR_CONFIG');
    if(db.prepare('PRAGMA quick_check').get().quick_check!=='ok')deny('DURABLE_DATAFLOW_INTEGRITY');
    if(v<2){db.exec("CREATE TABLE dataflow_approvals(event_id TEXT PRIMARY KEY REFERENCES dataflow_runs(event_id),review_hash TEXT NOT NULL,approved_at INTEGER NOT NULL) STRICT; PRAGMA user_version=2;");}
@@ -70,6 +70,12 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
    if(unified&&v<4){
     if(db.prepare("SELECT count(*) AS n FROM dataflow_runs WHERE state='running'").get().n)deny('UNIFIED_TELEMETRY_UPGRADE_BUSY');
     db.exec("CREATE TABLE mission_telemetry(event_id TEXT PRIMARY KEY REFERENCES dataflow_runs(event_id),review_hash TEXT NOT NULL,claim_id TEXT NOT NULL,dispatch_mode TEXT NOT NULL,schedule_hash TEXT,approved_at INTEGER,started_at INTEGER NOT NULL,finished_at INTEGER,elapsed_ms INTEGER,outcome TEXT NOT NULL,result_hash TEXT) STRICT; PRAGMA user_version=4;");
+   }
+   if(unified&&v<5){
+    // Upgrade only quiescent stores. Historical terminal telemetry is not
+    // backfilled with invented heartbeat evidence.
+    if(db.prepare("SELECT count(*) AS n FROM dataflow_runs WHERE state='running'").get().n)deny('UNIFIED_LEASE_UPGRADE_BUSY');
+    db.exec("ALTER TABLE mission_telemetry ADD COLUMN heartbeat_at INTEGER; ALTER TABLE mission_telemetry ADD COLUMN lease_until INTEGER; ALTER TABLE mission_telemetry ADD COLUMN heartbeat_count INTEGER; PRAGMA user_version=5;");
    }
    if(db.prepare('PRAGMA foreign_key_check').all().length)deny('DURABLE_DATAFLOW_INTEGRITY');
   });
@@ -106,8 +112,46 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
    if(r.stop_claim===null&&(r.stop_hash!==null||r.stop_at!==null))deny('DURABLE_DATAFLOW_STOP_INTEGRITY');
    return {eventId:r.event_id,manifest:m,reviewHash:r.review_hash,state:queued?'approved':r.state,approvedAt:r.approved_at,claimId:r.claim_id,ownerPid:r.owner_pid,stopRequestedAt:r.stop_at,result};
   });
-  if(unified)createMissionTelemetry(db,records,t);
+  if(unified){
+   createMissionTelemetry(db,records,t);
+   checkLeases(records,t);
+  }
   return records;
+ }
+ // Lease expiry is suspicion, never proof that a process has stopped.
+ // Existing exclusive claims and explicit dead-owner recovery remain authoritative.
+ function checkLeases(rows,t){
+  const records=new Map(rows.map(r=>[r.eventId,r]));
+  const leases=db.prepare('SELECT event_id,claim_id,started_at,finished_at,heartbeat_at,lease_until,heartbeat_count FROM mission_telemetry ORDER BY rowid LIMIT 17').all();
+  for(const l of leases){
+   const r=records.get(l.event_id);
+   if(!r)deny('UNIFIED_LEASE_INTEGRITY');
+   const empty=l.heartbeat_at===null&&l.lease_until===null&&l.heartbeat_count===null;
+   if(empty){if(r.state==='running')deny('UNIFIED_LEASE_INTEGRITY');continue;}
+   if(!int(l.heartbeat_at,l.started_at,Math.min(t,l.finished_at??t,r.manifest.expiresAt-1))||
+      l.lease_until!==Math.min(l.heartbeat_at+LEASE_MS,r.manifest.expiresAt)||
+      !int(l.heartbeat_count,0,Math.floor((l.heartbeat_at-l.started_at)/HEARTBEAT_MS))||
+      (l.heartbeat_count===0&&l.heartbeat_at!==l.started_at))deny('UNIFIED_LEASE_INTEGRITY');
+  }
+  return leases;
+ }
+ function renewLease(r,claim,t){
+  const l=db.prepare('SELECT heartbeat_at,lease_until FROM mission_telemetry WHERE event_id=? AND claim_id=? AND outcome=\'running\'').get(r.eventId,claim.id);
+  if(!l||t>=l.lease_until)deny('UNIFIED_LEASE_EXPIRED');
+  if(t-l.heartbeat_at>=HEARTBEAT_MS){
+   if(db.prepare('UPDATE mission_telemetry SET heartbeat_at=?,lease_until=?,heartbeat_count=heartbeat_count+1 WHERE event_id=? AND claim_id=? AND outcome=\'running\' AND lease_until>?').run(t,Math.min(t+LEASE_MS,r.manifest.expiresAt),r.eventId,claim.id,t).changes!==1)deny('UNIFIED_LEASE_CLAIM_LOST');
+  }
+ }
+ function leaseStatus(){
+  return tx(()=>{
+   const t=now(),rows=refresh(t),leases=checkLeases(rows,t);
+   return {schema:'eternyx-unified-lease-status-v1',leaseMs:LEASE_MS,heartbeatMs:HEARTBEAT_MS,automaticRetry:false,automaticTakeover:false,
+    claims:leases.map(l=>{
+     const r=rows.find(x=>x.eventId===l.event_id);
+     return {eventId:r.eventId,state:r.state,heartbeatAt:l.heartbeat_at,leaseUntil:l.lease_until,heartbeatCount:l.heartbeat_count,
+      leaseState:l.heartbeat_at===null?'unmeasured':r.state==='running'?(t>=l.lease_until?'stale':'current'):'terminal'};
+    })};
+  });
  }
  function refresh(t){
   const rows=checked(t);
@@ -165,7 +209,7 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
    const id=randomUUID();
    if(queued)db.prepare('DELETE FROM dataflow_approvals WHERE event_id=?').run(r.eventId);
    db.prepare("UPDATE dataflow_runs SET state='running',claim_id=?,owner_pid=? WHERE event_id=?").run(id,process.pid,r.eventId);
-   if(unified)db.prepare("INSERT INTO mission_telemetry VALUES(?,?,?,?,?,?,?,NULL,NULL,'running',NULL)").run(r.eventId,r.reviewHash,id,schedule?'reviewed-schedule':queued?'fifo':'direct',schedule?.scheduleHash??null,queued?r.approvedAt:null,t);
+   if(unified)db.prepare("INSERT INTO mission_telemetry(event_id,review_hash,claim_id,dispatch_mode,schedule_hash,approved_at,started_at,finished_at,elapsed_ms,outcome,result_hash,heartbeat_at,lease_until,heartbeat_count) VALUES(?,?,?,?,?,?,?,NULL,NULL,'running',NULL,?,?,0)").run(r.eventId,r.reviewHash,id,schedule?'reviewed-schedule':queued?'fifo':'direct',schedule?.scheduleHash??null,queued?r.approvedAt:null,t,t,Math.min(t+LEASE_MS,r.manifest.expiresAt));
    return {record:{id,manifest:r.manifest,started:t}};
   });
  }
@@ -213,8 +257,12 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
     // The claim remains exclusive while cancellation drains actual workers.
     timer=setInterval(()=>{
      try{
-      const r=tx(()=>checked(now()).find(x=>x.eventId===eventId));
-      if(!r||r.state!=='running'||r.claimId!==claim.id||r.ownerPid!==process.pid)deny('DURABLE_DATAFLOW_CLAIM_LOST');
+      const r=tx(()=>{
+       const t=now(),row=checked(t).find(x=>x.eventId===eventId);
+       if(!row||row.state!=='running'||row.claimId!==claim.id||row.ownerPid!==process.pid)deny('DURABLE_DATAFLOW_CLAIM_LOST');
+       if(unified)renewLease(row,claim,t);
+       return row;
+      });
       if(r.stopRequestedAt!==null)child.cancel(owner,p.id);
      }catch{supervisionFailed=true;try{child.cancel(owner,p.id);}catch{}}
     },25);timer.unref();
@@ -224,9 +272,11 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
     const t=now(),r=checked(t).find(x=>x.eventId===eventId);
     if(!r||r.state!=='running'||r.claimId!==claim.id||r.ownerPid!==process.pid)deny('DURABLE_DATAFLOW_CLAIM_LOST');
     let state='failed',result=null;
+    // Even a verified worker result cannot publish success after lease expiry.
+    const leaseCurrent=!unified||t<db.prepare('SELECT lease_until FROM mission_telemetry WHERE event_id=? AND claim_id=?').get(eventId,claim.id)?.lease_until;
     if(r.stopRequestedAt!==null)state='cancelled';
     else if(t>=r.manifest.expiresAt)state='expired';
-    else if(!supervisionFailed&&done.state==='completed'&&verify(r.manifest.dataflow,done.result,owner)){state='completed';result=receipt(r.manifest,done.result);}
+    else if(leaseCurrent&&!supervisionFailed&&done.state==='completed'&&verify(r.manifest.dataflow,done.result,owner)){state='completed';result=receipt(r.manifest,done.result);}
     if(unified){
      const elapsed=Math.max(0,Math.ceil(performance.now()-monotonicStart));
      if(db.prepare('UPDATE mission_telemetry SET finished_at=?,elapsed_ms=?,outcome=?,result_hash=? WHERE event_id=? AND claim_id=? AND outcome=\'running\'').run(t,elapsed,state,result?.resultHash??null,r.eventId,claim.id).changes!==1)deny('UNIFIED_TELEMETRY_CLAIM_LOST');
@@ -275,5 +325,5 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000}={}
   return {retained:rows.length,capacity:MAX,remaining:MAX-rows.length,counts,byKind:{native:rows.filter(r=>r.kind==='native').length,conditional:rows.filter(r=>r.kind==='conditional').length},stopRequested:rows.filter(r=>r.stopRequestedAt!==undefined).length,maxConcurrentMissions:1,automaticRetry:false};
  }
  function telemetry(){return tx(()=>{const t=now(),rows=refresh(t);return summarizeMissionTelemetry(createMissionTelemetry(db,rows,t),rows,owner);});}
- return Object.freeze({prepare,approve,execute,dispatchNext,inspect,list:()=>tx(()=>refresh(now()).map(view)),summaries,cancel,requestStop,recover,close,...(unified?{status,previewSchedule,dispatchScheduled,telemetry,previewAdaptiveSchedule,dispatchAdaptive}:{})});
+ return Object.freeze({prepare,approve,execute,dispatchNext,inspect,list:()=>tx(()=>refresh(now()).map(view)),summaries,cancel,requestStop,recover,close,...(unified?{status,previewSchedule,dispatchScheduled,telemetry,leaseStatus,previewAdaptiveSchedule,dispatchAdaptive}:{})});
 }
