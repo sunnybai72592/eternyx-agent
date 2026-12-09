@@ -126,3 +126,13 @@ means its dispatch outcome is unknown. Keep that directory and inspect provider
 activity before starting another run. A reused directory is rejected. For a
 metadata-only failure, run the existing activity reviewer on the three saved
 reports to repeat the lookups without repeating inference.
+
+The qualification runner also publishes a started record immediately before each
+completion request and a response record after reading its JSON. For example,
+`sum-attempt-1-response.json` preserves the returned generation ID and reported
+cost even if the process exits during the second request. A response record can
+describe a rejected response. Only the case report records objective verification.
+Missing or invalid IDs and costs stay null. A started record without a response
+leaves the outcome uncertain. Inspect provider activity before issuing another
+completion. These records address process interruption; host storage loss is
+outside their guarantee.

@@ -9,7 +9,7 @@ import { getStagingCase } from './basic-staging-cases.mjs';
 
 const catalogUrl = 'https://openrouter.ai/api/v1/models/' + PROFILE.model + '/endpoints';
 
-export async function runBasicStagingProbe({ key, fetcher = fetch, caseId = 'sum' }) {
+export async function runBasicStagingProbe({ key, fetcher = fetch, caseId = 'sum', recordAttempt }) {
   const { objective, toolName, input, expected } = getStagingCase(caseId);
   const wireName = toolName.replace('.', '_');
   const args = JSON.stringify(input);
@@ -35,6 +35,8 @@ export async function runBasicStagingProbe({ key, fetcher = fetch, caseId = 'sum
       const body = { model: PROFILE.model, provider: policy, stream: false, max_completion_tokens: 128,
         messages, tools: [{ type: 'function', function: { name: wireName, description: tool.description,
           parameters: tool.parameters } }], tool_choice: 'auto' };
+      const attempt = costs.length + 1;
+      await recordAttempt?.({ caseId, attempt, phase: 'started' });
       costs.push(null);
       generationIds.push(null);
       let response;
@@ -47,6 +49,8 @@ export async function runBasicStagingProbe({ key, fetcher = fetch, caseId = 'sum
       if (validGenerationId(response?.id)) generationIds[generationIds.length - 1] = response.id;
       const cost = response?.usage?.cost;
       if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) costs[costs.length - 1] = cost;
+      await recordAttempt?.({ caseId, attempt, phase: 'response', generationId: generationIds.at(-1),
+        reportedCost: costs.at(-1) });
       if (cost !== 0) throw Error('ZERO_COST_UNCONFIRMED');
       const choice = response.choices?.[0];
       if (response.error || response.model !== PROFILE.model || response.provider !== PROFILE.providerLabel ||
