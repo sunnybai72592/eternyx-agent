@@ -18,7 +18,7 @@ The scheduler never widens authority. It admits work a queue has already marked 
 
 ## Operator surface
 
-`src/mission-scheduler-cli.mjs` exposes only what an operator may read or repair: `status` for the work item counts and the due backlog, `events` for the hash-chained log, `dead-letters` for the work that was written off and why, `verify` to recompute the chain, and `recover` to fence out claims whose lease expired. It never admits work and never approves anything. The path comes from `ETERNYX_MISSION_SCHEDULER_PATH`.
+`src/mission-scheduler-cli.mjs` exposes only what an operator may read or repair: `status` for the work item counts and the due backlog, `events` for the hash-chained log, `dead-letters` for the work that was written off and why, `verify` to recompute the chain, `recover` to fence out claims whose lease expired, and `reconciliation` to list expired/ambiguous work and recorded recovery intents. The latter verifies the chain, does not consult inner adapters, and is not evidence that an inner receipt is valid or that execution stopped. It never admits work and never approves anything. The path comes from `ETERNYX_MISSION_SCHEDULER_PATH`.
 
 The local release gate records a `durable-mission-scheduler-crash-and-retry` check. It proves that a stale claim is fenced out, that a transient failure is scheduled for a later attempt instead of being written off, that a terminal failure is dead-lettered with its reason, that the event chain verifies, and that the mission runner leaves a verifiable audit trail behind.
 
