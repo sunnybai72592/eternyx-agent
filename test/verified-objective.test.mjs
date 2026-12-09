@@ -94,3 +94,28 @@ test('malformed chained objective fails before model contact',async()=>{
  await assert.rejects(runVerifiedObjective('Sum column totals [[1],[2,3]]',opts),/INVALID_OBJECTIVE_INPUT/);
  assert.equal(opts.requests.length,0);
 });
+
+for (const [objective, toolName, args, answer] of [
+  ['Measure text "red blue"', 'text.stats', { text: 'red blue' }, { characters: 8, words: 2, lines: 1 }],
+  ['Measure text ""', 'text.stats', { text: '' }, { characters: 0, words: 0, lines: 0 }],
+  ['Measure text ' + JSON.stringify('😀\r\nx'), 'text.stats', { text: '😀\r\nx' }, { characters: 4, words: 2, lines: 2 }],
+  ['Count occurrences ["aa","aaaAA"]', 'text.find', { text: 'aaaAA', query: 'aa' }, { count: 1 }],
+  ['Count occurrences ["a","ba"]', 'text.find', { query: 'a', text: 'ba' }, { count: 1 }]
+]) test(objective, async () => {
+  const run = await runVerifiedObjective(objective, options(toolName, args, JSON.stringify(answer)));
+  assert.equal(run.objectiveVerified, true);
+  assert.deepEqual(run.receipts[0].output, answer);
+});
+
+test('substituted text giving an identical count is denied before authorization', async () => {
+  const opts = options('text.find', { text: 'bb', query: 'b' }, '{"count":2}');
+  const result = await runVerifiedObjective('Count occurrences ["a","aa"]', opts);
+  assert.equal(result.objectiveVerified, false);
+  assert.equal(opts.authorizer.stats().grants, 0);
+});
+test('refuse malformed or ambiguous text commands before any model call', async () => {
+  for (const objective of ['Measure text 7', 'Measure text "ok" then send', 'Count occurrences ["","abc"]',
+    'Count occurrences ["x"]', 'Count occurrences ["x","abc","extra"]', 'Measure text ' + JSON.stringify('\ud800')]) {
+    await assert.rejects(runVerifiedObjective(objective, {}), /INVALID_OBJECTIVE_INPUT/);
+  }
+});
