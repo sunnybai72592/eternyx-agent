@@ -138,6 +138,18 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000,ran
   if(unified)createMissionTelemetry(db,records,t);
   return records;
  }
+ // Reuse the single schema-v5 lease; migrated claims can have a stored
+ // deadline beyond review expiry, so every check uses the earlier boundary.
+ function leaseStatus(){
+  return tx(()=>{
+   const t=now(),rows=refresh(t);
+   return {schema:'eternyx-unified-lease-status-v1',leaseMs:LEASE,heartbeatMs:HEARTBEAT,automaticTakeover:false,
+    claims:rows.filter(r=>r.state==='running').map(r=>{
+     const leaseUntil=Math.min(r.leaseUntil,r.manifest.expiresAt);
+     return {eventId:r.eventId,state:r.state,leaseUntil,leaseState:t>=leaseUntil?'stale':'current',attempts:r.attempts};
+    })};
+  });
+ }
  function refresh(t){
   const rows=checked(t);
   for(const r of rows)if(['awaiting_review','approved'].includes(r.state)&&t>=r.manifest.expiresAt){
@@ -196,7 +208,7 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000,ran
     if(!r)return {record:null};
     const id=randomUUID();
     if(queued)db.prepare('DELETE FROM dataflow_approvals WHERE event_id=?').run(r.eventId);
-    db.prepare("UPDATE dataflow_runs SET state='running',claim_id=?,owner_pid=?,lease_until=?,fence=fence+1,attempts=attempts+1,next_attempt_at=NULL WHERE event_id=?").run(id,process.pid,t+LEASE,r.eventId);
+    db.prepare("UPDATE dataflow_runs SET state='running',claim_id=?,owner_pid=?,lease_until=?,fence=fence+1,attempts=attempts+1,next_attempt_at=NULL WHERE event_id=?").run(id,process.pid,Math.min(t+LEASE,r.manifest.expiresAt),r.eventId);
     if(unified)db.prepare("INSERT INTO mission_telemetry VALUES(?,?,?,?,?,?,?,NULL,NULL,'running',NULL)").run(r.eventId,r.reviewHash,id,schedule?'reviewed-schedule':queued?'fifo':'direct',schedule?.scheduleHash??null,queued?r.approvedAt:null,t);
     return {record:{id,manifest:r.manifest,started:t,fence:r.fence+1,attempts:r.attempts+1}};
    });
@@ -235,9 +247,11 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000,ran
    if(!exact(req,['eventId','claimId'])||!label(req.eventId))deny('DURABLE_DATAFLOW_LEASE');
    return outcome(()=>{
     const t=now(),r=refresh(t).find(x=>x.eventId===req.eventId);
-    if(!r||r.state!=='running'||r.claimId!==req.claimId)return {error:'DURABLE_DATAFLOW_CLAIM_LOST'};
-    db.prepare('UPDATE dataflow_runs SET lease_until=? WHERE event_id=?').run(t+LEASE,r.eventId);
-    return {record:{eventId:r.eventId,leaseUntil:t+LEASE,fence:r.fence,attempts:r.attempts}};
+    if(!r||r.state!=='running'||r.claimId!==req.claimId||r.ownerPid!==process.pid)return {error:'DURABLE_DATAFLOW_CLAIM_LOST'};
+    if(t>=Math.min(r.leaseUntil,r.manifest.expiresAt)||r.stopRequestedAt!==null)return {error:'DURABLE_DATAFLOW_LEASE_EXPIRED'};
+    const leaseUntil=Math.min(t+LEASE,r.manifest.expiresAt);
+    if(db.prepare("UPDATE dataflow_runs SET lease_until=? WHERE event_id=? AND claim_id=? AND fence=? AND owner_pid=? AND state='running' AND lease_until>?").run(leaseUntil,r.eventId,r.claimId,r.fence,process.pid,t).changes!==1)return {error:'DURABLE_DATAFLOW_CLAIM_LOST'};
+    return {record:{eventId:r.eventId,leaseUntil,fence:r.fence,attempts:r.attempts}};
    });
   }
   // Record a failed attempt. A retryable failure returns the run to
@@ -302,6 +316,12 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000,ran
    let observed=claim.started;
    const deadlineClock=()=>{const t=clock();if(!int(t,observed,claim.manifest.expiresAt-1))deny('DURABLE_DATAFLOW_DEADLINE');observed=t;return t;};
    try{
+    // A split claim can expire before dispatch. Never start its worker.
+    tx(()=>{
+     const t=now(),r=checked(t).find(x=>x.eventId===eventId);
+     if(!r||r.state!=='running'||r.claimId!==claim.id||r.fence!==claim.fence||r.ownerPid!==process.pid)deny('DURABLE_DATAFLOW_CLAIM_LOST');
+     if(t>=Math.min(r.leaseUntil,r.manifest.expiresAt)||r.stopRequestedAt!==null)deny('DURABLE_DATAFLOW_LEASE_EXPIRED');
+    });
     child=engineFor(kindOf(claim.manifest.dataflow))({mode,scope:owner,timeoutMs,clock:deadlineClock});
     const p=child.prepare(owner,{eventId,plan:claim.manifest.dataflow.plan});
     if(!equal(p.manifest,claim.manifest.dataflow))deny('DURABLE_DATAFLOW_REVIEW_MISMATCH');
@@ -312,21 +332,29 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000,ran
      let lastRenew=claim.started;
      timer=setInterval(()=>{
       try{
-       const r=tx(()=>checked(now()).find(x=>x.eventId===eventId));
-       if(!r||r.state!=='running'||r.claimId!==claim.id||r.ownerPid!==process.pid)deny('DURABLE_DATAFLOW_CLAIM_LOST');
+       const r=tx(()=>{
+        const t=now(),row=checked(t).find(x=>x.eventId===eventId);
+        if(!row||row.state!=='running'||row.claimId!==claim.id||row.fence!==claim.fence||row.ownerPid!==process.pid)deny('DURABLE_DATAFLOW_CLAIM_LOST');
+        if(t>=Math.min(row.leaseUntil,row.manifest.expiresAt))deny('DURABLE_DATAFLOW_LEASE_EXPIRED');
+        if(row.stopRequestedAt===null&&t-lastRenew>=HEARTBEAT){
+         const until=Math.min(t+LEASE,row.manifest.expiresAt);
+         if(db.prepare("UPDATE dataflow_runs SET lease_until=? WHERE event_id=? AND claim_id=? AND fence=? AND owner_pid=? AND state='running' AND lease_until>?").run(until,eventId,claim.id,claim.fence,process.pid,t).changes!==1)deny('DURABLE_DATAFLOW_CLAIM_LOST');
+         lastRenew=t;
+        }
+        return row;
+       });
        if(r.stopRequestedAt!==null)child.cancel(owner,p.id);
-       else if(clock()-lastRenew>=HEARTBEAT){tx(()=>{db.prepare('UPDATE dataflow_runs SET lease_until=? WHERE event_id=? AND claim_id=?').run(clock()+LEASE,eventId,claim.id);});lastRenew=clock();}
       }catch{supervisionFailed=true;try{child.cancel(owner,p.id);}catch{}}
      },25);timer.unref();
     try{done=await pending;}finally{clearInterval(timer);}
    }catch{done={state:'failed',result:null};}
    return tx(()=>{
     const t=now(),r=checked(t).find(x=>x.eventId===eventId);
-    if(!r||r.state!=='running'||r.claimId!==claim.id||r.ownerPid!==process.pid)deny('DURABLE_DATAFLOW_CLAIM_LOST');
+    if(!r||r.state!=='running'||r.claimId!==claim.id||r.fence!==claim.fence||r.ownerPid!==process.pid)deny('DURABLE_DATAFLOW_CLAIM_LOST');
     let state='failed',result=null;
     if(r.stopRequestedAt!==null)state='cancelled';
     else if(t>=r.manifest.expiresAt)state='expired';
-    else if(!supervisionFailed&&done.state==='completed'&&verify(r.manifest.dataflow,done.result,owner)){state='completed';result=receipt(r.manifest,done.result);}
+    else if(t<r.leaseUntil&&!supervisionFailed&&done.state==='completed'&&verify(r.manifest.dataflow,done.result,owner)){state='completed';result=receipt(r.manifest,done.result);}
     if(unified){
      const elapsed=Math.max(0,Math.ceil(performance.now()-monotonicStart));
      if(db.prepare('UPDATE mission_telemetry SET finished_at=?,elapsed_ms=?,outcome=?,result_hash=? WHERE event_id=? AND claim_id=? AND outcome=\'running\'').run(t,elapsed,state,result?.resultHash??null,r.eventId,claim.id).changes!==1)deny('UNIFIED_TELEMETRY_CLAIM_LOST');
@@ -375,5 +403,5 @@ function openJournal(path,{mode='locked',scope,clock=Date.now,timeoutMs=5000,ran
   return {retained:rows.length,capacity:MAX,remaining:MAX-rows.length,counts,byKind:{native:rows.filter(r=>r.kind==='native').length,conditional:rows.filter(r=>r.kind==='conditional').length},stopRequested:rows.filter(r=>r.stopRequestedAt!==undefined).length,maxConcurrentMissions:1,automaticRetry:false};
  }
  function telemetry(){return tx(()=>{const t=now(),rows=refresh(t);return summarizeMissionTelemetry(createMissionTelemetry(db,rows,t),rows,owner);});}
-  return Object.freeze({prepare,approve,execute,dispatchNext,dispatchApproved,claimApproved,dispatchClaim,inspect,list:()=>tx(()=>refresh(now()).map(view)),summaries,approved,renewLease,failAttempt,deadLetters,cancel,requestStop,recover,close,...(unified?{status,previewSchedule,dispatchScheduled,telemetry,previewAdaptiveSchedule,dispatchAdaptive}:{})});
+  return Object.freeze({prepare,approve,execute,dispatchNext,dispatchApproved,claimApproved,dispatchClaim,inspect,list:()=>tx(()=>refresh(now()).map(view)),summaries,approved,renewLease,failAttempt,deadLetters,cancel,requestStop,recover,close,...(unified?{status,previewSchedule,dispatchScheduled,telemetry,leaseStatus,previewAdaptiveSchedule,dispatchAdaptive}:{})});
 }

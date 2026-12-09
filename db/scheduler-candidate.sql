@@ -148,7 +148,11 @@ BEGIN
  END IF;
  IF w.state='dead' THEN RAISE EXCEPTION 'WORK_ITEM_DEAD_LETTERED'; END IF;
  IF w.state='settled' THEN RAISE EXCEPTION 'WORK_ITEM_ALREADY_SETTLED'; END IF;
- IF w.state='leased' AND w.lease_until>ts THEN RAISE EXCEPTION 'WORK_ITEM_ALREADY_LEASED'; END IF;
+ IF w.state='leased' THEN
+  IF w.lease_until>ts THEN RAISE EXCEPTION 'WORK_ITEM_ALREADY_LEASED'; END IF;
+  RAISE EXCEPTION 'SCHEDULER_LEASE_EXPIRED';
+ END IF;
+ IF w.state='pending' AND w.last_error='LEASE_EXPIRED' THEN RAISE EXCEPTION 'SCHEDULER_RECONCILIATION_REQUIRED'; END IF;
  IF w.next_attempt_at IS NOT NULL AND w.next_attempt_at>ts THEN RAISE EXCEPTION 'WORK_ITEM_NOT_YET_DUE'; END IF;
  nf:=w.fence+1; na:=w.attempts+1;
  UPDATE eternyx_agent_scheduler.work_items
@@ -174,6 +178,7 @@ BEGIN
  IF NOT FOUND OR w.state<>'leased' OR w.fence<>p_fence OR w.claim_id IS DISTINCT FROM p_claim_id THEN
   RAISE EXCEPTION 'SCHEDULER_CLAIM_LOST';
  END IF;
+ IF w.lease_until<=clock_timestamp() THEN RAISE EXCEPTION 'SCHEDULER_LEASE_EXPIRED'; END IF;
  until_at:=ts+make_interval(secs=>p_lease_seconds);
  UPDATE eternyx_agent_scheduler.work_items SET lease_until=until_at,updated_at=ts
   WHERE store=p_store AND work_id=p_work_id;
@@ -199,6 +204,7 @@ BEGIN
  IF NOT FOUND OR w.state<>'leased' OR w.fence<>p_fence OR w.claim_id IS DISTINCT FROM p_claim_id THEN
   RAISE EXCEPTION 'SCHEDULER_CLAIM_LOST';
  END IF;
+ IF w.lease_until<=clock_timestamp() THEN RAISE EXCEPTION 'SCHEDULER_LEASE_EXPIRED'; END IF;
  IF p_outcome='completed' THEN
   UPDATE eternyx_agent_scheduler.work_items
    SET state='settled',lease_until=NULL,claim_id=NULL,next_attempt_at=NULL,last_error=NULL,updated_at=ts
@@ -246,6 +252,7 @@ BEGIN
  IF NOT FOUND OR w.state<>'leased' OR w.fence<>p_fence OR w.claim_id IS DISTINCT FROM p_claim_id THEN
   RAISE EXCEPTION 'SCHEDULER_CLAIM_LOST';
  END IF;
+ IF w.lease_until<=clock_timestamp() THEN RAISE EXCEPTION 'SCHEDULER_LEASE_EXPIRED'; END IF;
  UPDATE eternyx_agent_scheduler.work_items
   SET state='pending',lease_until=NULL,claim_id=NULL,attempts=attempts-1,next_attempt_at=NULL,updated_at=ts
   WHERE store=p_store AND work_id=p_work_id;
@@ -253,20 +260,20 @@ BEGIN
  RETURN jsonb_build_object('state','pending');
 END $$;
 
--- Recover claims whose lease expired. The next claim advances the fence,
--- so the previous holder is fenced out for good.
+-- Expiry is ambiguous: quarantine rather than replay, including legacy pending rows.
 CREATE FUNCTION eternyx_agent_scheduler.recover_expired()
 RETURNS integer LANGUAGE plpgsql SECURITY INVOKER SET search_path=pg_catalog
 AS $$
 DECLARE r record; ts timestamptz:=clock_timestamp(); n integer:=0;
 BEGIN
  FOR r IN SELECT store,work_id,fence,attempts FROM eternyx_agent_scheduler.work_items
-   WHERE state='leased' AND lease_until IS NOT NULL AND lease_until<=ts
+   WHERE (state='leased' AND lease_until IS NOT NULL AND lease_until<=ts)
+      OR (state='pending' AND last_error='LEASE_EXPIRED')
    FOR UPDATE SKIP LOCKED LOOP
   UPDATE eternyx_agent_scheduler.work_items
-   SET state='pending',lease_until=NULL,claim_id=NULL,next_attempt_at=ts,last_error='LEASE_EXPIRED',updated_at=ts
+   SET state='dead',lease_until=NULL,claim_id=NULL,next_attempt_at=NULL,last_error='AMBIGUOUS_LEASE_EXPIRY',updated_at=ts
    WHERE store=r.store AND work_id=r.work_id;
-  PERFORM eternyx_agent_scheduler.append_event(r.store,r.work_id,'lease_expired',jsonb_build_object('fence',r.fence,'attempt',r.attempts));
+  PERFORM eternyx_agent_scheduler.append_event(r.store,r.work_id,'lease_expired',jsonb_build_object('fence',r.fence,'attempt',r.attempts,'reason','AMBIGUOUS_INTERRUPTION','automaticRetry',false));
   n:=n+1;
  END LOOP;
  RETURN n;

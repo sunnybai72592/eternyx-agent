@@ -48,7 +48,7 @@ export function openDurableScheduler(path,{mode='locked',clock=Date.now,random=M
  }catch(e){db.close();throw e;}
  function now(){
   const t=clock(),prev=db.prepare('SELECT last_ms FROM scheduler_meta WHERE id=1').get().last_ms;
-  if(!integer(t,0,Number.MAX_SAFE_INTEGER)||t<prev)deny('INVALID_CLOCK');
+  if(!integer(t,0,Number.MAX_SAFE_INTEGER-3600000)||t<prev)deny('INVALID_CLOCK');
   db.prepare('UPDATE scheduler_meta SET last_ms=? WHERE id=1').run(t);return t;
  }
  function appendEvent(store,workId,kind,detail){
@@ -82,10 +82,13 @@ export function openDurableScheduler(path,{mode='locked',clock=Date.now,random=M
  // Claim a work item. The fence increments on every claim, so a previous
  // holder of the same item can never renew or settle it again.
  function claim(store,workId){
+  if(!label(store)||!label(workId))deny('INVALID_SCHEDULER_WORK');
   return tx(()=>{
    const t=now(),row=upsertPending(store,workId,t);
    if(row.state==='dead')deny('WORK_ITEM_DEAD_LETTERED');
-   if(row.state==='leased'&&row.lease_until>t)deny('WORK_ITEM_ALREADY_LEASED');
+   if(row.state==='leased')deny(row.lease_until>t?'WORK_ITEM_ALREADY_LEASED':'SCHEDULER_LEASE_EXPIRED');
+   if(row.state==='pending'&&row.last_error==='LEASE_EXPIRED')deny('SCHEDULER_RECONCILIATION_REQUIRED');
+   if(row.attempts>=retryPolicy.maxAttempts&&row.state==='pending')deny('RETRY_BUDGET_EXHAUSTED');
    if(row.state==='settled')deny('WORK_ITEM_ALREADY_SETTLED');
    if(row.next_attempt_at!==null&&row.next_attempt_at>t)deny('WORK_ITEM_NOT_YET_DUE');
    const fence=row.fence+1,claimId=randomUUID(),leaseUntil=t+LEASE;
@@ -102,6 +105,7 @@ export function openDurableScheduler(path,{mode='locked',clock=Date.now,random=M
    const t=now(),row=item(claim.store,claim.workId);
    if(!row||row.state!=='leased')deny('SCHEDULER_CLAIM_LOST');
    if(row.fence!==claim.fence||row.claim_id!==claim.claimId)deny('SCHEDULER_CLAIM_LOST');
+   if(t>=row.lease_until)deny('SCHEDULER_LEASE_EXPIRED');
    const leaseUntil=t+LEASE;
    db.prepare('UPDATE work_items SET lease_until=?,updated_at=? WHERE store=? AND work_id=?').run(leaseUntil,t,claim.store,claim.workId);
    appendEvent(claim.store,claim.workId,'renewed',{fence:claim.fence,leaseUntil});
@@ -113,6 +117,7 @@ export function openDurableScheduler(path,{mode='locked',clock=Date.now,random=M
   return tx(()=>{
    const t=now(),row=item(claim.store,claim.workId);
    if(!row||row.state!=='leased'||row.fence!==claim.fence||row.claim_id!==claim.claimId)deny('SCHEDULER_CLAIM_LOST');
+   if(t>=row.lease_until)deny('SCHEDULER_LEASE_EXPIRED');
    if(outcome==='completed'){
     db.prepare("UPDATE work_items SET state='settled',lease_until=NULL,claim_id=NULL,next_attempt_at=NULL,last_error=NULL,updated_at=? WHERE store=? AND work_id=?").run(t,claim.store,claim.workId);
     appendEvent(claim.store,claim.workId,'settled',{fence:claim.fence,...detail});
@@ -150,30 +155,38 @@ export function openDurableScheduler(path,{mode='locked',clock=Date.now,random=M
   return tx(()=>{
    const t=now(),row=item(claim.store,claim.workId);
    if(!row||row.state!=='leased'||row.fence!==claim.fence||row.claim_id!==claim.claimId)deny('SCHEDULER_CLAIM_LOST');
+   if(t>=row.lease_until)deny('SCHEDULER_LEASE_EXPIRED');
    db.prepare("UPDATE work_items SET state='pending',lease_until=NULL,claim_id=NULL,attempts=attempts-1,updated_at=? WHERE store=? AND work_id=?").run(t,claim.store,claim.workId);
    appendEvent(claim.store,claim.workId,'released',{fence:claim.fence});
    return {state:'pending'};
   });
  }
- // Recover claims whose lease expired. The fence is advanced by the next
- // claim, so the previous holder is fenced out for good.
+ // Expiry is not evidence that work did not execute. Quarantine rather
+ // than making the same work eligible again. Also catch legacy pending
+ // rows produced by the old expiry recovery path.
  function recoverExpired(){
   return tx(()=>{
    const t=now();
-   const rows=db.prepare("SELECT * FROM work_items WHERE state='leased' AND lease_until<=?").all(t);
+   const rows=db.prepare("SELECT * FROM work_items WHERE (state='leased' AND lease_until<=?) OR (state='pending' AND last_error='LEASE_EXPIRED')").all(t);
    for(const row of rows){
-    db.prepare("UPDATE work_items SET state='pending',lease_until=NULL,claim_id=NULL,next_attempt_at=?,last_error='LEASE_EXPIRED',updated_at=? WHERE store=? AND work_id=?").run(t,t,row.store,row.work_id);
-    appendEvent(row.store,row.work_id,'lease_expired',{fence:row.fence,attempt:row.attempts});
+    db.prepare("UPDATE work_items SET state='dead',lease_until=NULL,claim_id=NULL,next_attempt_at=NULL,last_error='AMBIGUOUS_LEASE_EXPIRY',updated_at=? WHERE store=? AND work_id=?").run(t,row.store,row.work_id);
+    appendEvent(row.store,row.work_id,'lease_expired',{fence:row.fence,attempt:row.attempts,reason:'AMBIGUOUS_INTERRUPTION',automaticRetry:false});
    }
-   return {recovered:rows.length};
+   return {recovered:rows.length,quarantined:rows.length};
   });
  }
+ // This report is for operator review; it never reopens a work item or
+ // asserts that the underlying worker has stopped.
+ function reconciliationStatus(){
+  return tx(()=>{const t=now();return {automaticRetry:false,reviewRequired:db.prepare("SELECT store,work_id,state,fence,attempts,last_error FROM work_items WHERE (state='leased' AND lease_until<=?) OR (state='pending' AND last_error='LEASE_EXPIRED') OR (state='dead' AND last_error='AMBIGUOUS_LEASE_EXPIRY') ORDER BY store,work_id").all(t)};});
+ }
+ function admissionTime(){return tx(()=>now());}
  function status(){
   return tx(()=>{
    const t=now();
    const counts={pending:0,leased:0,settled:0,dead:0};
    for(const row of db.prepare('SELECT state,count(*) AS n FROM work_items GROUP BY state').all())counts[row.state]=row.n;
-   const due=db.prepare("SELECT count(*) AS n FROM work_items WHERE state='pending' AND (next_attempt_at IS NULL OR next_attempt_at<=?)").get(t).n;
+   const due=db.prepare("SELECT count(*) AS n FROM work_items WHERE state='pending' AND (last_error IS NULL OR last_error<>'LEASE_EXPIRED') AND attempts<? AND (next_attempt_at IS NULL OR next_attempt_at<=?)").get(retryPolicy.maxAttempts,t).n;
    return {counts,due,leases:LEASE,heartbeatMs:HEARTBEAT,retryPolicy};
   });
  }
@@ -201,5 +214,5 @@ export function openDurableScheduler(path,{mode='locked',clock=Date.now,random=M
   return {valid:true,brokenAt:null,reason:null,entries:rows.length,headHash:prev};
  }
  function close(){if(closed)return;db.close();closed=true;}
- return Object.freeze({register,claim,renew,release,settle,recoverExpired,status,deadLetters,events,verify,close,adapters:()=>[...adapters.keys()],leaseMs:LEASE,heartbeatMs:HEARTBEAT});
+ return Object.freeze({register,claim,renew,release,settle,recoverExpired,reconciliationStatus,admissionTime,status,deadLetters,events,verify,close,adapters:()=>[...adapters.keys()],leaseMs:LEASE,heartbeatMs:HEARTBEAT});
 }

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,existsSync} from 'node:fs';
+import {mkdtempSync,rmSync,existsSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
@@ -110,29 +110,42 @@ test('a terminal tool failure is dead-lettered with its reason',t=>{
  assert.equal(ledger.verify().valid,true);
 });
 
-test('the ledger survives a crash and the next run fences the stale work item',{timeout:30000},async t=>{
+test('the ledger survives a crash and quarantines the stale work item',{timeout:30000},async t=>{
  const dir=fixture(t);
  const path=join(dir,'ledger.sqlite');
  const holder=spawn(process.execPath,['--input-type=module','-e',`
   const {openAgentMissionLedger}=await import(${JSON.stringify(new URL('../src/agent-mission-ledger.mjs',import.meta.url).href)});
-  const ledger=openAgentMissionLedger({path:${JSON.stringify(path)},scope:{actor:'operator',tenant:'local'}});
-  ledger.openRun('crashed').claim('call_1');
-  await import('node:fs').then(fs=>fs.writeFileSync(${JSON.stringify(join(dir,'claimed'))},'yes'));
+  const ledger=openAgentMissionLedger({path:${JSON.stringify(path)},scope:{actor:'operator',tenant:'local'},clock:()=>1000000});
+  const claim=ledger.openRun('crashed').claim('call_1');
+  await import('node:fs').then(fs=>fs.writeFileSync(${JSON.stringify(join(dir,'claimed'))},JSON.stringify(claim)));
   setInterval(()=>{},1000);
  `],{stdio:['ignore','ignore','inherit']});
  // Wait until the child has actually claimed the work item.
  const deadline=Date.now()+15000;
  while(Date.now()<deadline&&!existsSync(join(dir,'claimed')))await new Promise(r=>setTimeout(r,50));
+ const exited=holder.exitCode===null&&holder.signalCode===null?once(holder,'exit'):Promise.resolve();
  holder.kill('SIGKILL');
- await once(holder,'exit');
+ await exited;
+ assert.ok(existsSync(join(dir,'claimed')),'child did not persist its claim');
+ const stale=JSON.parse(readFileSync(join(dir,'claimed'),'utf8'));
  // The claim is still live, so a fresh reader sees it as leased. The clock
  // is advanced past the lease, because the lease has not expired on its own.
- const ledger=openAgentMissionLedger({path,scope,clock:()=>Date.now()+120000});
+ const ledger=openAgentMissionLedger({path,scope,clock:()=>1120000});
  t.after(()=>ledger.close());
  assert.equal(ledger.status().counts.leased,1);
- // Recovery fences the expired lease out and the work becomes claimable again.
- assert.equal(ledger.recoverExpired().recovered,1);
- assert.equal(ledger.status().counts.pending,1);
+ // Expiry is ambiguous: quarantine, never replay, and refuse the stale holder.
+ const run=ledger.openRun('crashed');
+ assert.throws(()=>run.claim('call_1'),/SCHEDULER_LEASE_EXPIRED/);
+ assert.throws(()=>run.settle(stale,'completed',{}),/SCHEDULER_LEASE_EXPIRED/);
+ assert.deepEqual(ledger.recoverExpired(),{recovered:1,quarantined:1});
+ assert.equal(ledger.status().counts.pending,0);
+ assert.equal(ledger.status().counts.dead,1);
+ assert.equal(ledger.status().due,0);
+ assert.equal(ledger.deadLetters()[0].last_error,'AMBIGUOUS_LEASE_EXPIRY');
+ assert.throws(()=>run.claim('call_1'),/WORK_ITEM_DEAD_LETTERED/);
+ assert.throws(()=>run.settle(stale,'completed',{}),/SCHEDULER_CLAIM_LOST/);
+ assert.throws(()=>run.release(stale),/SCHEDULER_CLAIM_LOST/);
+ assert.deepEqual(ledger.recoverExpired(),{recovered:0,quarantined:0});
  assert.equal(ledger.verify().valid,true);
 });
 

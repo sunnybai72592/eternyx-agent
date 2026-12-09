@@ -93,7 +93,8 @@ export async function acceptLocalRelease(){
     // being written off, and a terminal failure is dead-lettered with its
     // reason. The agent tool-calling loop runs through the same ledger.
     const schedulerPath=join(dir,'scheduler.sqlite');
-    const scheduler=openDurableScheduler(schedulerPath,{mode:'local-rehearsal'});
+    let schedulerNow=1000000;
+    const scheduler=openDurableScheduler(schedulerPath,{mode:'local-rehearsal',clock:()=>schedulerNow,random:()=>0.5});
     try{
      const claim=scheduler.claim('objectives','gate');
      // A live lease is exclusive.
@@ -110,6 +111,16 @@ export async function acceptLocalRelease(){
      assert.equal(scheduler.deadLetters().length,1);
      assert.equal(scheduler.deadLetters()[0].last_error,'POLICY_DENIED');
      assert.throws(()=>scheduler.claim('objectives','gate-terminal'),/WORK_ITEM_DEAD_LETTERED/);
+     // Expired claims may have executed: quarantine, never automatically replay.
+     const stale=scheduler.claim('objectives','gate-expired');
+     schedulerNow=stale.leaseUntil;
+     assert.throws(()=>scheduler.claim('objectives','gate-expired'),/SCHEDULER_LEASE_EXPIRED/);
+     assert.throws(()=>scheduler.settle(stale,'completed'),/SCHEDULER_LEASE_EXPIRED/);
+     assert.deepEqual(scheduler.recoverExpired(),{recovered:1,quarantined:1});
+     assert.equal(scheduler.deadLetters().find(x=>x.work_id==='gate-expired').last_error,'AMBIGUOUS_LEASE_EXPIRY');
+     assert.throws(()=>scheduler.claim('objectives','gate-expired'),/WORK_ITEM_DEAD_LETTERED/);
+     assert.throws(()=>scheduler.settle(stale,'completed'),/SCHEDULER_CLAIM_LOST/);
+     assert.deepEqual(scheduler.recoverExpired(),{recovered:0,quarantined:0});
      // The event chain is hash chained and verifies.
      assert.equal(scheduler.verify().valid,true);
     }finally{scheduler.close();}

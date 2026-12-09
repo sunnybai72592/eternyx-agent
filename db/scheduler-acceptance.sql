@@ -82,26 +82,60 @@ BEGIN
  IF (SELECT state FROM eternyx_agent_scheduler.work_items WHERE store='objectives' AND work_id='w4')<>'dead' THEN
   RAISE EXCEPTION 'interruption was not written off';
  END IF;
- -- An expired lease is recovered and the previous holder is fenced out.
+ -- An expired lease is ambiguous and must never be replayed.
  PERFORM eternyx_agent_scheduler.claim('objectives','w5','00000000-0000-4000-8000-000000000007',1);
  UPDATE eternyx_agent_scheduler.work_items SET lease_until=clock_timestamp()-interval '1 minute'
   WHERE store='objectives' AND work_id='w5';
+ BEGIN
+  PERFORM eternyx_agent_scheduler.claim('objectives','w5','00000000-0000-4000-8000-000000000010',60);
+  RAISE EXCEPTION 'TEST_FAILURE';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'SCHEDULER_LEASE_EXPIRED' THEN RAISE; END IF;
+ END;
+ BEGIN
+  PERFORM eternyx_agent_scheduler.renew('objectives','w5',1,'00000000-0000-4000-8000-000000000007',60);
+  RAISE EXCEPTION 'TEST_FAILURE';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'SCHEDULER_LEASE_EXPIRED' THEN RAISE; END IF;
+ END;
+ BEGIN
+  PERFORM eternyx_agent_scheduler.settle('objectives','w5',1,'00000000-0000-4000-8000-000000000007','completed',NULL,3,1);
+  RAISE EXCEPTION 'TEST_FAILURE';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'SCHEDULER_LEASE_EXPIRED' THEN RAISE; END IF;
+ END;
+ BEGIN
+  PERFORM eternyx_agent_scheduler.release('objectives','w5',1,'00000000-0000-4000-8000-000000000007');
+  RAISE EXCEPTION 'TEST_FAILURE';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'SCHEDULER_LEASE_EXPIRED' THEN RAISE; END IF;
+ END;
  n:=eternyx_agent_scheduler.recover_expired();
  IF n<>1 THEN RAISE EXCEPTION 'expired lease not recovered'; END IF;
- IF (SELECT state FROM eternyx_agent_scheduler.work_items WHERE store='objectives' AND work_id='w5')<>'pending' THEN
-  RAISE EXCEPTION 'expired lease not fenced out';
+ IF NOT EXISTS(SELECT 1 FROM eternyx_agent_scheduler.work_items WHERE store='objectives' AND work_id='w5'
+   AND state='dead' AND fence=1 AND attempts=1 AND last_error='AMBIGUOUS_LEASE_EXPIRY'
+   AND claim_id IS NULL AND lease_until IS NULL AND next_attempt_at IS NULL) THEN
+  RAISE EXCEPTION 'expired lease not quarantined';
  END IF;
- -- The previous holder is fenced out for good: the next claim advances the
- -- fence, and the old holder can neither renew nor settle.
- PERFORM eternyx_agent_scheduler.claim('objectives','w5','00000000-0000-4000-8000-000000000010',60);
- IF (SELECT fence FROM eternyx_agent_scheduler.work_items WHERE store='objectives' AND work_id='w5') IS DISTINCT FROM 2 THEN
-  RAISE EXCEPTION 'fence did not advance';
- END IF;
+ BEGIN
+  PERFORM eternyx_agent_scheduler.claim('objectives','w5','00000000-0000-4000-8000-000000000010',60);
+  RAISE EXCEPTION 'TEST_FAILURE';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'WORK_ITEM_DEAD_LETTERED' THEN RAISE; END IF;
+ END;
  BEGIN
   PERFORM eternyx_agent_scheduler.settle('objectives','w5',1,'00000000-0000-4000-8000-000000000007','completed',NULL,3,1);
   RAISE EXCEPTION 'TEST_FAILURE';
  EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'SCHEDULER_CLAIM_LOST' THEN RAISE; END IF;
  END;
+ IF eternyx_agent_scheduler.recover_expired()<>0 THEN RAISE EXCEPTION 'recovery not idempotent'; END IF;
+ -- Legacy expiry-pending rows also require reconciliation, not replay.
+ INSERT INTO eternyx_agent_scheduler.work_items(store,work_id,state,fence,attempts,last_error)
+ VALUES('objectives','legacy-expired','pending',1,1,'LEASE_EXPIRED');
+ BEGIN
+  PERFORM eternyx_agent_scheduler.claim('objectives','legacy-expired','00000000-0000-4000-8000-000000000010',60);
+  RAISE EXCEPTION 'TEST_FAILURE';
+ EXCEPTION WHEN raise_exception THEN IF SQLERRM<>'SCHEDULER_RECONCILIATION_REQUIRED' THEN RAISE; END IF;
+ END;
+ IF eternyx_agent_scheduler.recover_expired()<>1 THEN RAISE EXCEPTION 'legacy expiry not recovered'; END IF;
+ IF NOT EXISTS(SELECT 1 FROM eternyx_agent_scheduler.work_items WHERE store='objectives' AND work_id='legacy-expired' AND state='dead' AND last_error='AMBIGUOUS_LEASE_EXPIRY') THEN
+  RAISE EXCEPTION 'legacy expiry not quarantined';
+ END IF;
  -- The event chain is hash chained and verifies.
  IF (SELECT (eternyx_agent_scheduler.verify_chain()->>'valid')::boolean) IS DISTINCT FROM true THEN
   RAISE EXCEPTION 'event chain does not verify';

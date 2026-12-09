@@ -46,7 +46,7 @@ test('backoff grows exponentially, is capped and stays inside the jitter band',(
  assert.equal(retryDecision(5,'WORKER_CRASHED',p,()=>0.5).reason,'RETRY_BUDGET_EXHAUSTED');
  assert.equal(retryDecision(1,'POLICY_DENIED',p,()=>0.5).reason,'TERMINAL_FAILURE');
 });
-test('a fenced claim cannot be renewed or settled after it was taken over',t=>{
+test('an expired claim is fenced before and after quarantine',t=>{
  let time=1000;
  const {open}=fixture(t,{clock:()=>time});
  const s=open();
@@ -56,12 +56,9 @@ test('a fenced claim cannot be renewed or settled after it was taken over',t=>{
  assert.throws(()=>s.claim('objectives','a'),/WORK_ITEM_ALREADY_LEASED/);
  time+=60001;
  assert.equal(s.recoverExpired().recovered,1);
- const second=s.claim('objectives','a');
- assert.equal(second.fence,2);
- // The previous holder is fenced out: it can neither renew nor settle.
+ assert.throws(()=>s.claim('objectives','a'),/WORK_ITEM_DEAD_LETTERED/);
  assert.throws(()=>s.renew(first),/SCHEDULER_CLAIM_LOST/);
  assert.throws(()=>s.settle(first,'completed',{}),/SCHEDULER_CLAIM_LOST/);
- assert.equal(s.renew(second)>0,true);
 });
 test('a retryable failure is scheduled with backoff and a terminal failure is dead-lettered',t=>{
  let time=1000;
@@ -117,16 +114,16 @@ test('the scheduler event log is hash chained and detects tampering',t=>{
   assert.throws(()=>db.prepare('DELETE FROM scheduler_events WHERE seq=1').run(),/SCHEDULER_APPEND_ONLY/);
  }finally{db.close();}
 });
-test('an expired lease is recovered and the previous holder is fenced out',t=>{
+test('expired work is quarantined instead of automatically replayed',t=>{
  let time=1000;
  const {open}=fixture(t,{clock:()=>time});
  const s=open();
  const claim=s.claim('objectives','a');
  time+=60001;
  assert.equal(s.recoverExpired().recovered,1);
- assert.equal(s.status().counts.pending,1);
- const next=s.claim('objectives','a');
- assert.equal(next.fence,2);
+ assert.equal(s.status().counts.pending,0);
+ assert.equal(s.status().counts.dead,1);
+ assert.throws(()=>s.claim('objectives','a'),/WORK_ITEM_DEAD_LETTERED/);
  assert.throws(()=>s.renew(claim),/SCHEDULER_CLAIM_LOST/);
  assert.throws(()=>s.settle(claim,'completed',{}),/SCHEDULER_CLAIM_LOST/);
 });
@@ -168,7 +165,7 @@ test('a work item that fails retryably is scheduled for a later attempt, not dea
   kind:'objectives',
   ready:()=>[{id:record.id,priority:1,reviewHash:record.reviewHash}],
   claim:(id)=>({id}),
-  execute:async()=>({outcome:'failed',error:'WORKER_CRASHED'})
+  execute:async()=>({outcome:'failed',error:'WORKER_CRASHED',retrySafe:true})
  };
  const results=await runScheduler(scheduler,[adapter],{maxRounds:5});
  assert.ok(results.length>=1);
