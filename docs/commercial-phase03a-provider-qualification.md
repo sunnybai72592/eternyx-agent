@@ -61,3 +61,18 @@ curl.exe -fsS "https://openrouter.ai/api/v1/models/meta/muse-ember-1.1:free/endp
 ```
 
 On Linux or macOS use `curl` in the same command. This reads public metadata without credentials. The preflight checks exact model and provider identity, endpoint status, listed zero prices and tool-call support. A passing result permits consideration for a synthetic probe. Live inference, actual account quotas, geographic and commercial eligibility, and model answer quality require separate evidence.
+
+### Synthetic Basic staging probe
+
+With the staging OpenRouter credential supplied to the operator process as
+`ETERNYX_STAGING_OPENROUTER_KEY`, run `node scripts/basic-staging-probe.mjs --staging`.
+This is a standalone operator command. It checks the public catalog first, then
+requests at most two completions from the pinned free model and provider per invocation.
+The only objective is `Sum [17,-4,9]`. The only executable call is that exact input
+to the local sum tool. The provider receives the synthetic objective, tool schema
+and verified tool result. A second call asks for the final JSON answer. Both
+responses must report zero cost and match the pinned identities. Null cost means
+the upstream cost is unknown. The command never retries. Inspect the provider's
+activity before repeating an ambiguous attempt. The printed report covers this
+one invocation. Shared quotas, production activation and customer traffic remain
+separate deployment work.
