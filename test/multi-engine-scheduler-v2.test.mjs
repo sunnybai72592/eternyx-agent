@@ -102,8 +102,10 @@ test('one actual scheduler coordinates objective, native, conditional and unifie
  const k=knowledge.prepare({eventId:'same',objective:'Reviewed inventory analysis',objectives:[{id:'a',goal:'numeric_summary',refs:[{id:n.id,revision:n.revision}],query:null,dependsOn:[]}],consent:'USE_SELECTED_LOCAL_MEMORY_ONCE'});
  knowledge.approve({eventId:k.eventId,reviewHash:k.reviewHash,confirmation:'APPROVE '+k.reviewHash});
  const adapters=[objectiveAdapter('objectives',q),approvedRunAdapter('native',native),approvedRunAdapter('conditional',conditional),approvedRunAdapter('unified',unified),approvedRunAdapter('knowledge',knowledge)];
- const results=await runScheduler(s,adapters,{maxConcurrent:2});
- assert.equal(results.length,5);for(const r of results)assert.equal(r.decision.state,'settled',JSON.stringify(r));
+ const events=[];
+ const results=await runScheduler(s,adapters,{maxConcurrent:2,onEvent:e=>events.push(e)});
+ assert.deepEqual(results.map(r=>r.claim.store).sort(),['conditional','knowledge','native','objectives','unified'],JSON.stringify({events,decisions:results.map(r=>({store:r.claim.store,decision:r.decision}))}));
+ for(const r of results)assert.equal(r.decision.state,'settled',JSON.stringify(r));
  assert.equal(q.inspect(obj.id).state,'completed');
  for(const store of [native,conditional,unified,knowledge])assert.equal(store.inspect('same').state,'completed');
  assert.equal(s.verify().valid,true);assert.deepEqual(await runScheduler(s,adapters),[]);

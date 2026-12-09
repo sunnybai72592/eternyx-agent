@@ -178,7 +178,7 @@ function openDurableMissions(path,{mode='locked',memoryStore,cognitiveMemory,sco
   }
   // Approved work that has not run yet, in the queue's own order.
   function approved(){
-   return tx(()=>refresh(now()).filter(r=>r.approved).map(r=>({eventId:r.eventId,reviewHash:r.reviewHash,approvedAt:r.approvedAt,nextAttemptAt:r.nextAttemptAt})));
+   return tx(()=>refresh(now()).filter(r=>r.approved&&r.state==='approved').map(r=>({eventId:r.eventId,reviewHash:r.reviewHash,approvedAt:r.approvedAt,nextAttemptAt:r.nextAttemptAt})));
   }
  function prepare(input,expectedMissionHash=null){
   if(expectedMissionHash!==null&&(!(cognitive||specialist)||typeof expectedMissionHash!=='string'||! /^[a-f0-9]{64}$/.test(expectedMissionHash)))deny((specialist?'DURABLE_SPECIALIST_PREVIEW_INVALID':'DURABLE_COGNITIVE_PREVIEW_INVALID'));
@@ -217,11 +217,14 @@ function openDurableMissions(path,{mode='locked',memoryStore,cognitiveMemory,sco
    let child=null;
    const claim=outcome(()=>{
     const t=now(),rows=refresh(t),r=rows.find(x=>x.eventId===eventId);
-    if(!r||!r.approved||r.state!=='awaiting_review')return {error:'DURABLE_KNOWLEDGE_INACTIVE'};
+    // refresh() exposes the effective approved state, not the stored
+    // awaiting_review row. The matching durable approval is still required.
+    if(!r||!r.approved||r.state!=='approved'||(r.nextAttemptAt!==null&&t<r.nextAttemptAt))return {error:'DURABLE_KNOWLEDGE_INACTIVE'};
+    if(active||rows.some(x=>x.state==='running'))return {error:'DURABLE_KNOWLEDGE_BUSY'};
     child=createChild();
     return claimRun(r,child);
    });
-   if(claim.terminal)return claim.terminal;
+   if(claim.terminal)return {terminal:claim.terminal};
    return {claim,child};
   }
   // Claim a run: the durable row moves to 'running' under a fresh fence, and
@@ -235,6 +238,8 @@ function openDurableMissions(path,{mode='locked',memoryStore,cognitiveMemory,sco
     if(p.state!=='awaiting_review'||!same(p.manifest,r.manifest.mission))throw Error('STALE');
    }catch{
     child?.close();child=null;
+    // A stale manifest cannot retain an executable approval.
+    db.prepare('DELETE FROM mission_approvals WHERE event_id=?').run(r.eventId);
     db.prepare("UPDATE mission_runs SET state='invalidated' WHERE event_id=?").run(r.eventId);
     return {record:{terminal:publicView(checked().find(x=>x.eventId===r.eventId))}};
    }
@@ -271,13 +276,17 @@ function openDurableMissions(path,{mode='locked',memoryStore,cognitiveMemory,sco
   // Execute a durably approved mission. This is the path the shared
   // scheduler uses: the approval already exists, so no new one is asked for.
   async function dispatchApproved(eventId){
-   const {claim,child}=claimApprovedInternal(eventId);
-   return runClaim({...claim,child});
+   const {claim,child,terminal}=claimApprovedInternal(eventId);
+   if(terminal)return terminal;
+   return runClaim(claim,child);
   }
   // Claim an approved mission without running it, so the scheduler can claim
   // and dispatch in separate steps without losing the claim's identity.
   function claimApproved(eventId){
-   const {claim,child}=claimApprovedInternal(eventId);
+   const {claim,child,terminal}=claimApprovedInternal(eventId);
+   // A pre-dispatch invalidation took no worker claim. The scheduler can
+   // release its unused outer slot without treating it as executed work.
+   if(terminal)return null;
    pending.set(eventId,{claim,child});
    return {id:claim.id,eventId};
   }

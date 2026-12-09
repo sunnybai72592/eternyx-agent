@@ -69,3 +69,41 @@ test('tampered receipt rejected on every durable read',async t=>{
  const db=new DatabaseSync(path);try{db.prepare('UPDATE mission_runs SET result=?').run(JSON.stringify(d.result));}finally{db.close();}
  assert.throws(()=>q.list(),/DURABLE_KNOWLEDGE_RESULT/);
 });
+
+test('durable approved knowledge claim is consumed once by split dispatch',async t=>{
+ const {q,reopen,input}=fixture(t),p=q.prepare(input);
+ assert.throws(()=>q.claimApproved(p.eventId),/INACTIVE/);
+ q.approve(approve(p));q.close();
+ const a=reopen(),b=reopen();
+ assert.equal(a.approved().length,1);assert.equal(a.inspect(p.eventId).state,'approved');
+ const claim=a.claimApproved(p.eventId);
+ assert.equal(claim.eventId,p.eventId);assert.equal(b.inspect(p.eventId).state,'running');
+ assert.deepEqual(b.approved(),[]);
+ assert.throws(()=>b.claimApproved(p.eventId),/INACTIVE/);
+ const done=await a.dispatchClaim(claim);
+ assert.equal(done.state,'completed');assert.equal(done.result.missionResult.tasks[0].receipt.output.sum,10);
+ await assert.rejects(a.dispatchClaim(claim),/CLAIM_LOST/);
+ assert.throws(()=>b.claimApproved(p.eventId),/INACTIVE/);
+});
+test('direct approved dispatch passes both claim and child and preserves reviewed result',async t=>{
+ const {q,input}=fixture(t),p=q.prepare(input);
+ q.approve(approve(p));
+ const done=await q.dispatchApproved(p.eventId);
+ assert.equal(done.state,'completed');assert.equal(done.result.missionResult.tasks[0].receipt.output.sum,10);
+ assert.deepEqual(q.approved(),[]);
+});
+test('stale approved source invalidates without retaining approval or creating worker claim',async t=>{
+ const {q,input,memory,n}=fixture(t),p=q.prepare(input);
+ q.approve(approve(p));
+ memory.update(n.id,n.revision,{kind:'knowledge',title:n.title,body:'{"type":"integer-series","unit":"items","values":[99]}'});
+ assert.equal(q.claimApproved(p.eventId),null);
+ assert.equal(q.inspect(p.eventId).state,'invalidated');assert.equal(q.inspect(p.eventId).result,null);
+ assert.deepEqual(q.approved(),[]);
+ assert.throws(()=>q.claimApproved(p.eventId),/INACTIVE/);
+});
+test('expired approved mission is never advertised or claimed',t=>{
+ const {q,input,advance}=fixture(t),p=q.prepare(input);
+ q.approve(approve(p));advance(300000);
+ assert.deepEqual(q.approved(),[]);assert.equal(q.inspect(p.eventId).state,'expired');
+ assert.throws(()=>q.claimApproved(p.eventId),/INACTIVE/);
+});
