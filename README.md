@@ -1,137 +1,103 @@
-# ETERNYX Agent — Genesis 0.1.0
+# ETERNYX Agent — local autonomous mission platform
 
-Standalone universal autonomous intelligence project. This first local slice is a deterministic mission executor, **not an AI model or production service**. It executes two real, read-only computation tools, checks output, and produces receipts. Objectives are descriptive; the caller supplies the task manifest explicitly. No external operations, authentication, hosted persistence, payments, scanning, shell execution are implemented. Optional local-model planning is separate from execution.
+A standalone, local-first agent runtime built around a governance spine: a signed principal, a validated mission contract, an independent cost ledger, a single-use approval and a tamper-evident audit chain. The repository contains **210 runtime modules**, **177 test files (1435 tests, 9 skipped)** and **151 design documents**.
+
+This is **trusted, single-user, local code**. It runs on loopback, stores state in plaintext SQLite outside the repository, and has no hosted deployment, no public egress and no paid provider. Do not expose it as an API or point it at untrusted files without further isolation.
 
 ## Run locally
+
 Node.js 22.13+ (latest 22.x patch recommended) and npm required. No third-party runtime dependencies.
 
 ```sh
 npm ci --ignore-scripts
-npm test
-npm run demo
+npm test          # 1435 tests
+npm run demo      # two-tool deterministic mission
 npm start -- examples/mission.json
+npm run web       # local Mission Control on http://127.0.0.1:4173
 ```
 
-The CLI reads a local JSON manifest (maximum 256 KiB). A mission is a nonempty objective and up to eight tasks. Allowed tools are `math.sum` (bounded integer array) and `text.stats` (bounded string). The full mission is checked before execution. Output receipts include SHA-256 digests; these are not signed or durable audit evidence. Cost is zero for the implemented local tools, excluding the user's own computing costs. This is trusted single-user local code; do not expose it as an API or process untrusted files without further isolation.
+Feature areas are opt-in and default-locked. Enabling one usually means setting a private SQLite path outside the repository (`ETERNYX_QUEUE_PATH`, `ETERNYX_MEMORY_PATH`, `ETERNYX_UNIFIED_QUEUE_PATH`, `ETERNYX_RUNTIME_QUEUE_PATH`, `ETERNYX_SPECIALIST_PATH`, …) and starting the matching CLI. The parent directory must exist and be private.
 
-## Next milestones
-1. Review Genesis in a private repository and verify hosted CI (standard GitHub-hosted minutes may count against plan limits).
-2. Add model adapter and structured planner, with explicit configuration and no default paid provider.
-3. Introduce authenticated tenant boundaries, durable mission storage, approvals, cancellation and independent policy checks before any external tool.
-4. Add bounded parallel workforce, sandboxed browser and code runtime, then scoped connectors to Universe, commerce and security labs.
+## What is actually implemented
 
-See `docs/architecture.md` and `SECURITY.md` for the initial engineering contract. Nothing in this package deploys or modifies the existing Eternyx Universe.
+### Governance spine (the durable core)
 
-## Sentinel authorization
-The local runtime now supports one-time mission-bound approvals, expiry and revocation. See [Sentinel design](docs/sentinel.md). The CLI still supports the original demo; do not expose these local APIs to untrusted clients.
+| Subsystem | Module | Guarantee |
+| --- | --- | --- |
+| Principal authority | `src/principal.mjs` | HMAC-SHA256 signed, expiring principals with role-bound capability sets and L0–L5 limits. A higher level never widens the capability set. |
+| Mission contract | `src/mission-protocol.mjs` | Validated blueprint mission contract; the only artifact that states an intent to be authorized. |
+| Cost ledger | `src/cost-ledger.mjs` | Integer micro-USD budget whose ceiling is set once and can never be raised. |
+| Audit chain | `src/audit-chain.mjs` | Append-only, hash-chained, signed record of authorization, settlement, completion and failure. |
+| Sentinel | `src/sentinel.mjs` | One-time, scoped, expiring grants. |
+| Governed runtime | `src/governed-runtime.mjs` | Composes the above in a fixed order so no step can widen the next. |
 
-## Awakening
-Optional model-independent planning via a trusted local Ollama server. See [Awakening](docs/awakening.md). Plans await manual review; no automatic execution or paid providers. Actual model acceptance remains pending.
+No module reads a limit, capability or identity from model output. See [architecture](docs/architecture.md), [principal authority](docs/principal-authority.md), [mission protocol](docs/mission-protocol.md), [audit chain](docs/audit-chain.md), [governed runtime](docs/governed-runtime.md) and `SECURITY.md`.
 
-## Mission lifecycle
-The opt-in interactive `npm run mission -- "objective"` command reviews a model proposal before granting local execution. See [mission lifecycle](docs/mission-lifecycle.md). No live model acceptance or hosted operation is implied.
+### Autonomy and workforce
 
-## Workforce
-The bounded local coordinator supports overlapping planning, queued priorities, independent reviews and cancellation. See [Workforce design](docs/workforce.md). No automatic execution, hosted workers or durable queue yet.
+- **Delegation runtime (L3)** — `src/autonomy-runtime.mjs` runs real worker threads under a reviewed, hashed plan with a reserved budget; the parent re-verifies every worker receipt. Workers receive only a reviewed task list: no filesystem, no network, no credentials, no authority. See [autonomy runtime](docs/autonomy-runtime.md).
+- **Persistent objective queue** — `src/objective-queue.mjs`: durable SQLite queue with priority claims, durable exact approvals, real fixed workers, interruption recovery and a cancellation ledger that distinguishes `requested`, `acknowledged` and `abandoned`. See [objective queue](docs/objective-queue.md).
+- **Unified mission queue and scheduling** — one opt-in queue for native and conditional missions with FIFO / earliest-deadline / smallest-workload ordering, admission limits, scope-bound schedule digests and exact reviewed dispatch. See [unified queue](docs/unified-mission-queue.md) and [unified scheduling](docs/unified-mission-scheduling.md).
+- **Durable per-feature engines** — durable dataflow, durable knowledge missions, durable specialist missions, durable conditional verification, durable connector and durable execution supervision. Each is durable on its own terms; there is no single scheduler with leases, retries and restart recovery across them.
+- **Workforce and parallel graph** — bounded local coordinator with priority queues, plus fixed local worker threads executing reviewed dependency graphs. See [workforce](docs/workforce.md) and [parallel graph](docs/parallel-graph.md).
+- **Supervisor** — `src/objective-supervisor.mjs` runs a reviewed graph in a separate OS worker process with durable per-task checkpoints, crash-to-interrupted and reviewed resume.
 
-## Parallel graph execution
-Fixed local worker threads run reviewed dependency graphs with bounded concurrency, cancellation and parent receipt checks. See [parallel graph](docs/parallel-graph.md). Not a general code sandbox or hosted runtime.
+### Cognition
 
-## Persistent memory
-Explicit local SQLite storage for notes, preferences, knowledge, procedures and projects, with scope checks, quotas, search, revision control and deletion. See [memory](docs/memory.md). No automatic retention or hosted authentication.
+Cognitive decision memory, unified cognitive strategy review, causal reasoning, counterfactual intelligence, knowledge missions and synthesis, adaptive hypotheses, media/vision/speech/OCR inspection, sealed cognitive evidence delivery (AES-256-GCM), and a cognitive console. All are default-locked, scope-bound, one-use-approved and offline. See [cognitive console](docs/cognitive-console.md), [cognitive memory](docs/cognitive-memory.md), [unified cognitive strategy](docs/unified-cognitive-strategy.md) and [sealed cognitive evidence](docs/sealed-cognitive-evidence.md).
 
-## Local web workspace
-Run `npm run web` and open http://127.0.0.1:4173 for a functional local mission review and execution UI. See [local web](docs/local-web.md). Do not expose the local server publicly.
+### Execution and capability
 
-## Hosted database preparation
-The dormant private PostgreSQL schema is a review candidate, not deployed. See [PostgreSQL foundation](docs/postgres-foundation.md). CI uses disposable PostgreSQL 17; no hosted project is modified.
+- **Governed local execution** — `src/execution-runtime.mjs` runs operator-registered programs under the same principal, ledger and audit chain, with an argument vector instead of a shell, a constructed environment, an anchored sandbox root, byte and time ceilings and process-group termination.
+- **Connector transport** — `src/connector-transport.mjs` performs real outbound calls to operator-registered loopback origins under a verified principal, with reviewed writes, derived idempotency keys and bounded responses.
+- **Browser render runtime and specialist browser** — offline rendering and evidence extraction, not general web automation.
+- **Tools** — five deterministic local tools (`text.stats`, `math.sum`, `math.summary`, `text.find`, `data.columnTotals`).
 
-## Hosted migration and rollback rehearsal
-The supervised runtime and the account profile schema now have a generated Supabase CLI migration in `supabase/migrations/`, a matching rollback in `supabase/rollback/`, a read-only hosted preflight and a rehearsal that applies, rolls back and reapplies them on a disposable PostgreSQL instance. See [hosted migration](docs/hosted-migration.md). No migration has been applied to a hosted project and no API grant is enabled.
+### Model access
 
-## Transactional lifecycle candidate
-Private, non-exposed PostgreSQL review, approval, one-time claim, revocation and terminal failure routines. See [lifecycle](docs/postgres-lifecycle.md). Not deployed or exposed.
+The only reachable model is a **local Ollama server on IPv4 loopback**, sending one prompt and receiving JSON. No tool calling, no streaming, no cloud provider anywhere in the code. `src/model-router.mjs` routes by purpose with per-provider call, concurrency and byte budgets. Plans are proposals that require human review before anything runs. See [awakening](docs/awakening.md).
 
-## Verified completion candidate
-Private atomic receipt verification and explicit stale-execution failure reconciliation. See [completion](docs/postgres-completion.md). No hosted deployment or automatic retries.
+### Intelligence OS, engineering, enterprise and commerce
 
-## Account foundation candidate
-Dormant profile schema, owner-bound RLS and rollback-only prospective permission tests. See [accounts](docs/postgres-accounts.md). Real authentication and hosted integration remain pending.
+Reviewed local dispatch across six analytical capabilities; a virtual engineering workspace with reviewed proposed edits; offline enterprise/inventory/margin review; seller settlement reconciliation; local lexical discovery with exact-quotation validation; a signed offline Universe status bridge; and a default-locked "Intelligent Operating System" kernel. None of these connect to a live external system.
 
-## Authentication gateway
-Opt-in server-only Auth identity verification adapter for the dedicated Agent project, with synthetic tests. See [identity gateway](docs/identity-gateway.md). No route mounted or execution access enabled.
+### Release Detective
 
-## Session integration candidate
-Opt-in server-only per-caller sign-in, PKCE confirmation, refresh and logout controller. See [auth session](docs/auth-session.md). No mounted routes or hosted activation.
+Compares two exact commit SHAs and reports changed files, push workflow runs and deployment records from GitHub's read-only API. Unauthenticated public lookups by default; an opt-in fine-grained read-only token scoped to exactly one private repository. The token is sent only to fixed GitHub API routes with redirects denied and never reaches the browser. Note that the token path runs on a loopback server whose own documentation says never to expose it. See [Release Detective](docs/release-detective.md).
 
-## Local AI planning workspace
-Optional Ollama-backed objective planning in the local browser, disabled by default. Proposals require existing explicit approval. See [local web](docs/local-web.md). No actual model acceptance yet.
+### Hosted, database and staging
 
-## Isolated account preview
-Opt-in account-only loopback interface, with all workspace actions locked. See [account preview](docs/account-preview.md). Not enabled by the ordinary web CLI.
+A dormant private PostgreSQL schema with generated Supabase migrations, rollback and a rehearsal on disposable PostgreSQL; private lifecycle, completion and account candidates; an opt-in server-only Auth identity gateway and session controller; Cloudflare static preview preparation; private staging rehearsal and release bundles. **No hosted project has been migrated and no API grant is enabled.**
 
-## Cloudflare preview preparation
-Build an isolated static-only preview using npm run build:edge-preview. See [deployment preparation](docs/cloudflare-preview.md). No Cloudflare deployment or live service activation.
+## Known gaps toward a multitasking agent
 
-## Compute control-plane rehearsal
-Default-locked, explicitly enabled local graph job admission and dispatch controller. See [compute controller](docs/compute-controller.md). No hosted execution or provider activation.
+Four gaps stand between this repository and a fully functional multitasking agent. Three are already scaffolded.
 
-## Advanced local tools
-Five deterministic local tools, including integer summaries, literal search and table column totals. See [advanced tools](docs/advanced-tools.md). Hosted database admission remains limited to the original two tools.
+1. **The model is one-shot.** The only model reachable is the loopback Ollama adapter, and it returns a single JSON object. An agent that cannot call a tool and read the result can only propose a plan for a human to approve. Tool calling, streaming and a provider-neutral adapter are the missing pieces.
+2. **Workers die with the parent.** Parallel graph execution and priority queues run in worker threads owned by one process. Durable engines exist per feature, but there is no single scheduler with leases, retries and restart recovery that the agent runs on.
+3. **There is nothing to multitask over yet.** A delegated worker receives a reviewed task list and no filesystem, no network and no credentials. The execution runtime that could grant real capability is well built, but only operator-registered programs use it; the browser and connector pieces are candidates.
+4. **It still asks permission every step.** Sentinel approvals are one-time per mission. Autonomy needs policy-bound budgets — what may be done unattended, for how long, at what cost — rather than a human click per step.
 
-## Executive workforce batch
-Default-locked supervised local multi-objective planning and bounded parallel execution. See [executive batch](docs/executive-batch.md). No hosted runtime or autonomous approvals.
+The governance spine is the part most agent projects never build, and it is already done.
 
-## Engineering workspace
-Default-locked virtual source inspection and reviewed model-proposed replacements. See [engineering workspace](docs/engineering-workspace.md). No repository writes or generated-code execution.
+## Security posture in one paragraph
 
-## Cybersecurity intelligence
-Default-locked offline assessment of explicitly supplied security evidence. See [offline baseline](docs/security-assessment.md). No active scanning or remediation execution.
+Signing keys are distributed by hand, with no rotation and no revocation list beyond expiry. SQLite stores are plaintext with no independent trust anchor. Tenant isolation is record keying inside one file rather than separate databases. L4 and L5 exist as limits and gates, not as unattended scheduling. There is no terminal or video runtime, no semantic memory, no public egress with credentials and no inter-part dependency scheduling in delegation. The `Articles I–XVIII` mapping and the exact limits of these guarantees are recorded in `SECURITY.md`.
 
-## Enterprise intelligence
-Offline order, inventory and gross-margin review with evidence-bound approval. See [enterprise review](docs/enterprise-review.md). No financial account access or order mutations.
+## Documentation map
 
-## Universe integration contract
-Default-locked signed offline status bridge for nine pillars and eight Octad capabilities. See [Universe bridge](docs/universe-bridge.md). No live integration or external actions.
+Every subsystem has a design document under `docs/`. Start with:
 
-## Release Detective
-Compare two exact commits on a public GitHub repository and inspect recorded push workflows and deployment evidence. See [Release Detective](docs/release-detective.md). Read-only local CLI; no credentials, models or deployments required.
+- [architecture](docs/architecture.md) — the engineering contract and capability boundaries
+- [blueprint status](docs/blueprint-status.md) — phase-by-phase review of what is demonstrated versus what remains
+- [operations](docs/operations.md) — the local Mission Control workspace
+- [local web](docs/local-web.md) — the loopback web app
+- [release evidence](docs/release-evidence.md) — the release gate legs
 
-## Research and discovery
-Default-locked offline lexical source retrieval and optional local-model interpretation with exact quotation validation. See [Discovery](docs/discovery.md). Claims are unverified; no live web access.
+`docs/` also holds the unattended-systems notes for the cognition, autonomy and commercial tracks, the provider qualification evidence and the per-milestone release and recovery drill records.
 
-## Business automation
-Default-locked local enterprise alert workflows producing explicitly approved draft follow-ups. See [business automation](docs/business-automation.md). No scheduler or external actions.
+## CLI surface
 
-## Commerce intelligence
-Offline normalized seller settlement reconciliation with per-order exceptions and evidence-bound review. See [commerce review](docs/commerce-review.md). No Amazon account connection or financial mutations.
+`npm run` exposes the local operators: `demo`, `start`, `plan`, `mission`, `runtime`, `web`, `governance`, `autonomy`, `execution`, `build:edge-preview`, `accept:local-model`, `accept:release-local`, `accept:recovery`, `accept:performance`, `audit:offline`, `enterprise:offline`, `commerce:offline`, `migrate:hosted` and `rehearse:hosted`.
 
-## Intelligence Operating System kernel
-Unified reviewed local dispatch across six analytical capabilities, including bounded BMP and PCM WAV inspection. See [Intelligence kernel](docs/intelligence-kernel.md). No hosted or remote activation.
-
-## Model-independent Intelligence OS
-Purpose-bound model routing, reviewed objective planning and signed offline Universe status integration. See [Intelligence OS](docs/intelligence-os.md). No external provider or hosted activation.
-
-## Persistent objectives and workforce
-Dedicated default-locked SQLite objective queue with durable exact approvals, priority claims, real fixed workers, interruption recovery and a durable cancellation ledger that distinguishes requested, acknowledged and abandoned cancellations. The ledger is readable through the operations API and shown in the local workspace. See [objective queue](docs/objective-queue.md). No automatic retry or hosted execution.
-
-## Authenticated principal authority
-Signed, expiring principals with role-bound capability sets and L0–L5 limits, replacing self-asserted actor and tenant labels. See [principal authority](docs/principal-authority.md). No remote identity provider, key rotation or revocation list.
-
-## Mission contract and cost enforcement
-Validated blueprint mission contracts with an independent integer micro-USD ledger whose ceiling is set once and never raised. See [mission protocol](docs/mission-protocol.md). No hosted spend and no external transactions.
-
-## Tamper-evident audit chain
-Append-only, hash-chained and signed record of authorization, settlement, completion and failure. See [audit chain](docs/audit-chain.md). No external anchoring and plaintext storage.
-
-## Governed runtime
-One execution path combining a verified principal, a validated contract, a reserved budget, a single-use grant and the audit trail. See [governed runtime](docs/governed-runtime.md). Local only; L3–L5 remain limits rather than unattended scheduling.
-
-## Connector transport
-Real outbound calls to operator-registered loopback origins, under a verified principal, with reviewed writes, derived idempotency keys, bounded responses and recorded receipts. See [connector transport](docs/connector-transport.md). No public egress, credentials or remote integration.
-
-## Delegation runtime (L3)
-Real multi-worker delegation under a reviewed plan, with a verified principal, a reserved budget and parent-side re-verification of every worker receipt. See [autonomy runtime](docs/autonomy-runtime.md). L4 and L5 remain limits rather than behaviour.
-
-## Governed local execution
-Operator-registered programs run under the same principal, ledger and audit chain, with an argument vector instead of a shell, a constructed environment, an anchored sandbox root, byte and time ceilings and process-group termination. See [execution runtime](docs/execution-runtime.md). No pseudo-terminal, no OS sandbox and no CPU or memory limit on the child.
+Nothing in this package deploys to, or modifies, the existing Eternyx Universe.
