@@ -1,4 +1,6 @@
 import {classifyFailure} from './retry-policy.mjs';
+import {createHash} from 'node:crypto';
+const evidenceHash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 
 // Shared local scheduling over already-approved durable queues. The outer
 // ledger is not a replacement for each queue's verified result/claim checks.
@@ -22,6 +24,13 @@ export function objectiveAdapter(kind,scope){
   kind,scope,
   ready(t){return scope.list().filter(r=>r.state==='approved'&&due(r,t)).map(r=>({id:r.id,priority:r.manifest.priority,reviewHash:r.reviewHash}));},
   claim(id){return scope.claimNext(id);},
+  recoveryEvidence(id){
+   const r=scope.inspect(id),checkpoints=scope.checkpoints(id);
+   return {id:r.id,reviewHash:r.reviewHash,state:r.state,error:r.error,innerFence:r.fence,resultHash:r.result?.resultHash??null,checkpointHash:evidenceHash(checkpoints),checkpointCount:checkpoints.length};
+  },
+  resumeReviewed(b){
+   return scope.resume({id:b.workId,reviewHash:b.reviewHash,confirmation:'RESUME '+b.reviewHash,fence:b.innerFence,checkpointHash:b.checkpointHash});
+  },
   async execute(claim,candidate){
    if(claim.id!==candidate.id||claim.reviewHash!==candidate.reviewHash)return interrupted('QUEUE_REVIEW_MISMATCH');
    return recordOutcome(await scope.dispatchClaim(claim),candidate.id,candidate.reviewHash,'id');
@@ -41,6 +50,10 @@ export function approvedRunAdapter(kind,queue){
   kind,scope:null,
   ready(t){return queue.approved().filter(r=>due(r,t)).map(r=>({id:r.eventId,priority:0,reviewHash:r.reviewHash}));},
   claim(id){return queue.claimApproved(id);},
+  recoveryEvidence(id){
+   const r=queue.inspect(id);
+   return {id:r.eventId,reviewHash:r.reviewHash,state:r.state,resultHash:r.result?.resultHash??null};
+  },
   async execute(claim,candidate){
    if(claim.eventId!==candidate.id)return interrupted('QUEUE_REVIEW_MISMATCH');
    return recordOutcome(await queue.dispatchClaim(claim),candidate.id,candidate.reviewHash,'eventId');
@@ -106,7 +119,7 @@ export async function runScheduler(scheduler,adapters,{maxRounds=50,maxConcurren
     seen.add(candidate.id);
     const key=adapter.kind+':'+candidate.id;
     let claim;
-    try{claim=scheduler.claim(adapter.kind,candidate.id);}
+    try{claim=scheduler.claim(adapter.kind,candidate.id,candidate.reviewHash);}
     catch(e){notify({kind:'claim_refused',key,reason:e.message});continue;}
     let held;
     try{held=adapter.claim(candidate.id,candidate);}
@@ -116,6 +129,10 @@ export async function runScheduler(scheduler,adapters,{maxRounds=50,maxConcurren
      notify({kind:'queue_claim_refused',key,reason:e.message});continue;
     }
     if(!held){try{scheduler.release(claim)}catch{}continue;}
+    if(Number.isSafeInteger(held.fence)){
+     try{scheduler.bindInner(claim,held.fence);}
+     catch(e){settle(key,claim,interrupted('QUEUE_INNER_BINDING_FAILED'));continue;}
+    }
     running.push(runHeld(adapter,candidate,key,claim,held));
    }
   }

@@ -265,12 +265,15 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now,random=Mat
    // Reviewed resume. An interrupted objective may only continue after a fresh
    // explicit approval; the checkpoints decide which tasks still run.
    function resume(req){
-    if(!exact(req,['id','reviewHash','confirmation']))deny('INVALID_QUEUE_APPROVAL');
+    const bound=exact(req,['id','reviewHash','confirmation','fence','checkpointHash']);
+    if(!bound&&!exact(req,['id','reviewHash','confirmation']))deny('INVALID_QUEUE_APPROVAL');
     return tx(()=>{
      const t=now();expire(owner,t);const r=requireRow(req.id);view(r);
      if(r.state!=='interrupted')deny('OBJECTIVE_INACTIVE');
      if(req.reviewHash!==r.review_hash||req.confirmation!=='RESUME '+r.review_hash)deny('OBJECTIVE_APPROVAL_REQUIRED');
-     if(checkpointRows(r.id).length===0)deny('OBJECTIVE_NOT_RESUMABLE');
+     const checkpoints=checkpointRows(r.id);
+     if(checkpoints.length===0)deny('OBJECTIVE_NOT_RESUMABLE');
+     if(bound&&(r.error!=='CLAIM_EXPIRED'||r.fence!==req.fence||hash(checkpoints.map(c=>checkpointView(c,JSON.parse(r.graph))))!==req.checkpointHash))deny('OBJECTIVE_RECOVERY_EVIDENCE_CHANGED');
      db.prepare("UPDATE objectives SET state='approved',updated_at=?,error=NULL,expires_at=? WHERE id=?").run(t,t+REVIEW,r.id);
      return view(row(r.id));
     });

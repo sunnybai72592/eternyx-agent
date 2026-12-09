@@ -6,6 +6,7 @@ import {openObjectiveQueue} from '../src/objective-queue.mjs';
 import {openDurableScheduler} from '../src/durable-scheduler.mjs';
 import {openAuditChain} from '../src/audit-chain.mjs';
 import {runMission} from '../src/mission-runner.mjs';
+import {objectiveAdapter,runScheduler} from '../src/mission-scheduler.mjs';
 import {randomBytes} from 'node:crypto';
 const owner={actor:'owner',tenant:'local'};
 const graph={objective:'Drilled reviewed sums',tasks:[{id:'a',tool:'math.sum',input:{values:[2,3]},dependsOn:[]},{id:'b',tool:'math.sum',input:{values:[10,20]},dependsOn:['a']},{id:'c',tool:'math.sum',input:{values:[1,1]},dependsOn:['b']}]};
@@ -35,6 +36,8 @@ test('a mission killed mid-run leaves a durable claim that a restart fences and 
  const q=store.scope(owner);
  const record=q.submit(req('drill',2));
  q.approve(approval(record));
+ const outer=openDurableScheduler(schedulerPath,{mode:'local-rehearsal'});
+ const outerClaim=outer.claim('objectives',record.id,record.reviewHash);
  // A separate supervisor process runs the reviewed graph. It checkpoints the
  // first task and then hangs, so the drill can kill it mid-mission.
  const holder=spawn(process.execPath,[new URL('../scripts/drill-supervisor.mjs',import.meta.url).pathname,queuePath,'hang-after-checkpoint'],{stdio:['ignore','pipe','inherit']});
@@ -47,6 +50,9 @@ test('a mission killed mid-run leaves a durable claim that a restart fences and 
   try{ if(open.scope(owner).checkpoints(record.id).length>0)break; }finally{open.close();}
   await new Promise(r=>setTimeout(r,100));
  }
+ const checkpointed=q.inspect(record.id);
+ outer.bindInner(outerClaim,checkpointed.fence);
+ outer.close();
  holder.kill('SIGKILL');
  await once(holder,'exit');
  // The claim is now owned by a dead process, but its lease is still live, so
@@ -65,9 +71,24 @@ test('a mission killed mid-run leaves a durable claim that a restart fences and 
  assert.equal(lq.inspect(record.id).state,'interrupted');
  // The objective is never silently retried: a fresh reviewed resume is needed.
  assert.equal(await lq.dispatchNext(),null);
- const resumed=lq.resume({id:record.id,reviewHash:record.reviewHash,confirmation:'RESUME '+record.reviewHash});
- assert.equal(resumed.state,'approved');
- const done=await lq.dispatchNext();
+ const recoveredOuter=openDurableScheduler(schedulerPath,{mode:'local-rehearsal',clock:()=>Date.now()+120000});
+ try{
+  recoveredOuter.register(objectiveAdapter('objectives',lq));
+  assert.equal(recoveredOuter.recoverExpired().quarantined,1);
+  const preview=recoveredOuter.previewReconciliation('objectives',record.id);
+  assert.equal(preview.action,'reviewed-resume');assert.equal(preview.checkpointCount,1);
+  const request={store:'objectives',workId:record.id,reconciliationHash:preview.reconciliationHash,confirmation:'RECONCILE '+preview.reconciliationHash};
+  assert.throws(()=>recoveredOuter.reconcile({...request,confirmation:'yes'}),/APPROVAL_REQUIRED/);
+  assert.equal(lq.inspect(record.id).state,'interrupted');
+  assert.deepEqual(recoveredOuter.reconcile(request),{state:'pending',action:'reviewed-resume',executionPerformed:false});
+  assert.equal(lq.inspect(record.id).state,'approved');
+  assert.throws(()=>recoveredOuter.reconcile(request),/RECOVERY_INACTIVE/);
+  assert.throws(()=>recoveredOuter.claim('objectives',record.id,'a'.repeat(64)),/REVIEW_MISMATCH/);
+  const [scheduled]=await runScheduler(recoveredOuter,[objectiveAdapter('objectives',lq)]);
+  assert.equal(scheduled.decision.state,'settled');assert.equal(scheduled.claim.fence,2);
+  assert.equal(recoveredOuter.verify().valid,true);
+ }finally{recoveredOuter.close();}
+ const done=lq.inspect(record.id);
  assert.equal(done.state,'completed');
  // Every task ran exactly once: the checkpoint set matches the graph, and the
  // result carries one verified receipt per task with no duplicates.
