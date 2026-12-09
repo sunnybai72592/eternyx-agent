@@ -261,11 +261,34 @@ test('a forking child is terminated with its process group',async t=>{
  const done=await runtime.execute({token,id:prepared.id,reviewHash:prepared.reviewHash,confirmation:'APPROVE '+prepared.reviewHash});
  assert.equal(done.state,'failed');
  assert.equal(done.receipt.error,'EXECUTION_TIMEOUT');
- // The grandchild was in the same process group and must not have survived.
+ // The group must be killed, not merely have its direct child's pipes closed.
+ assert.equal(done.receipt.signal,'SIGKILL');
  const pid=Number(readFileSync(marker,'utf8').trim());
- let alive=true;
- try{process.kill(pid,0);}catch{alive=false;}
- assert.equal(alive,false,'the grandchild process survived the timeout');
+ assert.ok(Number.isSafeInteger(pid)&&pid>1,'invalid grandchild PID');
+ // Linux may retain a terminated orphan as a zombie until its adopter reaps
+ // it. kill(pid,0) still succeeds for a zombie, so it is not a liveness test.
+ // Accept only a missing or kernel-confirmed dead process; never accept a
+ // living, stopped, inaccessible or unknown process as terminated.
+ function observe(){
+  if(process.platform==='linux'){
+   try{
+    const stat=readFileSync('/proc/'+pid+'/stat','utf8');
+    const state=stat.slice(stat.lastIndexOf(')')+2).split(' ')[0];
+    return {terminated:state==='Z'||state==='X',state};
+   }catch(e){if(e.code==='ENOENT'||e.code==='ESRCH')return {terminated:true,state:'gone'};throw e}
+  }
+  try{process.kill(pid,0);return {terminated:false,state:'present'}}
+  catch(e){if(e.code==='ESRCH')return {terminated:true,state:'gone'};throw e}
+ }
+ // SIGKILL delivery to other group members can race the direct child's close
+ // event. Bound the observation window; do not send any extra signals.
+ const deadline=performance.now()+1000;
+ let observation=observe();
+ while(!observation.terminated&&performance.now()<deadline){
+  await new Promise(resolve=>setTimeout(resolve,20));
+  observation=observe();
+ }
+ assert.equal(observation.terminated,true,'the grandchild process survived the timeout: '+observation.state);
 });
 test('a non-zero exit code is reported without being treated as a runtime failure',async t=>{
  const f=fixture(t);
