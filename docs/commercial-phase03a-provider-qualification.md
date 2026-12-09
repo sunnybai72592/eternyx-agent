@@ -110,3 +110,19 @@ An unavailable or mismatched record stops the check. The command never replays
 inference. Metadata corroborates the submitted IDs and their costs; it cannot
 establish which prompt or local receipt produced them. Old reports remain
 readable offline but need independently captured IDs for activity review.
+
+### Run all three cases and check provider activity
+
+With the staging key in the operator environment, run
+`node scripts/basic-qualification-run.mjs --staging basic-run-001`.
+Supply a new directory under an existing private parent. The command runs the
+three fixed cases sequentially (at most six completions), saves each report,
+then performs up to six read-only generation lookups. It exits 0 only when all
+cases and metadata match. Exit 1 indicates an unsuccessful assessment, and 2
+indicates an invocation error or interruption. The run never retries inference.
+
+Each case gets a started marker before the probe. A marker without a case report
+means its dispatch outcome is unknown. Keep that directory and inspect provider
+activity before starting another run. A reused directory is rejected. For a
+metadata-only failure, run the existing activity reviewer on the three saved
+reports to repeat the lookups without repeating inference.
