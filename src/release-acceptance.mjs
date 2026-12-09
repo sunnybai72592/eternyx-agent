@@ -22,6 +22,10 @@ import {runRecoveryDrill} from './recovery-drill.mjs';
 import {measureReleasePerformance} from './release-performance.mjs';
 import {acceptWebBoundary} from './web-acceptance.mjs';
 import {runLocalModelAcceptance} from './local-model-acceptance.mjs';
+import {openDurableScheduler} from './durable-scheduler.mjs';
+import {openAgentMissionLedger} from './agent-mission-ledger.mjs';
+import {runMission} from './mission-runner.mjs';
+import {randomBytes as randomBytesSecret} from 'node:crypto';
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
  let queue=null,server=null,checks=[],modelEvaluated=false;
@@ -81,6 +85,65 @@ export async function acceptLocalRelease(){
     assert.equal((await post('queue/list',{})).records.find(r=>r.id===pending.id).state,'cancelled');
    }
     pass('durable-cancellation-ledger',t);
+   t=start();{
+    // The durable mission scheduler is the shared truth about who may run
+    // what, for how long and how many times. The gate proves the three
+    // properties that make that truth meaningful: a stale claim is fenced
+    // out, a transient failure is scheduled for a later attempt instead of
+    // being written off, and a terminal failure is dead-lettered with its
+    // reason. The agent tool-calling loop runs through the same ledger.
+    const schedulerPath=join(dir,'scheduler.sqlite');
+    let schedulerNow=1000000;
+    const scheduler=openDurableScheduler(schedulerPath,{mode:'local-rehearsal',clock:()=>schedulerNow,random:()=>0.5});
+    try{
+     const claim=scheduler.claim('objectives','gate');
+     // A live lease is exclusive.
+     assert.throws(()=>scheduler.claim('objectives','gate'),/WORK_ITEM_ALREADY_LEASED/);
+     // A transient failure waits for its backoff instead of being written off.
+     const retry=scheduler.settle(claim,'failed',{error:'WORKER_CRASHED'});
+     assert.equal(retry.state,'pending');
+     assert.equal(retry.retry,true);
+     assert.throws(()=>scheduler.claim('objectives','gate'),/WORK_ITEM_NOT_YET_DUE/);
+     // A governance denial is terminal and is dead-lettered with its reason.
+     const terminal=scheduler.claim('objectives','gate-terminal');
+     const dead=scheduler.settle(terminal,'failed',{error:'POLICY_DENIED'});
+     assert.equal(dead.reason,'TERMINAL_FAILURE');
+     assert.equal(scheduler.deadLetters().length,1);
+     assert.equal(scheduler.deadLetters()[0].last_error,'POLICY_DENIED');
+     assert.throws(()=>scheduler.claim('objectives','gate-terminal'),/WORK_ITEM_DEAD_LETTERED/);
+     // Expired claims may have executed: quarantine, never automatically replay.
+     const stale=scheduler.claim('objectives','gate-expired');
+     schedulerNow=stale.leaseUntil;
+     assert.throws(()=>scheduler.claim('objectives','gate-expired'),/SCHEDULER_LEASE_EXPIRED/);
+     assert.throws(()=>scheduler.settle(stale,'completed'),/SCHEDULER_LEASE_EXPIRED/);
+     assert.deepEqual(scheduler.recoverExpired(),{recovered:1,quarantined:1});
+     assert.equal(scheduler.deadLetters().find(x=>x.work_id==='gate-expired').last_error,'AMBIGUOUS_LEASE_EXPIRY');
+     assert.throws(()=>scheduler.claim('objectives','gate-expired'),/WORK_ITEM_DEAD_LETTERED/);
+     assert.throws(()=>scheduler.settle(stale,'completed'),/SCHEDULER_CLAIM_LOST/);
+     assert.deepEqual(scheduler.recoverExpired(),{recovered:0,quarantined:0});
+     // The event chain is hash chained and verifies.
+     assert.equal(scheduler.verify().valid,true);
+    }finally{scheduler.close();}
+    // The agent loop claims each authorized tool call under a fence and
+    // settles it, so the same ledger carries the tool-calling path.
+    const ledgerPath=join(dir,'agent-ledger.sqlite');
+    const ledger=openAgentMissionLedger({path:ledgerPath,scope:{actor:'release-operator',tenant:'local'}});
+    try{
+     const run=ledger.openRun('gate-run');
+     const held=run.claim('call_1');
+     assert.equal(held.fence,1);
+     assert.throws(()=>run.claim('call_1'),/WORK_ITEM_ALREADY_LEASED/);
+     assert.equal(run.settle(held,'completed',{tool:'math.sum'}).state,'settled');
+     assert.equal(ledger.verify().valid,true);
+    }finally{ledger.close();}
+    // The mission runner drives an approved objective through the scheduler
+    // and leaves a verifiable audit trail behind.
+    const missionQueue=join(dir,'mission-queue.sqlite');
+    const missionReport=await runMission({queuePath:missionQueue,schedulerPath:join(dir,'mission-scheduler.sqlite'),auditPath:join(dir,'mission-audit.sqlite'),scope:{actor:'release-operator',tenant:'local'},key:randomBytesSecret(48)});
+    assert.equal(missionReport.auditValid,true);
+    assert.equal(missionReport.schedulerValid,true);
+   }
+   pass('durable-mission-scheduler-crash-and-retry',t);
    t=start();{
     // The supervised runtime runs the reviewed graph in a separate OS worker
     // process. A crash is ambiguous, so it interrupts, keeps the durable

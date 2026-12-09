@@ -40,9 +40,10 @@ const DEFAULT_SYSTEM = [
   'Be concise. Do not claim an action was performed unless a tool result says so.'
 ].join(' ');
 
-export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens = 1024, maxCalls = 32, allowedTools = null, system = DEFAULT_SYSTEM } = {}) {
+export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens = 1024, maxCalls = 32, allowedTools = null, system = DEFAULT_SYSTEM, ledger = null, runId = null } = {}) {
   if (!transport || typeof transport.complete !== 'function') deny('INVALID_TRANSPORT');
   if (!authorizer || typeof authorizer.authorize !== 'function') deny('INVALID_AUTHORIZER');
+  if (ledger !== null && (typeof ledger.openRun !== 'function')) deny('INVALID_LEDGER');
   if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 32) deny('INVALID_MAX_STEPS');
   if (!Number.isInteger(maxTokens) || maxTokens < 16 || maxTokens > 8192) deny('INVALID_MAX_TOKENS');
   if (!bounded(system, 10000)) deny('INVALID_SYSTEM_PROMPT');
@@ -63,9 +64,13 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
     let final = null;
     const seenIds=new Set(), grantIds=new Set();
     let proposedCount=0;
+    // The ledger is optional. When it is present, every authorized tool call
+    // becomes a fenced work item in the shared durable scheduler.
+    const runHandle = ledger ? ledger.openRun(runId ?? undefined) : null;
+    const ledgerOutcomes = [];
     function result(status,reason=null) {
       const evidence=refusals.length?'contains-refusals':receipts.length?'verified-tool-receipts':'no-tool-evidence';
-      return Object.freeze({status,...(reason?{reason}:{}),objective,turns:Object.freeze(turns),receipts:Object.freeze(receipts),refusals:Object.freeze(refusals),final,stepCount:turns.length,conversationComplete:status==='completed',objectiveVerified:false,evidence});
+      return Object.freeze({status,...(reason?{reason}:{}),objective,turns:Object.freeze(turns),receipts:Object.freeze(receipts),refusals:Object.freeze(refusals),final,stepCount:turns.length,conversationComplete:status==='completed',objectiveVerified:false,evidence,...(runHandle?{ledger:Object.freeze(ledgerOutcomes.slice())}:{})});
     }
 
     for (let step = 0; step < maxSteps; step++) {
@@ -124,14 +129,40 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
           continue;
         }
         let receipt;
+        // When the shared scheduler is present, the call is claimed under a
+        // fence before it runs. A denied proposal is never claimed: work that
+        // was refused was never attempted.
+        let claim = null;
+        if (runHandle) {
+          try {
+            claim = runHandle.claim(call.id);
+          } catch (e) {
+            const reason = e instanceof Error ? e.message : 'WORK_ITEM_UNAVAILABLE';
+            refusals.push(Object.freeze({ callId: call.id, tool: call.name, reason }));
+            record.calls.push(Object.freeze({ callId: call.id, tool: call.name, outcome: 'failed', reason }));
+            messages.push(toolResultMessage(call, JSON.stringify({ error: 'FAILED', reason })));
+            continue;
+          }
+        }
         try {
           receipt = runVerifiedTool(call.name, call.arguments, call.id);
         } catch (e) {
           const reason = e instanceof Error ? e.message : 'TOOL_FAILED';
+          if (claim) {
+            // The failure is classified by the shared policy: a terminal
+            // failure is written off, a transient one is scheduled for a
+            // later attempt. The loop itself never re-runs the call.
+            const decision = runHandle.settle(claim, 'failed', { error: String(reason).slice(0, 128) });
+            ledgerOutcomes.push(Object.freeze({ callId: call.id, tool: call.name, state: decision.state, reason: decision.reason ?? String(reason).slice(0, 128) }));
+          }
           refusals.push(Object.freeze({ callId: call.id, tool: call.name, reason }));
           record.calls.push(Object.freeze({ callId: call.id, tool: call.name, outcome: 'failed', reason }));
           messages.push(toolResultMessage(call, JSON.stringify({ error: 'FAILED', reason })));
           continue;
+        }
+        if (claim) {
+          const decision = runHandle.settle(claim, 'completed', { tool: call.name });
+          ledgerOutcomes.push(Object.freeze({ callId: call.id, tool: call.name, state: decision.state }));
         }
         receipts.push(receipt);
         record.calls.push(Object.freeze({

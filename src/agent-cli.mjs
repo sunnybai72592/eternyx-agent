@@ -3,6 +3,7 @@ import { createOllamaTransport } from './ollama-transport.mjs';
 import { createOpenAICompatibleTransport } from './openai-compatible-transport.mjs';
 import { createAgentAuthorizer } from './agent-authorization.mjs';
 import { createAgentLoop, runDigest } from './agent-loop.mjs';
+import { openAgentMissionLedger } from './agent-mission-ledger.mjs';
 
 // Local agent CLI.
 //
@@ -68,37 +69,49 @@ async function main() {
   }
 
   const authorizer = createAgentAuthorizer();
+  // When a ledger path is given, every authorized tool call becomes a fenced
+  // work item in the shared durable scheduler. Without it the loop keeps its
+  // in-process behaviour and the scheduler stays untouched.
+  const ledgerPath = process.env.ETERNYX_AGENT_LEDGER_PATH;
+  const ledger = ledgerPath
+    ? openAgentMissionLedger({ path: ledgerPath, scope: { actor: 'local-operator', tenant: 'local' } })
+    : null;
   const options = {
     transport,
     authorizer,
-    maxSteps: Number(process.env.ETERNYX_AGENT_MAX_STEPS || 8)
+    maxSteps: Number(process.env.ETERNYX_AGENT_MAX_STEPS || 8),
+    ledger
   };
 
-  const result = verify
-    ? await runVerifiedObjective(objective, options)
-    : await createAgentLoop(options).run(objective);
-  const payload = {
-    ...result,
-    digest: runDigest(result),
-    grants: authorizer.stats().grants
-  };
-  if (json) {
-    console.log(JSON.stringify(payload, null, 2));
-  } else {
-    console.log(`status: ${result.status}${result.reason ? ` (${result.reason})` : ''}`);
-    for (const turn of result.turns) {
-      console.log(`\nstep ${turn.step} [${turn.kind}]`);
-      if (turn.text) console.log(`  model: ${turn.text}`);
-      for (const call of turn.calls) {
-        console.log(`  call ${call.tool} -> ${call.outcome}${call.reason ? ` (${call.reason})` : ''}`);
+  try {
+    const result = verify
+      ? await runVerifiedObjective(objective, options)
+      : await createAgentLoop(options).run(objective);
+    const payload = {
+      ...result,
+      digest: runDigest(result),
+      grants: authorizer.stats().grants
+    };
+    if (json) {
+      console.log(JSON.stringify(payload, null, 2));
+    } else {
+      console.log(`status: ${result.status}${result.reason ? ` (${result.reason})` : ''}`);
+      for (const turn of result.turns) {
+        console.log(`\nstep ${turn.step} [${turn.kind}]`);
+        if (turn.text) console.log(`  model: ${turn.text}`);
+        for (const call of turn.calls) {
+          console.log(`  call ${call.tool} -> ${call.outcome}${call.reason ? ` (${call.reason})` : ''}`);
+        }
       }
+      if (result.final) console.log(`\nfinal: ${result.final}`);
+      console.log(`objective verified: ${result.objectiveVerified} (${result.evidence})`);
+      console.log(`\nreceipts: ${result.receipts.length}  refusals: ${result.refusals.length}  grants: ${authorizer.stats().grants}`);
+      console.log(`digest: ${payload.digest}`);
     }
-    if (result.final) console.log(`\nfinal: ${result.final}`);
-    console.log(`objective verified: ${result.objectiveVerified} (${result.evidence})`);
-    console.log(`\nreceipts: ${result.receipts.length}  refusals: ${result.refusals.length}  grants: ${authorizer.stats().grants}`);
-    console.log(`digest: ${payload.digest}`);
+    process.exitCode = result.status === 'completed' ? 0 : 1;
+  } finally {
+    ledger?.close();
   }
-  process.exitCode = result.status === 'completed' ? 0 : 1;
 }
 
 main().catch(e => {
