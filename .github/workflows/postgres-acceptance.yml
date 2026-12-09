@@ -58,16 +58,8 @@ jobs:
             { printf '%s\n' 'SET SESSION AUTHORIZATION eternyx_quota_restricted_installer;'; cat "$script"; } |
               docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d agent_ci
           done
-          docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d agent_ci <<'SQL'
-          SET ROLE eternyx_intelligence_quota_owner;
-          DO $ BEGIN
-            IF (SELECT mode FROM eternyx_intelligence_quota.gate)<>'dormant'
-              OR EXISTS(SELECT FROM eternyx_intelligence_quota.principals)
-              OR EXISTS(SELECT FROM eternyx_intelligence_quota.attempts)
-              OR EXISTS(SELECT FROM eternyx_intelligence_quota.events)
-            THEN RAISE EXCEPTION 'persistent candidate not empty and dormant'; END IF;
-          END $;
-          SQL
+          { printf '%s\n' 'SET SESSION AUTHORIZATION eternyx_quota_restricted_installer;'; cat db/quota-persistent-postflight.sql; } |
+            docker exec -i "$PG_CONTAINER" psql -X -v ON_ERROR_STOP=1 -U postgres -d agent_ci
 
   hosted-migration-rehearsal:
     runs-on: ubuntu-latest
