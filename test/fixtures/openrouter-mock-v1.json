@@ -1,0 +1,15 @@
+{
+  "input": {
+    "mode": "mock-only",
+    "requestId": "fixture-03b",
+    "modelAlias": "muse-ember",
+    "fixtureId": "synthetic-greeting-v1"
+  },
+  "envelope": {
+    "kind": "response",
+    "elapsedMs": 100,
+    "status": 200,
+    "contentType": "application/json",
+    "body": "{\"id\":\"gen-fixture-03b\",\"model\":\"meta/muse-ember-1.1:free\",\"provider\":\"Meta\",\"choices\":[{\"index\":0,\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"Hello fixture\"}}],\"usage\":{\"prompt_tokens\":16,\"completion_tokens\":3,\"total_tokens\":19,\"cost\":0,\"is_byok\":false}}"
+  }
+}
