@@ -26,10 +26,10 @@ export function objectiveAdapter(kind,scope){
   claim(id){return scope.claimNext(id);},
   recoveryEvidence(id){
    const r=scope.inspect(id),checkpoints=scope.checkpoints(id);
-   return {id:r.id,reviewHash:r.reviewHash,state:r.state,error:r.error,innerFence:r.fence,resultHash:r.result?.resultHash??null,checkpointHash:evidenceHash(checkpoints),checkpointCount:checkpoints.length};
+   return {id:r.id,reviewHash:r.reviewHash,state:r.state,error:r.error,innerFence:r.fence,resultHash:r.result?.resultHash??null,checkpointHash:evidenceHash(checkpoints),checkpointCount:checkpoints.length,resumeHash:r.state==='approved'?scope.recoveryResumeReceipt(id):null};
   },
-  resumeReviewed(b){
-   return scope.resume({id:b.workId,reviewHash:b.reviewHash,confirmation:'RESUME '+b.reviewHash,fence:b.innerFence,checkpointHash:b.checkpointHash});
+  resumeReviewed(b,reconciliationHash){
+   return scope.resume({id:b.workId,reviewHash:b.reviewHash,confirmation:'RESUME '+b.reviewHash,fence:b.innerFence,checkpointHash:b.checkpointHash,reconciliationHash});
   },
   async execute(claim,candidate){
    if(claim.id!==candidate.id||claim.reviewHash!==candidate.reviewHash)return interrupted('QUEUE_REVIEW_MISMATCH');

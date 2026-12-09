@@ -6,7 +6,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {createGraphSession,validateGraph} from './graph.mjs';
 import {validateMission,verifyLocalReceipt} from './core.mjs';
 import {backoffMs,classifyFailure,defaultRetryPolicy,validateRetryPolicy} from './retry-policy.mjs';
-const APP=1163152729,LEASE=60000,REVIEW=300000,HEARTBEAT=20000,SCHEMA=4;
+const APP=1163152729,LEASE=60000,REVIEW=300000,HEARTBEAT=20000,SCHEMA=5;
 const deny=code=>{throw Error(code);};
 // Failures that may be retried without a new review. Everything else is
 // terminal: retrying a governance denial would be exactly the wrong answer.
@@ -66,6 +66,11 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now,random=Mat
       db.exec("CREATE TABLE dead_letters (objective_id TEXT PRIMARY KEY REFERENCES objectives(id), error TEXT NOT NULL, attempts INTEGER NOT NULL, created_at INTEGER NOT NULL) STRICT; CREATE INDEX dead_letter_created ON dead_letters(created_at);");
      db.exec('PRAGMA user_version=4;');
     };
+    const migrateToSchema5=()=>{
+     const columns=db.prepare('PRAGMA table_info(objectives)').all().map(c=>c.name);
+     if(!columns.includes('recovery_resume_hash'))db.exec("ALTER TABLE objectives ADD COLUMN recovery_resume_hash TEXT;");
+     db.exec('PRAGMA user_version=5;');
+    };
     tx(()=>{
       const app=db.prepare('PRAGMA application_id').get().application_id,version=db.prepare('PRAGMA user_version').get().user_version;
       if(app===0&&version===0){
@@ -85,7 +90,8 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now,random=Mat
        migrateToSchema4();
       }else if(app===APP&&version===3){
        migrateToSchema4();
-      }else if(app!==APP||version!==SCHEMA)deny('UNSUPPORTED_QUEUE_SCHEMA');
+      }else if(app!==APP||![4,SCHEMA].includes(version))deny('UNSUPPORTED_QUEUE_SCHEMA');
+      if(version<SCHEMA)migrateToSchema5();
       if(db.prepare('PRAGMA quick_check').get().quick_check!=='ok')deny('QUEUE_INTEGRITY_FAILED');
     });
    }catch(e){db.close();throw e;}
@@ -265,18 +271,28 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now,random=Mat
    // Reviewed resume. An interrupted objective may only continue after a fresh
    // explicit approval; the checkpoints decide which tasks still run.
    function resume(req){
-    const bound=exact(req,['id','reviewHash','confirmation','fence','checkpointHash']);
+    const linked=exact(req,['id','reviewHash','confirmation','fence','checkpointHash','reconciliationHash']);
+    const bound=linked||exact(req,['id','reviewHash','confirmation','fence','checkpointHash']);
     if(!bound&&!exact(req,['id','reviewHash','confirmation']))deny('INVALID_QUEUE_APPROVAL');
+    if(linked&&(typeof req.reconciliationHash!=='string'||!/^[a-f0-9]{64}$/.test(req.reconciliationHash)))deny('INVALID_QUEUE_APPROVAL');
     return tx(()=>{
      const t=now();expire(owner,t);const r=requireRow(req.id);view(r);
-     if(r.state!=='interrupted')deny('OBJECTIVE_INACTIVE');
+     if(r.state!=='interrupted'&&!(linked&&r.state==='approved'))deny('OBJECTIVE_INACTIVE');
      if(req.reviewHash!==r.review_hash||req.confirmation!=='RESUME '+r.review_hash)deny('OBJECTIVE_APPROVAL_REQUIRED');
      const checkpoints=checkpointRows(r.id);
      if(checkpoints.length===0)deny('OBJECTIVE_NOT_RESUMABLE');
-     if(bound&&(r.error!=='CLAIM_EXPIRED'||r.fence!==req.fence||hash(checkpoints.map(c=>checkpointView(c,JSON.parse(r.graph))))!==req.checkpointHash))deny('OBJECTIVE_RECOVERY_EVIDENCE_CHANGED');
-     db.prepare("UPDATE objectives SET state='approved',updated_at=?,error=NULL,expires_at=? WHERE id=?").run(t,t+REVIEW,r.id);
+     if(bound&&(r.fence!==req.fence||hash(checkpoints.map(c=>checkpointView(c,JSON.parse(r.graph))))!==req.checkpointHash))deny('OBJECTIVE_RECOVERY_EVIDENCE_CHANGED');
+     if(r.state==='approved'){
+      if(r.recovery_resume_hash!==req.reconciliationHash)deny('OBJECTIVE_RECOVERY_RECEIPT_MISMATCH');
+      return view(r); // Do not extend the original approval or execute work.
+     }
+     if(bound&&r.error!=='CLAIM_EXPIRED')deny('OBJECTIVE_RECOVERY_EVIDENCE_CHANGED');
+     db.prepare("UPDATE objectives SET state='approved',updated_at=?,error=NULL,expires_at=?,recovery_resume_hash=? WHERE id=?").run(t,t+REVIEW,linked?req.reconciliationHash:null,r.id);
      return view(row(r.id));
     });
+   }
+   function recoveryResumeReceipt(id){
+    return tx(()=>{const t=now();expire(owner,t);const r=requireRow(id);view(r);return r.state==='approved'?r.recovery_resume_hash:null;});
    }
     // Renew the lease of a live claim. A worker that is healthy but slow must
     // not be interrupted just because it takes longer than one lease period.
@@ -470,7 +486,7 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now,random=Mat
      if(!held)deny('CLAIM_NOT_OWNED');
      return runClaim(claim);
     }
-    return Object.freeze({submit,submitMission,approve,cancel,cancelRunning,requestCancellation,cancellation,listCancellations,list,listByCreation,inspect,recoverExpired,dispatchNext,dispatchClaim,claimNext,settle,recordCheckpoint,checkpoints,resume,renewLease,failAttempt,deadLetters});
+    return Object.freeze({submit,submitMission,approve,cancel,cancelRunning,requestCancellation,cancellation,listCancellations,list,listByCreation,inspect,recoverExpired,dispatchNext,dispatchClaim,claimNext,settle,recordCheckpoint,checkpoints,resume,recoveryResumeReceipt,renewLease,failAttempt,deadLetters});
   }
   function close(){if(closed)return;if(localActive)deny('OBJECTIVE_QUEUE_ACTIVE');db.close();closed=true;}
   return Object.freeze({scope,close});

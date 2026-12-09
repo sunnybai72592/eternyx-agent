@@ -8,6 +8,7 @@ import {openDurableDataflow,openDurableConditionalMissions,openUnifiedMissionQue
 import {openObjectiveQueue} from '../src/objective-queue.mjs';
 import {openDurableKnowledgeMissions} from '../src/durable-knowledge-missions.mjs';
 import {openMemoryStore} from '../src/memory.mjs';
+import {runVerifiedTool} from '../src/core.mjs';
 import {approvedRunAdapter,objectiveAdapter,runScheduler} from '../src/mission-scheduler.mjs';
 const owner={actor:'operator',tenant:'local'};
 const h='a'.repeat(64);
@@ -101,4 +102,50 @@ test('interrupted inner objective with no checkpoints stays on hold even when bo
  const c=s.claim('objectives',p.id,p.reviewHash),inner=q.claimNext(p.id);s.bindInner(c,inner.fence);
  q.settle({id:inner.id,token:inner.token,outcome:'interrupted',result:null,error:'CLAIM_EXPIRED'});
  f.advance(60000);s.recoverExpired();assert.equal(s.previewReconciliation('objectives',p.id).action,'hold');
+});
+
+function interruptedCheckpoint(t){
+ const f=fixture(t),s=f.open(),path=join(f.dir,'objective.sqlite');
+ const q=f.track(openObjectiveQueue(path,{mode:'local-rehearsal',clock:f.clock})).scope(owner);
+ const p=q.submit({eventId:'resume',priority:1,graph:{objective:'sum',tasks:[{id:'a',tool:'math.sum',input:{values:[2,3]},dependsOn:[]},{id:'b',tool:'math.sum',input:{values:[4,5]},dependsOn:['a']}]}});q.approve({id:p.id,reviewHash:p.reviewHash,confirmation:'APPROVE '+p.reviewHash});
+ const adapter=objectiveAdapter('objectives',q),c=s.claim('objectives',p.id,p.reviewHash),inner=q.claimNext(p.id);s.bindInner(c,inner.fence);
+ q.recordCheckpoint({id:p.id,token:inner.token,taskId:'a',receipt:runVerifiedTool('math.sum',{values:[2,3]},'a'),threadId:1});
+ q.settle({id:p.id,token:inner.token,outcome:'interrupted',result:null,error:'CLAIM_EXPIRED'});f.advance(60000);s.recoverExpired();
+ return {f,s,q,p,adapter,path};
+}
+test('inner commit followed by lost outer settlement is recoverable only with original reviewed intent',async t=>{
+ const {f,s,q,p,adapter,path}=interruptedCheckpoint(t);
+ s.register({...adapter,resumeReviewed(b,h){adapter.resumeReviewed(b,h);throw Error('INJECTED_AFTER_INNER_COMMIT')}});
+ const preview=s.previewReconciliation('objectives',p.id);assert.equal(preview.action,'reviewed-resume');
+ assert.throws(()=>s.reconcile(req(preview)),/INJECTED_AFTER_INNER_COMMIT/);
+ assert.equal(s.status().counts.dead,1);assert.equal(q.inspect(p.id).state,'approved');assert.equal(q.recoveryResumeReceipt(p.id),preview.reconciliationHash);
+ assert.throws(()=>s.claim('objectives',p.id,p.reviewHash),/DEAD_LETTERED/);
+ const expiry=q.inspect(p.id).expiresAt;s.close();f.advance(100);
+ const reopened=f.open(),inner=f.track(openObjectiveQueue(path,{mode:'local-rehearsal',clock:f.clock})).scope(owner),a=objectiveAdapter('objectives',inner);reopened.register(a);
+ assert.deepEqual(reopened.previewReconciliation('objectives',p.id),preview);
+ const fake='f'.repeat(64);assert.throws(()=>reopened.reconcile({...req(preview),reconciliationHash:fake,confirmation:'RECONCILE '+fake}),/REVIEW_CHANGED/);
+ assert.deepEqual(reopened.reconcile(req(preview)),{state:'pending',action:'reviewed-resume',executionPerformed:false});
+ assert.equal(inner.inspect(p.id).expiresAt,expiry);
+ assert.equal(reopened.events().filter(e=>e.kind==='recovery_resume_intent').length,1);
+ assert.equal(reopened.events().filter(e=>e.kind==='reconciled_resume').length,1);assert.equal(reopened.verify().valid,true);
+ assert.throws(()=>reopened.reconcile(req(preview)),/RECOVERY_INACTIVE/);
+ const out=await runScheduler(reopened,[a]);assert.equal(out.length,1);assert.equal(inner.inspect(p.id).state,'completed');assert.equal(inner.checkpoints(p.id).length,2);
+});
+test('failure before inner commit retains intent; unrelated direct resume cannot satisfy it',t=>{
+ const {f,s,q,p,adapter}=interruptedCheckpoint(t);
+ s.register({...adapter,resumeReviewed(){throw Error('BEFORE_INNER_COMMIT')}});
+ const preview=s.previewReconciliation('objectives',p.id);assert.throws(()=>s.reconcile(req(preview)),/BEFORE_INNER_COMMIT/);
+ assert.equal(q.inspect(p.id).state,'interrupted');assert.equal(s.status().counts.dead,1);
+ q.resume({id:p.id,reviewHash:p.reviewHash,confirmation:'RESUME '+p.reviewHash});
+ assert.equal(q.recoveryResumeReceipt(p.id),null);const reopened=f.open();reopened.register(adapter);
+ assert.throws(()=>reopened.reconcile(req(preview)),/RECOVERY_INTENT_CHANGED/);assert.equal(reopened.status().counts.dead,1);
+});
+test('retry of intent before inner commit works; expired receipt cannot revive approval',t=>{
+ const {f,s,q,p,adapter}=interruptedCheckpoint(t);
+ s.register({...adapter,resumeReviewed(){throw Error('BEFORE_INNER_COMMIT')}});
+ const preview=s.previewReconciliation('objectives',p.id);assert.throws(()=>s.reconcile(req(preview)),/BEFORE_INNER_COMMIT/);
+ const b=f.open();b.register({...adapter,resumeReviewed(body,h){adapter.resumeReviewed(body,h);throw Error('AFTER_INNER_COMMIT')}});
+ assert.throws(()=>b.reconcile(req(preview)),/AFTER_INNER_COMMIT/);assert.equal(q.recoveryResumeReceipt(p.id),preview.reconciliationHash);
+ f.advance(300000);const c=f.open();c.register(adapter);assert.throws(()=>c.reconcile(req(preview)),/RECOVERY_INTENT_CHANGED/);
+ assert.equal(q.inspect(p.id).state,'expired');assert.equal(c.status().counts.dead,1);
 });

@@ -315,7 +315,7 @@ test('older queues migrate forward without losing objectives',t=>{
  assert.equal(upgraded.listCancellations().length,0);
  assert.deepEqual(upgraded.checkpoints(record.id),[]);
  const version=new DatabaseSync(path).prepare('PRAGMA user_version').get().user_version;
- assert.equal(version,4);
+ assert.equal(version,5);
 });
 
 test('a renewed lease keeps a live claim alive past its original deadline',t=>{

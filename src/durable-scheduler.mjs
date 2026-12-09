@@ -207,7 +207,8 @@ export function openDurableScheduler(path,{mode='locked',clock=Date.now,random=M
   const row=item(store,workId);
   if(!row||row.state!=='dead')deny('SCHEDULER_RECOVERY_INACTIVE');
   const events=db.prepare("SELECT kind,detail,entry_hash FROM scheduler_events WHERE store=? AND work_id=? ORDER BY seq DESC").all(store,workId);
-  const last=events[0],lastDetail=last&&JSON.parse(last.detail);
+  const intent=events[0]?.kind==='recovery_resume_intent'?JSON.parse(events[0].detail):null;
+  const last=events[intent?1:0],lastDetail=last&&JSON.parse(last.detail);
   if(!last||!['lease_expired','dead_lettered'].includes(last.kind)||lastDetail.reason!=='AMBIGUOUS_INTERRUPTION'||lastDetail.fence!==row.fence)deny('SCHEDULER_RECOVERY_NOT_AMBIGUOUS');
   const claimEvent=events.find(e=>e.kind==='claimed'),binding=claimEvent&&JSON.parse(claimEvent.detail);
   if(!binding||binding.fence!==row.fence||!digest(binding.reviewHash))deny('SCHEDULER_RECOVERY_UNBOUND');
@@ -218,24 +219,34 @@ export function openDurableScheduler(path,{mode='locked',clock=Date.now,random=M
   const inner=events.find(x=>x.kind==='inner_bound'),innerBinding=inner&&JSON.parse(inner.detail);
   let action='hold';
   if(e.state==='completed'&&digest(e.resultHash))action='record-completed';
-  else if(e.state==='interrupted'&&e.error==='CLAIM_EXPIRED'&&innerBinding?.fence===row.fence&&innerBinding.innerFence===e.innerFence&&digest(e.checkpointHash)&&integer(e.checkpointCount,1,1024)&&row.attempts<retryPolicy.maxAttempts&&typeof adapter.resumeReviewed==='function')action='reviewed-resume';
-  const body={schema:'eternyx-mission-reconciliation-v1',store,workId,fence:row.fence,attempts:row.attempts,reviewHash:binding.reviewHash,quarantineEventHash:last.entry_hash,innerState:e.state,innerFence:e.innerFence??null,resultHash:e.resultHash??null,checkpointHash:e.checkpointHash??null,checkpointCount:e.checkpointCount??0,action,automaticRetry:false};
-  return {body,reviewHash:hash(body),adapter};
+  else if(((e.state==='interrupted'&&e.error==='CLAIM_EXPIRED')||(intent&&e.state==='approved'&&e.resumeHash===intent.reconciliationHash))&&innerBinding?.fence===row.fence&&innerBinding.innerFence===e.innerFence&&digest(e.checkpointHash)&&integer(e.checkpointCount,1,1024)&&row.attempts<retryPolicy.maxAttempts&&typeof adapter.resumeReviewed==='function')action='reviewed-resume';
+  const body={schema:'eternyx-mission-reconciliation-v1',store,workId,fence:row.fence,attempts:row.attempts,reviewHash:binding.reviewHash,quarantineEventHash:last.entry_hash,innerState:intent&&action==='reviewed-resume'?'interrupted':e.state,innerFence:e.innerFence??null,resultHash:e.resultHash??null,checkpointHash:e.checkpointHash??null,checkpointCount:e.checkpointCount??0,action,automaticRetry:false};
+  const reviewHash=hash(body);
+  if(intent&&(action!=='reviewed-resume'||intent.reconciliationHash!==reviewHash))deny('SCHEDULER_RECOVERY_INTENT_CHANGED');
+  return {body,reviewHash,adapter,intent:!!intent};
  }
  function previewReconciliation(store,workId){
   return tx(()=>{const p=recoveryPlan(store,workId,now());return {...p.body,reconciliationHash:p.reviewHash};});
  }
  function reconcile(req){
   if(!exact(req,['store','workId','reconciliationHash','confirmation'])||!digest(req.reconciliationHash)||req.confirmation!=='RECONCILE '+req.reconciliationHash)deny('SCHEDULER_RECOVERY_APPROVAL_REQUIRED');
+  // Persist the exact approved intent BEFORE touching the inner database.
+  // A crash here leaves the item quarantined and requires the same digest.
+  tx(()=>{
+   const p=recoveryPlan(req.store,req.workId,now());
+   if(p.reviewHash!==req.reconciliationHash)deny('SCHEDULER_RECOVERY_REVIEW_CHANGED');
+   if(p.body.action==='hold')deny('SCHEDULER_RECOVERY_HELD');
+   if(p.body.action==='reviewed-resume'&&!p.intent)appendEvent(req.store,req.workId,'recovery_resume_intent',{reconciliationHash:p.reviewHash});
+  });
   return tx(()=>{
    const t=now(),p=recoveryPlan(req.store,req.workId,t),b=p.body;
    if(p.reviewHash!==req.reconciliationHash)deny('SCHEDULER_RECOVERY_REVIEW_CHANGED');
    if(b.action==='hold')deny('SCHEDULER_RECOVERY_HELD');
    if(b.action==='reviewed-resume'){
-    // Inner resume is independently verified in its own transaction. If
-    // outer commit fails afterwards, the outer row remains quarantined.
-    // No execution is performed by this reconciliation operation.
-    const resumed=p.adapter.resumeReviewed(b);
+    // The inner receipt is committed together with its approval. Repeating
+    // the exact reviewed intent may finalize the outer ledger, not execute.
+    if(!p.intent)deny('SCHEDULER_RECOVERY_INTENT_REQUIRED');
+    const resumed=p.adapter.resumeReviewed(b,p.reviewHash);
     if(resumed?.state!=='approved'||resumed.id!==b.workId||resumed.reviewHash!==b.reviewHash||resumed.fence!==b.innerFence)deny('SCHEDULER_RECOVERY_INNER_MISMATCH');
     db.prepare("UPDATE work_items SET state='pending',next_attempt_at=?,last_error=NULL,updated_at=? WHERE store=? AND work_id=?").run(t,t,b.store,b.workId);
     appendEvent(b.store,b.workId,'reconciled_resume',{...b,reconciliationHash:p.reviewHash});
