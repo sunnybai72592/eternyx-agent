@@ -21,9 +21,13 @@ function fixture(t,over={}){
  const open=(extra={})=>{const h=openUnifiedMissionQueue(path,{...opts,clock:()=>now,...over,...extra});handles.push(h);return h;};
  t.after(()=>{for(const h of handles)h.close();rmSync(dir,{recursive:true,force:true});});return {dir,path,open,advance:n=>now+=n};
 }
+function stripSchedulerSchema(db){
+ db.exec('DROP TABLE dataflow_dead_letters');
+ for(const column of ['lease_until','fence','attempts','next_attempt_at','last_error'])db.exec('ALTER TABLE dataflow_runs DROP COLUMN '+column);
+}
 test('v3 upgrade preserves prior receipts and marks historical measurements unavailable',async t=>{
  const f=fixture(t),a=f.open(),done=await a.execute(approval(a.prepare(input())));a.close();
- const db=new DatabaseSync(f.path);db.exec('DROP TABLE mission_telemetry; PRAGMA user_version=3');db.close();
+ const db=new DatabaseSync(f.path);stripSchedulerSchema(db);db.exec('DROP TABLE mission_telemetry; PRAGMA user_version=3');db.close();
  const b=f.open();assert.deepEqual(b.inspect('one'),done);const v=b.telemetry();
  assert.equal(v.measuredClaims,0);assert.deepEqual(v.unmeasuredTerminal,[{eventId:'one',kind:'native',state:'completed'}]);
  assert.equal(v.byKind.native.elapsedMs.median,null);
@@ -59,10 +63,11 @@ test('worker timeout records failure without fabricated result',async t=>{
  const f=fixture(t,{timeoutMs:1}),a=f.open(),done=await a.execute(approval(a.prepare(input())));
  assert.equal(done.state,'failed');const v=a.telemetry();assert.equal(v.byKind.native.failed,1);assert.equal(v.samples[0].resultHash,null);assert.equal(v.byKind.native.completedElapsedMs.samples,0);
 });
-test('dead process recovery records interruption but never invents elapsed execution',async t=>{
+test('v4 upgrade preserves a dead process claim and recovery never invents elapsed execution',async t=>{
  const f=fixture(t),a=f.open();a.approve(approval(a.prepare(input())));a.close();
  const code='import {openUnifiedMissionQueue} from '+JSON.stringify(new URL('../src/durable-dataflow.mjs',import.meta.url).href)+';const q=openUnifiedMissionQueue('+JSON.stringify(f.path)+',{...'+JSON.stringify(opts)+',clock:()=>1000});q.dispatchNext("DISPATCH_NEXT_APPROVED");process.exit(0);';
  const child=spawnSync(process.execPath,['--input-type=module','-e',code],{encoding:'utf8',timeout:10000});assert.equal(child.status,0,child.stderr);
+ const legacy=new DatabaseSync(f.path);try{stripSchedulerSchema(legacy);legacy.exec('PRAGMA user_version=4');}finally{legacy.close();}
  const b=f.open();assert.equal(b.telemetry().samples[0].outcome,'running');f.advance(100);
  b.recover({eventId:'one',confirmation:'MARK_DEAD_OWNER_INTERRUPTED'});const v=b.telemetry();assert.equal(v.byKind.native.interrupted,1);assert.equal(v.samples[0].elapsedMs,null);assert.equal(v.samples[0].finishedAt,1100);
 });
@@ -71,11 +76,22 @@ test('tampered telemetry outcome or result binding is denied on journal reads',a
  const db=new DatabaseSync(f.path);db.prepare("UPDATE mission_telemetry SET result_hash=?").run('0'.repeat(64));db.close();
  const b=f.open();assert.throws(()=>b.telemetry(),/TELEMETRY_INTEGRITY/);assert.throws(()=>b.inspect('one'),/TELEMETRY_INTEGRITY/);
 });
-test('unexecuted cancellation and expiry do not create samples; standalone schema stays v3',t=>{
+test('unexecuted cancellation and expiry do not create samples',t=>{
  const f=fixture(t),a=f.open();a.prepare(input());a.cancel('one');a.prepare(input('two'));f.advance(300000);
  assert.equal(a.telemetry().measuredClaims,0);assert.equal(a.inspect('two').state,'expired');
- const path=join(f.dir,'legacy.sqlite'),legacy=openDurableDataflow(path,opts);assert.equal(legacy.telemetry,undefined);legacy.close();
- const db=new DatabaseSync(path);try{assert.equal(db.prepare('PRAGMA user_version').get().user_version,3);}finally{db.close();}
+});
+test('standalone schema v3 upgrades to v5 without enabling telemetry or losing receipts',async t=>{
+ const f=fixture(t),path=join(f.dir,'legacy.sqlite'),options={...opts,clock:()=>1000};
+ const {kind,...request}=input(),old=openDurableDataflow(path,options);
+ const done=await old.execute(approval(old.prepare(request)));assert.equal(done.state,'completed');old.close();
+ const db=new DatabaseSync(path);try{stripSchedulerSchema(db);db.exec('PRAGMA user_version=3');}finally{db.close();}
+ const migrated=openDurableDataflow(path,options);
+ try{assert.deepEqual(migrated.inspect('one'),done);assert.equal(migrated.telemetry,undefined);}
+ finally{migrated.close();}
+ const check=new DatabaseSync(path);try{
+  assert.equal(check.prepare('PRAGMA user_version').get().user_version,5);
+  assert.equal(check.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name='mission_telemetry'").get().n,0);
+ }finally{check.close();}
 });
 test('separate CLI returns persisted metadata-only telemetry with no implicit dispatch',async t=>{
  const f=fixture(t),a=f.open({clock:Date.now});assert.equal((await a.execute(approval(a.prepare(input())))).state,'completed');a.approve(approval(a.prepare(input('pending'))));a.close();

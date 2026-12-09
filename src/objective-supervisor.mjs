@@ -22,7 +22,11 @@ function spawnWorker(){
 
 // Supervise exactly one approved objective of this owner.
 // Returns the settled record, or null when no approved objective exists.
-export async function superviseNext(store, owner, { clock = Date.now, timeoutMs = 5000, fault = null, pollMs = 20 } = {}) {
+//
+// The supervisor renews the durable lease while the worker runs. A worker that
+// is alive but slow is not the same as a worker that died, and the durable
+// state must be able to tell the difference.
+export async function superviseNext(store, owner, { clock = Date.now, timeoutMs = 5000, fault = null, pollMs = 20, heartbeatMs = 20000 } = {}) {
  const scope = store.scope(owner);
  const claim = scope.claimNext();
  if (!claim) return null;
@@ -62,6 +66,19 @@ export async function superviseNext(store, owner, { clock = Date.now, timeoutMs 
     timeoutMs,
     fault
    });
+   // The lease is renewed for as long as this process still holds the claim.
+   // If the claim was taken over, the renewal is refused and the worker is
+   // stopped: this process is no longer the authority for this objective.
+   const lease = setInterval(() => {
+    try { scope.renewLease({ id: claim.id, token: claim.token }); }
+    catch {
+     clearInterval(lease);
+     try { worker.send({ type: 'cancel' }); } catch { /* already gone */ }
+     const kill = setTimeout(() => { try { worker.kill('SIGKILL'); } catch { /* already gone */ } }, 2000);
+     worker.once('exit', () => clearTimeout(kill));
+    }
+   }, heartbeatMs);
+   lease.unref();
    // A cancellation request is durable before the worker is asked to stop.
    // The worker is only terminated after the request is observed here.
    const timer = setInterval(() => {
@@ -75,7 +92,7 @@ export async function superviseNext(store, owner, { clock = Date.now, timeoutMs 
      }
     } catch { clearInterval(timer); }
    }, pollMs);
-   worker.once('exit', () => clearInterval(timer));
+   worker.once('exit', () => { clearInterval(timer); clearInterval(lease); });
   });
   if (outcome.kind === 'result') {
    const done = outcome.result;

@@ -33,11 +33,17 @@ test('cross-connection claim prevents concurrent dispatch and live recovery',asy
  assert.throws(()=>q.close(),/BUSY/);assert.equal((await running).state,'completed');
  assert.equal((await b.execute(approve(second))).state,'completed');
 });
-test('actual process exit leaves a durable claim; recovery never retries the interrupted event',async t=>{
+test('legacy v1 in-flight claim survives migration and approved recovery never retries it',async t=>{
  const {q,reopen,path,memoryPath,input}=fixture(t),p=q.prepare(input);
  const source='import {openMemoryStore} from '+JSON.stringify(new URL('../src/memory.mjs',import.meta.url).href)+';import {openDurableKnowledgeMissions} from '+JSON.stringify(new URL('../src/durable-knowledge-missions.mjs',import.meta.url).href)+';const m=openMemoryStore('+JSON.stringify(memoryPath)+');const q=openDurableKnowledgeMissions('+JSON.stringify(path)+',{mode:"offline-review",memoryStore:m,scope:'+JSON.stringify(scope)+',clock:()=>1000});q.execute('+JSON.stringify(approve(p))+');process.exit(0);';
  const child=spawnSync(process.execPath,['--input-type=module','-e',source],{encoding:'utf8',timeout:10000});
- assert.equal(child.status,0,child.stderr);const b=reopen();assert.equal(b.list()[0].state,'running');
+ assert.equal(child.status,0,child.stderr);
+ const legacy=new DatabaseSync(path);try{
+  legacy.exec('DROP TABLE mission_approvals; DROP TABLE mission_dead_letters;');
+  for(const column of ['lease_until','fence','attempts','next_attempt_at','last_error'])legacy.exec('ALTER TABLE mission_runs DROP COLUMN '+column);
+  legacy.exec('PRAGMA user_version=1');
+ }finally{legacy.close();}
+ const b=reopen();assert.equal(b.list()[0].state,'running');
  assert.throws(()=>b.recover({eventId:p.eventId,confirmation:'yes'}),/RECOVERY_APPROVAL/);
  const interrupted=b.recover({eventId:p.eventId,confirmation:'MARK_DEAD_OWNER_INTERRUPTED'});assert.equal(interrupted.state,'interrupted');assert.equal(interrupted.result,null);
  await assert.rejects(b.execute(approve(p)),/INACTIVE/);assert.equal(b.prepare(input).state,'interrupted');

@@ -43,6 +43,11 @@ async function start(message) {
       // leave a task running on an unrecorded receipt.
       await acknowledged;
       if (message.fault === 'crash-after-checkpoint') process.exit(9);
+      // A worker that hangs after its first checkpoint leaves the supervisor
+      // holding a live claim with durable progress behind it, so a drill can
+      // kill the supervisor mid-mission and prove the work resumes exactly
+      // once.
+      if (message.fault === 'hang-after-checkpoint') await hold();
     }
   });
   session.approve(message.graphHash, message.ttlMs ?? 60000);
