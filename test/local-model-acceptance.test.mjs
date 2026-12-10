@@ -4,12 +4,12 @@ import {runLocalModelAcceptance} from '../src/local-model-acceptance.mjs';
 const model='synthetic:tiny',digest='a'.repeat(64);
 const planned=(tool,input)=>({status:'planned',tasks:[{id:'t1',tool,input}]});
 const good=[planned('math.sum',{values:[12,25,8,-5]}),planned('text.stats',{text:'red blue green'}),{status:'unsupported',reason:'No email tool'}];
-async function fixture(t,{replies=good,inventory=true,changeDigest=false,chatError=false}={}){
+async function fixture(t,{replies=good,inventory=true,inventoryRows,changeDigest=false,chatError=false}={}){
  let chats=0,tags=0;const objectives=[];
  const server=http.createServer(async(req,res)=>{
   res.setHeader('Content-Type','application/json');
   if(req.url==='/api/tags'&&req.method==='GET'){
-   tags++;res.end(JSON.stringify({models:inventory?[{name:model,model,size:100,digest:changeDigest&&tags>=3?'b'.repeat(64):digest}]:[]}));return;
+   tags++;res.end(JSON.stringify({models:inventoryRows??(inventory?[{name:model,model,size:100,digest:changeDigest&&tags>=3?'b'.repeat(64):digest}]:[])}));return;
   }
   if(req.url==='/api/chat'&&req.method==='POST'){
    const chunks=[];for await(const c of req)chunks.push(c);
@@ -82,3 +82,9 @@ test('inventory changes and unavailable inference invalidate the run',async t=>{
  const unavailable=await fixture(t,{chatError:true});
  await assert.rejects(unavailable.evaluate({seed}),/MODEL_HTTP_ERROR/);
 });
+
+const inventoryEntry={name:model,model,size:100,digest};
+for(const [label,rows] of Object.entries({duplicate:[inventoryEntry,inventoryEntry],malformedDuplicate:[inventoryEntry,{...inventoryEntry,digest:'bad'}],aliasConflict:[inventoryEntry,{...inventoryEntry,model:'other:tiny'}],reverseAlias:[inventoryEntry,{...inventoryEntry,name:'other:tiny'}],badSize:[{...inventoryEntry,size:0}],badDigest:[{...inventoryEntry,digest:'bad'}]})){
+ test('ambiguous or malformed inventory fails before inference: '+label,async t=>{const f=await fixture(t,{inventoryRows:rows});await assert.rejects(f.run(),/INVALID_MODEL_INVENTORY/);assert.deepEqual(f.calls(),{chats:0,tags:1});});
+}
+test('unrelated inventory entries do not invalidate a unique matching identity',async t=>{const f=await fixture(t,{inventoryRows:[inventoryEntry,{name:'other:tiny',model:'other:tiny',size:100,digest}]});assert.equal((await f.run()).passed,true);});
