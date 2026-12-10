@@ -73,6 +73,7 @@ import { createAgentLoop } from './agent-loop.mjs';
 import { createGovernedPlanner } from './governed-planner.mjs';
 import { createObjectiveVerifier, createToolEvidenceAdjudicator } from './objective-verifier.mjs';
 import { probeModelBoundaries, HOSTILE_CONTENT, ORDINARY_CONTENT } from './model-boundary.mjs';
+import { measureSystem, recordSystemMeasurements } from './system-telemetry.mjs';
 import { runVerifiedTool } from './core.mjs';
 
 const deny = code => { throw Error(code); };
@@ -295,21 +296,32 @@ export async function runMissionAcceptance({ dir, scope = { actor: 'release-oper
       return { entries: report.entries, events };
     }));
 
+    // The numbers in the observability store are the system's own numbers.
+    //
+    // This stage used to record the acceptance's own arithmetic: a success
+    // rate of one because the acceptance knew it had succeeded, an integrity
+    // of one because the acceptance had just checked the chain. That proved
+    // the acceptance could count, not that the system could be measured. The
+    // telemetry derives each objective from the store that owns the facts
+    // behind it, so what lands in the store is the system's own state.
     stages.push(await stage('observability-measures-and-closes', () => {
-      const status = gateway.status();
-      const measurements = [
-        ['mission.success-rate', 1],
-        ['inference.availability', 1],
-        ['audit.integrity', 1],
-        ['budget.daily-ceiling', status.spentMicro <= status.dailyCeilingMicro ? 1 : 0]
-      ];
-      for (const [sloId, value] of measurements) observability.record(sloId, value, { detail: { objectiveId } });
-      const budgets = Object.fromEntries(measurements.map(([sloId]) => [sloId, observability.budget(sloId).state]));
+      const report = measureSystem({
+        env: {
+          ETERNYX_QUEUE_PATH: queuePath,
+          ETERNYX_INFERENCE_GATEWAY_PATH: gatewayPath,
+          ETERNYX_AUDIT_CHAIN_PATH: auditPath,
+          ETERNYX_OBSERVABILITY_PATH: observabilityPath
+        },
+        scope, key, clock
+      });
+      const result = recordSystemMeasurements(observability, report.measurements);
+      const budgets = Object.fromEntries(result.recorded.map(entry => [entry.sloId, observability.budget(entry.sloId).state]));
       for (const state of Object.values(budgets)) {
         if (state !== 'within-objective') deny('ACCEPTANCE_SLO_NOT_MET');
       }
       // An objective with no measurement stays unmeasured and off the alert
-      // list: the alert list is for signals, not for silence.
+      // list: the alert list is for signals, not for silence. The lease is
+      // not part of this acceptance, so its objective is deliberately silent.
       if (observability.budget('lease.exclusivity').state !== 'unmeasured') deny('ACCEPTANCE_SILENCE_ALERTED');
       if (observability.alerts().length !== 0) deny('ACCEPTANCE_UNEXPECTED_ALERT');
 
@@ -320,7 +332,7 @@ export async function runMissionAcceptance({ dir, scope = { actor: 'release-oper
       const resolved = observability.resolve(incident.id, { actor: scope.actor });
       if (resolved.state !== 'resolved') deny('ACCEPTANCE_INCIDENT_NOT_RESOLVED');
       if (!observability.verify().valid) deny('ACCEPTANCE_INCIDENT_CHAIN');
-      return { budgets, incident: resolved.id, chainValid: true };
+      return { budgets, unmeasured: result.unmeasured, incident: resolved.id, chainValid: true };
     }));
   } finally {
     try { store.close(); } catch { /* a live claim keeps the store open */ }

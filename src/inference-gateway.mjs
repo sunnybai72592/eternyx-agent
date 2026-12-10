@@ -319,6 +319,36 @@ export function openInferenceGateway(path, { mode = 'locked', scope, clock = Dat
     });
   }
 
+  // The gateway's own numbers, as a summary rather than as a log.
+  //
+  // A caller that has to page through the call log to learn how many calls
+  // settled cannot report the availability of the model layer, and the
+  // availability is the number an operator needs. The summary is a count by
+  // state over the whole recorded history.
+  function summary() {
+    return tx(() => {
+      const t = now();
+      const state = budgetState(t);
+      const rows = db.prepare('SELECT state, count(*) AS n FROM calls GROUP BY state').all();
+      const byState = { settled: 0, refused: 0, failed: 0 };
+      for (const row of rows) byState[row.state] = row.n;
+      const attempted = byState.settled + byState.failed;
+      return {
+        total: byState.settled + byState.refused + byState.failed,
+        byState,
+        // Availability is the share of the calls that were permitted to reach
+        // a transport and answered. A call refused by a governance rule never
+        // reached the transport, so counting it as an outage would make a
+        // correct refusal look like a failure.
+        attempted,
+        availability: attempted === 0 ? null : byState.settled / attempted,
+        spentMicro: state.spentMicro,
+        dailyCeilingMicro: ceiling,
+        withinDailyCeiling: state.spentMicro <= ceiling
+      };
+    });
+  }
+
   function calls(limit = 100) {
     if (!integer(limit, 1, 1000)) deny('INVALID_GATEWAY_LIMIT');
     return tx(() => db.prepare('SELECT * FROM calls ORDER BY at DESC, id LIMIT ?').all(limit).map(r => ({
@@ -350,5 +380,5 @@ export function openInferenceGateway(path, { mode = 'locked', scope, clock = Dat
   }
 
   function close() { if (!closed) { db.close(); closed = true; } }
-  return Object.freeze({ registerTransport, disableTransport, route, complete, setDailyCeiling, status, calls, events, verify, close });
+  return Object.freeze({ registerTransport, disableTransport, route, complete, setDailyCeiling, status, summary, calls, events, verify, close });
 }

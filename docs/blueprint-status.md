@@ -413,3 +413,72 @@ small reviewed graph of deterministic local tools, so it does not exercise a
 long objective or a mid-horizon restart; and the observability stage measures
 objectives that the subsystems do not yet report into the store themselves, so
 those numbers are the acceptance's own and not the system's own.
+
+## Twenty-sixth gap addressed after this review
+
+The objectives were declared against the subsystems that own the facts behind
+them, and the numbers that landed in the observability store were computed by
+the thing being measured. The mission acceptance recorded a success rate of
+one because the acceptance knew it had succeeded, and an integrity of one
+because the acceptance had just recomputed the chain. That proved the
+acceptance could count. It did not prove the system could be measured, and
+the twenty-fifth review said so in its own words: the numbers in the store
+were the acceptance's own and not the system's own. An operator reading that
+store would have learned that the system was healthy, when in fact the
+statement being made was about the acceptance.
+
+`src/system-telemetry.mjs` closes that gap by making each objective a
+derivation rather than an assertion. The queue reports the mission success
+rate and the dispatch latency, because the queue is the only thing that knows
+which objectives completed, which failed, which were withdrawn, and when an
+objective was approved and when it was dispatched. The gateway reports the
+inference availability and the daily ceiling, because the gateway is the only
+thing that knows which calls reached a transport, which were refused by a
+governance rule, and what the tenant spent today. The lease reports the
+exclusivity, because exclusivity is not a flag the lease keeps but a property
+of the sequence of its own events. The audit chain reports its own integrity,
+because the chain is the only thing that can say whether it still recomputes.
+The queue now carries the two timestamps it was missing, so its latency is
+its own number rather than an inference from a log line.
+
+The refusals are the substance of it. A subsystem that cannot be read is
+*unmeasured*, with the reason attached: not configured, configured but absent
+from disk, unopenable, unreadable, or opened for another scope. An objective
+with no samples is unmeasured rather than zero, because a system that has not
+run is not a system that has failed, and a cancelled objective is withdrawn
+rather than failed, because counting a deliberate cancellation as an outage
+would make an operator's correct decision look like a failure. And silence is
+never filled in: only measured objectives are written to the store, because a
+placeholder would look exactly like a passing measurement and the alert list
+would treat it as a signal. A telemetry layer that fills gaps is worse than
+no telemetry layer, because it converts the absence of evidence into evidence
+of health.
+
+The acceptance now measures the system instead of measuring itself. Its
+observability stage calls the telemetry, which reads the acceptance's own
+queue, gateway and audit chain, and records what it derives. The report
+carries the budgets for the five objectives that run actually touches, and
+names the sixth as unmeasured with the reason. The release gate records the
+check as `subsystems-report-their-own-measurements`, and it proves the claim
+against real stores: a real queue with a completed objective, a real gateway
+with a settled call, a real lease and a real audit chain, measured through
+the telemetry and recorded into a real observability store, with an absent
+store proven to leave its objective unmeasured while the readable ones are
+still measured.
+
+The documented detail is in `docs/system-telemetry.md`.
+
+What this does not close: every store behind these numbers is a local
+rehearsal, so nothing here proves a hosted lease, gateway or audit chain
+report the same numbers; the success rate counts only terminal states, so an
+objective that is in flight is invisible to it rather than visible as
+pending; the dispatch latency is the worst case among the objectives that
+carry the new timestamps, so an objective that predates the migration is not
+sampled; the lease exclusivity is the exclusivity of one process against one
+file and says nothing about a partition between two machines; the budget
+objective is the gateway's tenant daily ceiling and the cost ledger's own
+per-mission ceilings are not yet wired in; the audit integrity says the chain
+recomputes and not that every subsystem write is covered by it; nothing
+schedules the telemetry, so the objectives stay unmeasured rather than stale
+when no operator calls it; and no hosted model, provider or network was
+exercised by any of it.

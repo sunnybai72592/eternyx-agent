@@ -492,3 +492,21 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   does not prove that a lost machine, a lost disk, a lost database or a
   network partition is survivable, because the drill kills a local process
   and moves the lease clock forward rather than losing hardware.
+- The subsystems now report their own numbers. The six declared objectives
+  are derived from the stores that own the facts behind them rather than
+  asserted by the thing being measured: the queue reports the mission success
+  rate and the worst observed dispatch latency, the gateway reports the
+  inference availability and the tenant's daily ceiling, the lease reports
+  the exclusivity computed from its own event log, and the audit chain
+  reports its own integrity. A subsystem that cannot be read leaves its
+  objective unmeasured with the reason attached — not configured, absent
+  from disk, unopenable, unreadable or opened for another scope — and an
+  objective with no samples stays unmeasured rather than zero. Silence is
+  never filled with a placeholder, because a placeholder looks exactly like a
+  passing measurement and the alert list would treat it as a signal. The
+  mission acceptance now measures the system through this path instead of
+  recording its own arithmetic, and the release gate records the check as
+  `subsystems-report-their-own-measurements`. It does not prove that a hosted
+  lease, gateway or audit chain report the same numbers, that an in-flight
+  objective is visible to the success rate, that the cost ledger's per-mission
+  ceilings are wired in, or that anything schedules the measurement.
