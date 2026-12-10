@@ -32,7 +32,10 @@ function project(source,scope,eventId,reviewHash,resultHash){
  // Compact provenance only: do not copy raw task inputs, outputs or model replies.
  const entry={kind:'procedure',title:titlePrefix+reviewHash,body:JSON.stringify(experience)};
  if(Buffer.byteLength(entry.body)>4096)deny('EXPERIENCE_MEMORY_LIMIT');
- return {experience,entry};
+ const strategy={sourceEventId:eventId,sourceReviewHash:reviewHash,sourceResultHash:resultHash,
+  historicalObjective:experience.objective,verifiedExecution:true,semanticObjectiveVerified:false,
+  tasks:m.dataflow.plan.tasks.map(t=>t.kind==='literal'?{id:t.id,kind:t.kind,tool:t.tool,inputFields:Object.keys(t.input).sort()}:{id:t.id,kind:t.kind,tool:t.tool,refs:structuredClone(t.refs)})};
+ return {experience,entry,strategy};
 }
 
 export function createMissionExperience({mode='locked',scope,source,memoryStore,clock=Date.now}={}){
@@ -73,7 +76,7 @@ export function createMissionExperience({mode='locked',scope,source,memoryStore,
    if(e.schema!==schema)return null;
    const p=project(source,owner,e.sourceEventId,e.sourceReviewHash,e.sourceResultHash);
    if(!entryMatches(r,p.entry))return null;
-   return {ref:{id:r.id,revision:r.revision},experience:p.experience};
+   return {ref:{id:r.id,revision:r.revision},experience:p.experience,strategy:p.strategy};
   }catch{return null;}
  }
  function search(query,limit=5){
@@ -93,7 +96,24 @@ export function createMissionExperience({mode='locked',scope,source,memoryStore,
   // No model contact or implicit injection.
   return {context:JSON.stringify(records),consent:CONTEXT_CONSENT,sourceRevalidated:true,executionAuthorized:false};
  }
+ // Derive reusable graph structure from revalidated sources. Historical
+ // objective text is included for relevance; no literal input/output payloads.
+ function selectedStrategyContext(refs,consent){
+  now();
+  const records=JSON.parse(resolveSelectedMemory(memory,refs,consent));
+  const strategies=[],sources=new Set();
+  for(const r of records){
+   const v=verifyEntry(r);
+   if(!v)deny('EXPERIENCE_CONTEXT_UNVERIFIED');
+   if(sources.has(v.strategy.sourceResultHash))deny('EXPERIENCE_DUPLICATE_SOURCE');
+   sources.add(v.strategy.sourceResultHash);
+   strategies.push({ref:v.ref,...v.strategy});
+  }
+  const context=JSON.stringify(strategies);
+  if(Buffer.byteLength(context)>4096)deny('EXPERIENCE_CONTEXT_LIMIT');
+  return {context,sourceRevalidated:true,executionAuthorized:false};
+ }
  function cancel(){refresh();if(review?.state!=='awaiting_review')deny('EXPERIENCE_INACTIVE');review.state='cancelled';return view();}
  function close(){closed=true;review=null;}
- return Object.freeze({prepare,retain,search,selectedContext,cancel,inspect:()=>{refresh();return view();},close});
+ return Object.freeze({scope:Object.freeze({...owner}),prepare,retain,search,selectedContext,selectedStrategyContext,cancel,inspect:()=>{refresh();return view();},close});
 }
