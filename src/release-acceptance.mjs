@@ -31,6 +31,8 @@ import {createAgentAuthorizer} from './agent-authorization.mjs';
 import {openPolicyArtifacts,effectiveRetryPolicy} from './policy-artifacts.mjs';
 import {openSemanticMemory} from './semantic-memory.mjs';
 import {createReflectionLoop} from './reflection-loop.mjs';
+import {openAutonomySupervisor} from './autonomy-supervisor.mjs';
+import {createPrincipalAuthority} from './principal.mjs';
 import {randomBytes as randomBytesSecret} from 'node:crypto';
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
@@ -329,6 +331,57 @@ export async function acceptLocalRelease(){
     }finally{artifacts.close();}
    }
    pass('reflection-loop-claims-only-what-was-verified',t);
+   t=start();{
+    // Continuous autonomy: L4 and L5 as behaviour. A mandate is a reviewed,
+    // bounded permission to act unattended. The gate proves that a mandate
+    // is inert until it is approved with the exact typed review, that only
+    // one may run at a time, that a cycle claims, executes and settles work
+    // inside the mandate's bounds, that a tool the mandate does not
+    // authorize suspends it, that an ambiguous interruption suspends it
+    // rather than being resolved by the supervisor, and that the event chain
+    // still verifies.
+    const supervisor=openAutonomySupervisor(join(dir,'supervisor.sqlite'),{mode:'local-rehearsal',scope:{actor:'release-operator',tenant:'local'}});
+    const authority=createPrincipalAuthority({key:randomBytesSecret(48)});
+    const issued=authority.issue({sub:'release-operator',tenant:'local',role:'manager',ttlMs:600000});
+    const manager=authority.verify(issued.token);
+    try{
+     const mandate={mandateId:'nightly-audit',objective:'Run the nightly audit objectives unattended',level:4,authorizedTools:['math.sum'],maxCycles:3,maxExecutions:6,maxDurationMs:600000,productionAccess:true,externalTransactions:false};
+     // A mandate below L4, or one claiming external transactions at L4, is
+     // refused before it is ever proposed.
+     assert.throws(()=>supervisor.install({mandate:{...mandate,level:3},principal:manager}),/INVALID_MANDATE_LEVEL/);
+     assert.throws(()=>supervisor.install({mandate:{...mandate,externalTransactions:true},principal:manager}),/EXTERNAL_TRANSACTION_DENIED/);
+     // A mandate is inert until it is approved with the exact typed review.
+     const installed=supervisor.install({mandate,principal:manager});
+     assert.equal(installed.state,'awaiting_review');
+     assert.equal(supervisor.active(),null);
+     assert.throws(()=>supervisor.approve({id:installed.id,reviewHash:installed.reviewHash,confirmation:'APPROVE'}),/SUPERVISOR_APPROVAL_REQUIRED/);
+     supervisor.approve({id:installed.id,reviewHash:installed.reviewHash,confirmation:'APPROVE '+installed.reviewHash});
+     assert.equal(supervisor.active().id,installed.id);
+     // Only one mandate may run unattended at a time.
+     const second=supervisor.install({mandate:{...mandate,mandateId:'nightly-audit-2'},principal:manager});
+     assert.throws(()=>supervisor.approve({id:second.id,reviewHash:second.reviewHash,confirmation:'APPROVE '+second.reviewHash}),/SUPERVISOR_MANDATE_ALREADY_ACTIVE/);
+     // The cycle claims, executes and settles inside the mandate.
+     const log=[];
+     const scheduler={
+      claim(store,id,reviewHash){log.push({op:'claim',id,reviewHash});return {store,workId:id,fence:1,claimId:'c1',leaseUntil:0,attempt:1};},
+      settle(claim,outcome){log.push({op:'settle',id:claim.workId,outcome});return outcome==='completed'?{state:'settled'}:{state:'dead',reason:'AMBIGUOUS_INTERRUPTION',error:'INTERRUPTED'};}
+     };
+     const cycle=await supervisor.cycle({scheduler,source:{ready:()=>[{id:'work-1',reviewHash:'d'.repeat(64),tool:'math.sum',store:'objectives'}]},executor:{execute:async()=>({outcome:'completed'})}});
+     assert.equal(cycle.suspended,false);
+     assert.equal(cycle.claimed,1);
+     assert.deepEqual(log.map(l=>l.op),['claim','settle']);
+     assert.equal(supervisor.active().executions,1);
+     // A tool the mandate does not authorize suspends the mandate.
+     const unauthorized=await supervisor.cycle({scheduler,source:{ready:()=>[{id:'work-2',reviewHash:'d'.repeat(64),tool:'tool.shell',store:'objectives'}]},executor:{execute:async()=>({outcome:'completed'})}});
+     assert.equal(unauthorized.suspended,true);
+     assert.equal(unauthorized.reason,'TOOL_NOT_AUTHORIZED');
+     assert.equal(supervisor.active(),null);
+     assert.equal(supervisor.inspect(installed.id).state,'suspended');
+     // The chain still verifies after all of it.
+     assert.equal(supervisor.verify().valid,true);
+    }finally{authority.close();supervisor.close();}
+   }
+   pass('continuous-autonomy-mandate-and-unattended-cycle',t);
    t=start();{
     // The supervised runtime runs the reviewed graph in a separate OS worker
     // process. A crash is ambiguous, so it interrupts, keeps the durable

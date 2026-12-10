@@ -204,6 +204,21 @@ evidence says it lost.
 The check runs entirely offline against local in-process code. It is evidence
 about the reflection's own behaviour, not about the quality of any critique.
 
+## Continuous autonomy acceptance
+
+The local release gate records a `continuous-autonomy-mandate-and-unattended-cycle`
+check. It proves that a mandate below L4 and a mandate claiming external
+transactions at L4 are both refused, that a mandate is inert until it is
+approved with the exact typed review, that a second mandate may not run
+unattended while one is already active, that an unattended cycle claims,
+executes and settles work inside the mandate's bounds, that a tool the
+mandate does not authorize suspends the mandate, and that the event chain
+still verifies after all of it.
+
+The check runs entirely offline against local SQLite and an in-process fake
+scheduler. It is evidence about the supervisor's own bounds, not about
+unattended operation of anything real.
+
 ## What this does not establish
 
 - The scheduler acceptance proves fencing, classification and hash-chained
@@ -245,3 +260,8 @@ about the reflection's own behaviour, not about the quality of any critique.
   generalises beyond the run it came from, or that a critique is useful to a
   human. No model was consulted, so no rationale was generated and nothing
   here demonstrates reasoning.
+- The continuous autonomy acceptance proves that a mandate is bounded,
+  inert until reviewed, and suspended rather than guessing when something is
+  ambiguous. It does not prove that a real unattended workload behaves, that
+  the bounds are the right ones, or that a suspended mandate can be resumed
+  safely. No cost model and no anomaly detection are exercised.

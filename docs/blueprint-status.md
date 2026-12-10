@@ -23,7 +23,7 @@ This review covers the standalone Agent at commit `79dbc033` and identifies the 
 
 ## Current operator boundary
 
-The demonstrated operations workspace fits L2 for its six reviewed local capabilities. That description applies to a trusted loopback operator. It does not establish public multi-tenant L2 or a delegated L4–L5 workforce: L3 delegation is now implemented under a reviewed plan, but coordinated multi-objective management and continuous unattended operation still require their own evidence. Dynamic specialists, general computer control, production spending and continuous business management remain open.
+The demonstrated operations workspace fits L2 for its six reviewed local capabilities. That description applies to a trusted loopback operator. It does not establish public multi-tenant L2 or a delegated L4–L5 workforce: L3 delegation is now implemented under a reviewed plan, and continuous unattended operation now exists as a bounded, reviewed mandate, but coordinated multi-objective management across mandates still requires its own evidence. Dynamic specialists, general computer control, production spending and continuous business management remain open.
 
 ## Governance spine closed after this review
 
@@ -37,7 +37,7 @@ Three gaps in the phase table above were structural rather than incremental, and
 
 **Egress and delegation.** `src/connector-transport.mjs` performs real outbound calls, but only to operator-registered loopback origins, under a verified principal, with a reviewed write, a derived idempotency key and a bounded response. `src/autonomy-runtime.mjs` implements L3 delegation with real worker threads, a reviewed plan, a reserved budget and parent-side re-verification of every receipt.
 
-What this does not close: the signing key is distributed by hand, with no rotation and no revocation list beyond expiry; the SQLite stores are plaintext with no independent trust anchor; tenant isolation is record keying inside one file rather than separate databases; L4 and L5 exist as limits and gates, not as unattended scheduling; there is still no terminal or video runtime, no semantic memory, no public egress with credentials, and no inter-part dependency scheduling in delegation. The `Articles I–XVIII` mapping and the limits of these guarantees are recorded in `SECURITY.md`.
+What this does not close: the signing key is distributed by hand, with no rotation and no revocation list beyond expiry; the SQLite stores are plaintext with no independent trust anchor; tenant isolation is record keying inside one file rather than separate databases; L4 and L5 are now implemented as unattended scheduling under a bounded, reviewed mandate, but only against a local single-host scheduler, and a suspended mandate cannot yet be resumed through a reviewed path; there is still no terminal or video runtime, no public egress with credentials, and no inter-part dependency scheduling in delegation. The `Articles I–XVIII` mapping and the limits of these guarantees are recorded in `SECURITY.md`.
 
 ## Local execution added after this review
 
@@ -138,6 +138,16 @@ A run ended and the system knew what it did: the turns, the receipts, the refusa
 The documented detail is in `docs/reflection-loop.md`. The release gate records the check as `reflection-loop-claims-only-what-was-verified`, and `src/reflection-cli.mjs` lets an operator reflect over a recorded run, verify a reflection and hand a paired evaluation to the registry as a candidate.
 
 What this does not close: the reflection reads the run record and never re-runs a tool, so it cannot know why the model behaved as it did; the findings are a fixed rule set that will not notice a failure mode nobody wrote down; and there is no model in the loop, because a model that could explain itself could also rationalise a failure, and a generated rationale is not evidence.
+
+## Tenth gap addressed after this review
+
+L3 delegation existed. L4 and L5 existed as limits and gates in `src/principal.mjs`, and the blueprint status said plainly that they were not implemented as behaviour. That left a gap with a specific shape: the runtime could act without a human for one reviewed plan at a time, and there was no way for it to act without a human at all. Continuous management was a level on a table.
+
+`src/autonomy-supervisor.mjs` is that behaviour. A mandate is a bounded permission to act unattended, installed once and reviewed once with the exact typed confirmation, after which it runs cycles against the durable scheduler inside fixed bounds: a level, a list of authorized tools, a number of cycles, a number of executions and a wall-clock duration. Every bound is checked before work is claimed rather than after. The mandate may never exceed the principal that installed it — production access below L4 and external transactions below L5 are refused — and only one mandate may run unattended at a time, because two concurrent mandates would make the bounds meaningless while the host carried the load of both. The property that makes unattended operation defensible is the third one: ambiguity is never resolved by the supervisor. An interrupted item, a lost claim, a dead letter or a tool the mandate does not name suspends the mandate and waits for a human. The supervisor is allowed to keep going; it is not allowed to guess.
+
+The documented detail is in `docs/continuous-autonomy.md`. The release gate records the check as `continuous-autonomy-mandate-and-unattended-cycle`, and `src/autonomy-supervisor-cli.mjs` lets an operator install and approve a mandate and read the event chain.
+
+What this does not close: the work is still local, single-host and deterministic, so a mandate is not a distributed workforce; the supervisor bounds executions rather than money; there is no anomaly or drift detection and the only escalation is "suspend and wait"; a suspended mandate cannot yet be resumed through this API, deliberately, because that resume should be a reviewed decision whose path is not written; and the whole surface runs against local SQLite with the same durability and trust-anchor limits as the rest of the local runtime.
 
 ## Order of the next acceptance work
 
