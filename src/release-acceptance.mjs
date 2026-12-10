@@ -48,6 +48,7 @@ import {probeModelBoundaries,MODEL_BOUNDARIES} from './model-boundary.mjs';
 import {createGovernedPlanner,createJsonTransportAdapter} from './governed-planner.mjs';
 import {runAdaptiveSuite,carrierFor} from './adaptive-adversary.mjs';
 import {openAuditChain} from './audit-chain.mjs';
+import {openObservability,SLOS} from './observability.mjs';
 import {openHostedKeyRing,parseHostedConnection,planTenantIsolation,resolveHostedConfiguration,hostedReadinessReport} from './hosted-topology.mjs';
 import {rehearseTopology} from '../scripts/rehearse-hosted-topology.mjs';
 import {openCostLedger} from './cost-ledger.mjs';
@@ -1065,6 +1066,61 @@ export async function acceptLocalRelease(){
     if(rehearsal.status==='skipped')checks.push({id:'hosted-migration-apply-rollback-reapply',state:'skipped',reason:rehearsal.reason});
     else pass('hosted-migration-apply-rollback-reapply',t);
    }
+    t=start();{
+     // The service levels and the incident record. The system measures a
+     // great deal, but nothing answered the question an operator asks at
+     // three in the morning: are we inside the objective, how much of the
+     // error budget is left, are we burning it too fast, and what happened.
+     const observability=openObservability(join(dir,'observability.sqlite'),{mode:'offline-rehearsal',scope:{actor:'release-operator',tenant:'local'},clock:()=>2000000});
+     try{
+      // A measurement is judged by its objective, not by the caller.
+      assert.equal(observability.record('inference.availability',0.995).ok,true);
+      assert.equal(observability.record('mission.success-rate',0.98).ok,false);
+      assert.equal(observability.record('queue.dispatch-latency',1000).ok,true);
+      assert.throws(()=>observability.record('mission.success-rate',1.5),/INVALID_MEASUREMENT_VALUE/);
+      assert.throws(()=>observability.record('not.an.slo',1),/UNKNOWN_SLO/);
+      // The budget and the burn rate say more than a pass or fail.
+      const burning=openObservability(join(dir,'burning.sqlite'),{mode:'offline-rehearsal',clock:()=>3000000});
+      try{
+       for(let i=0;i<10;i+=1)burning.record('mission.success-rate',i===0?0.9:1);
+       const state=burning.budget('mission.success-rate');
+       assert.equal(state.state,'breached');
+       assert.equal(state.failed,1);
+       assert.equal(state.remainingBudget,0);
+       assert.ok(Math.abs(state.burnRate-10)<1e-9);
+       // A fast burn is an alert even when nothing has failed yet.
+       const half=openObservability(join(dir,'half.sqlite'),{mode:'offline-rehearsal',clock:()=>4000000});
+       try{
+        for(let i=0;i<100;i+=1)half.record('inference.availability',i===0?0.99:1);
+        const alerts=half.alerts();
+        assert.ok(alerts.some(a=>a.sloId==='inference.availability'));
+        // An objective with no measurements is unmeasured, not an alert.
+        const empty=half.budget('lease.exclusivity');
+        assert.equal(empty.state,'unmeasured');
+        assert.equal(half.alerts().some(a=>a.sloId==='lease.exclusivity'),false);
+       }finally{half.close();}
+      }finally{burning.close();}
+      // An incident is a durable record with a hash-chained timeline, and it
+      // cannot be closed while the signal is still bad.
+      const incident=observability.declare({title:'Mission dispatch failing',severity:'sev2',sloId:'mission.success-rate'});
+      assert.equal(incident.state,'declared');
+      observability.acknowledge(incident.id,{actor:'operator-a'});
+      observability.note(incident.id,'restarted the worker',{actor:'operator-a'});
+      observability.mitigate(incident.id,{actor:'operator-a'});
+      assert.deepEqual(observability.timeline(incident.id).map(e=>e.kind),['declared','acknowledged','noted','mitigated']);
+      assert.throws(()=>observability.resolve(incident.id),/INCIDENT_RESOLUTION_UNVERIFIED/);
+      observability.record('mission.success-rate',1);
+      const resolved=observability.resolve(incident.id);
+      assert.equal(resolved.state,'resolved');
+      assert.equal(observability.incident(incident.id).resolution_measurement_seq,resolved.measurementSeq);
+      assert.equal(observability.verify().valid,true);
+      // The report is one screen of objectives, alerts and incidents.
+      const report=observability.report();
+      assert.equal(report.objectives.length,SLOS.length);
+      assert.equal(report.chain.valid,true);
+     }finally{observability.close();}
+    }
+    pass('service-levels-budget-and-incident-record',t);
     t=start();{
      // The production topology. The hosted story has to answer four
      // operational questions: what the connection is, how tenants are

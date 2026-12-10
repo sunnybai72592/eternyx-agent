@@ -447,3 +447,19 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   claim is set from a verified principal, or that a credential in the hosted
   provider can be revoked from this ring. The tenant leg ran entirely on a
   disposable local PostgreSQL.
+- The service level acceptance proves that a measurement is judged by its
+  objective rather than by the caller, that a measurement of the wrong kind
+  is refused, that the error budget and the burn rate distinguish a system
+  that is inside its objective from one that is burning its budget ten times
+  too fast, and that an objective with no measurements is reported as
+  unmeasured and kept off the alert list. It proves that an incident is
+  declared against a real objective, that its timeline is hash chained and
+  recomputes, and that it cannot be resolved while its signal is still bad:
+  the resolution is refused with `INCIDENT_RESOLUTION_UNVERIFIED` until a
+  measurement back inside the objective exists, and the measurement that
+  proves the recovery is named on the incident. It proves that the report is
+  one screen of objectives, alerts and incidents. It does not prove that any
+  subsystem reports its own measurements into the store, that the burn rate
+  is a multi-window rate, that an alert reaches an operator without someone
+  looking, that unacknowledged incidents escalate, or that the recorded
+  remediation steps were the steps actually taken.
