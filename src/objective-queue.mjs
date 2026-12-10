@@ -162,7 +162,10 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now,random=Mat
      deny('QUEUE_RESULT_INTEGRITY');
     }
    }
-    return {id:r.id,manifest,reviewHash:r.review_hash,state:r.state,createdAt:r.created_at,updatedAt:r.updated_at,expiresAt:r.expires_at,leaseUntil:r.lease_until,approvedAt:r.approved_at,dispatchedAt:r.dispatched_at,result,error:r.error,fence:r.fence,attempts:r.attempts,nextAttemptAt:r.next_attempt_at};
+    // The objective id is the canonical mission id: it is the id the queue,
+    // the supervisor, the checkpoints and the scheduler already agree on, so
+    // every other subsystem can be joined to this mission by carrying it.
+    return {id:r.id,missionId:r.id,manifest,reviewHash:r.review_hash,state:r.state,createdAt:r.created_at,updatedAt:r.updated_at,expiresAt:r.expires_at,leaseUntil:r.lease_until,approvedAt:r.approved_at,dispatchedAt:r.dispatched_at,result,error:r.error,fence:r.fence,attempts:r.attempts,nextAttemptAt:r.next_attempt_at};
   }
   function scope(ownerInput){
    open();if(!scopeOK(ownerInput))deny('INVALID_QUEUE_SCOPE');const owner=structuredClone(ownerInput);

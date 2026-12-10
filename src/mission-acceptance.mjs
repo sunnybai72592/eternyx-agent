@@ -67,6 +67,9 @@ import { openObjectiveQueue } from './objective-queue.mjs';
 import { openAuditChain } from './audit-chain.mjs';
 import { openInferenceGateway } from './inference-gateway.mjs';
 import { openObservability } from './observability.mjs';
+import { openCostLedger } from './cost-ledger.mjs';
+import { createPrincipalAuthority } from './principal.mjs';
+import { scopeFromPrincipal, reconcileMissionCost, canonicalMissionIdFor } from './mission-identity.mjs';
 import { superviseNext } from './objective-supervisor.mjs';
 import { createAgentAuthorizer } from './agent-authorization.mjs';
 import { createAgentLoop } from './agent-loop.mjs';
@@ -97,6 +100,15 @@ export const ACCEPTANCE_MISSION = Object.freeze({
   ])
 });
 
+// The money of the acceptance.
+//
+// The planner calls cost something, even in a rehearsal: a call that costs
+// nothing proves nothing about cost accounting, because a zero can always be
+// reconciled with a zero. The fixture transport therefore declares a real
+// price, and the mission's ledger is opened with a ceiling above it.
+const MISSION_CEILING_MICRO = 100000;
+const FIXTURE_CALL_COST_MICRO = 250;
+
 // One stage of the acceptance. A stage that throws is a failed stage, never
 // an exception that escapes and takes the whole report with it: an operator
 // needs to know which stage broke, not that the report vanished.
@@ -120,14 +132,30 @@ export async function runMissionAcceptance({ dir, scope = { actor: 'release-oper
   const auditPath = join(dir, 'acceptance-audit.sqlite');
   const gatewayPath = join(dir, 'acceptance-gateway.sqlite');
   const observabilityPath = join(dir, 'acceptance-observability.sqlite');
+  const ledgerPath = join(dir, 'acceptance-ledger.sqlite');
+
+  // One identity for the whole acceptance.
+  //
+  // The scope every subsystem uses is derived from a verified principal, not
+  // from the caller's label. That is the difference between a set of stores
+  // that happen to share a tenant and one mission that happens to have
+  // several stores.
+  const authority = createPrincipalAuthority({ key, clock });
+  const issued = authority.issue({ sub: scope.actor, tenant: scope.tenant, role: 'operator', ttlMs: 600000 });
+  const principal = authority.verify(issued.token);
+  const missionScope = scopeFromPrincipal(principal);
 
   const audit = openAuditChain(auditPath, { key, clock });
-  const gateway = openInferenceGateway(gatewayPath, { mode: 'offline-review', scope, clock });
-  const observability = openObservability(observabilityPath, { mode: 'offline-rehearsal', scope, clock });
+  const ledger = openCostLedger(ledgerPath, { clock });
+  // The gateway settles the mission's ledger itself, so a model call that
+  // spends money cannot exist outside the mission that spent it.
+  const gateway = openInferenceGateway(gatewayPath, { mode: 'offline-review', scope: missionScope, clock, ledger });
+  const observability = openObservability(observabilityPath, { mode: 'offline-rehearsal', scope: missionScope, clock });
   const store = openObjectiveQueue(queuePath, { mode: 'local-rehearsal', clock });
-  const queue = store.scope(scope);
+  const queue = store.scope(missionScope);
 
   let objectiveId = null;
+  let missionId = null;
   let gatewayCalls = 0;
   let spentMicro = 0;
   let plannerCalls = 0;
@@ -140,6 +168,9 @@ export async function runMissionAcceptance({ dir, scope = { actor: 'release-oper
     stages.push(await stage('intake-and-review', () => {
       const record = queue.submit({ eventId: 'acceptance-mission', priority: 2, graph: { objective: ACCEPTANCE_MISSION.objective, tasks: ACCEPTANCE_MISSION.tasks.map(task => ({ ...task })) } });
       objectiveId = record.id;
+      // The canonical mission id is the durable objective id: it is the id
+      // every other subsystem can be joined on.
+      missionId = canonicalMissionIdFor(record.id);
       if (record.state !== 'awaiting_review') deny('ACCEPTANCE_NOT_AWAITING_REVIEW');
       // A mission is not runnable before a human looked at it.
       let refused = false;
@@ -151,8 +182,12 @@ export async function runMissionAcceptance({ dir, scope = { actor: 'release-oper
       if (!refused) deny('ACCEPTANCE_APPROVAL_NOT_REQUIRED');
       const approved = queue.approve({ id: record.id, reviewHash: record.reviewHash, confirmation: 'APPROVE ' + record.reviewHash });
       if (approved.state !== 'approved') deny('ACCEPTANCE_NOT_APPROVED');
-      audit.append(scope, 'mission.accepted', { objectiveId: record.id, reviewHash: record.reviewHash });
-      return { objectiveId: record.id, reviewHash: record.reviewHash, state: approved.state };
+      // The mission's money is opened and reserved before any billable work
+      // happens, under the same mission id the rest of the run will use.
+      ledger.openMission(missionScope, missionId, MISSION_CEILING_MICRO);
+      ledger.reserve(missionScope, missionId, MISSION_CEILING_MICRO);
+      audit.append(missionScope, 'mission.accepted', { objectiveId: record.id, reviewHash: record.reviewHash }, { missionId });
+      return { objectiveId: record.id, missionId, reviewHash: record.reviewHash, state: approved.state };
     }));
 
     stages.push(await stage('supervised-durable-execution', async () => {
@@ -162,7 +197,7 @@ export async function runMissionAcceptance({ dir, scope = { actor: 'release-oper
       if (!Array.isArray(settled.result.tasks) || settled.result.tasks.length !== ACCEPTANCE_MISSION.tasks.length) deny('ACCEPTANCE_TASK_COUNT');
       const checkpoints = queue.checkpoints(objectiveId).map(entry => entry.taskId);
       if (checkpoints.join(',') !== 'ledger-a,ledger-b') deny('ACCEPTANCE_CHECKPOINTS');
-      audit.append(scope, 'mission.executed', { objectiveId, tasks: checkpoints, peakWorkers: settled.result.peakWorkers });
+      audit.append(missionScope, 'mission.executed', { objectiveId, tasks: checkpoints, peakWorkers: settled.result.peakWorkers }, { missionId });
       return { state: settled.state, tasks: checkpoints, peakWorkers: settled.result.peakWorkers };
     }));
 
@@ -172,7 +207,7 @@ export async function runMissionAcceptance({ dir, scope = { actor: 'release-oper
       for (const boundary of report.boundaries) {
         if (!boundary.hostileWithheld || !boundary.ordinaryAdmitted) deny('ACCEPTANCE_BOUNDARY_LEAK');
       }
-      audit.append(scope, 'mission.boundaries', { boundaries: report.boundaries.map(boundary => boundary.id) });
+      audit.append(missionScope, 'mission.boundaries', { boundaries: report.boundaries.map(boundary => boundary.id) }, { missionId });
       return { boundaries: report.boundaries.map(boundary => boundary.id) };
     }));
 
@@ -196,7 +231,7 @@ export async function runMissionAcceptance({ dir, scope = { actor: 'release-oper
         model: 'acceptance-fixture-v1',
         digest: sha('acceptance-fixture-v1'),
         locality: 'local',
-        costMicroUsd: 0,
+        costMicroUsd: FIXTURE_CALL_COST_MICRO,
         adapter
       });
       gateway.route('planning', 'acceptance-fixture');
@@ -208,6 +243,9 @@ export async function runMissionAcceptance({ dir, scope = { actor: 'release-oper
         maxTokens: 512,
         maxCalls: 8,
         allowedTools: ['math.sum'],
+        // The planner's calls belong to this mission, so the money they spend
+        // is joinable with the mission that spent it.
+        missionId,
         validateTool: (name, args) => {
           try {
             const receipt = runVerifiedTool(name, args, 'validate');
@@ -251,7 +289,7 @@ export async function runMissionAcceptance({ dir, scope = { actor: 'release-oper
           return { text: '', toolCalls: [{ id: 'call_1', name: plan.plan.tool.name, arguments: plan.plan.tool.arguments }] };
         }
       };
-      const verifier = createObjectiveVerifier({ mode: 'offline-rehearsal', scope, adjudicator: createToolEvidenceAdjudicator(), maxAdjudications: 4, clock });
+      const verifier = createObjectiveVerifier({ mode: 'offline-rehearsal', scope: missionScope, adjudicator: createToolEvidenceAdjudicator(), maxAdjudications: 4, clock });
       const loop = createAgentLoop({
         transport,
         authorizer: createAgentAuthorizer({ clock }),
@@ -278,19 +316,80 @@ export async function runMissionAcceptance({ dir, scope = { actor: 'release-oper
       if (calls.some(call => call.state !== 'settled')) deny('ACCEPTANCE_GATEWAY_CALL_NOT_SETTLED');
       if (!gateway.verify().valid) deny('ACCEPTANCE_GATEWAY_CHAIN');
 
-      audit.append(scope, 'mission.planned', { objectiveId, plannerCalls, gatewayCalls, spentMicro, quarantined, admitted });
+      audit.append(missionScope, 'mission.planned', { objectiveId, plannerCalls, gatewayCalls, spentMicro, quarantined, admitted }, { missionId });
       return { plannerCalls, gatewayCalls, spentMicro, quarantined, admitted, verification: run.verification.state, verdict: run.verification.verificationHash };
+    }));
+
+    // One mission, one identity, one ledger.
+    //
+    // Every subsystem above was correct on its own, and none of them could be
+    // joined back to the same mission: the gateway's money had no mission id,
+    // the ledger had one, and the audit chain carried a mission id only as a
+    // convention inside a free-form payload. This stage is the join, and it
+    // is checked by making the join falsifiable: a call that belongs to
+    // another mission must not land in this mission's books.
+    stages.push(await stage('one-mission-one-identity-one-ledger', async () => {
+      // The mission's two books are joined and compared to the micro-dollar.
+      const report = reconcileMissionCost({ ledger, gateway, scope: missionScope, missionId });
+      if (!report.missionOpen) deny('ACCEPTANCE_MISSION_NOT_OPEN');
+      if (report.gatewaySpentMicro <= 0) deny('ACCEPTANCE_MISSION_SPEND_MISSING');
+      if (report.ledgerSettledMicro !== report.gatewaySpentMicro) deny('ACCEPTANCE_COST_NOT_RECONCILED');
+      if (!report.reconciled) deny('ACCEPTANCE_COST_NOT_RECONCILED');
+      if (report.differenceMicro !== 0) deny('ACCEPTANCE_COST_NOT_RECONCILED');
+
+      // A call that belongs to another mission is money the tenant spent and
+      // this mission did not. If the join were by tenant rather than by
+      // mission, the two would be indistinguishable.
+      ledger.openMission(missionScope, 'another-mission', 1000);
+      ledger.reserve(missionScope, 'another-mission', 1000);
+      await gateway.complete({
+        purpose: 'planning',
+        sensitivity: 'internal',
+        payload: { system: 'probe', messages: [{ role: 'user', content: 'another mission' }] },
+        maxTokens: 64,
+        callCostMicroUsd: FIXTURE_CALL_COST_MICRO,
+        missionId: 'another-mission'
+      });
+      if (gateway.missionSpend(missionId) !== report.gatewaySpentMicro) deny('ACCEPTANCE_MISSION_SPEND_LEAKED');
+      if (gateway.missionSpend('another-mission') !== FIXTURE_CALL_COST_MICRO) deny('ACCEPTANCE_MISSION_SPEND_MISSING');
+      if (gateway.status().spentMicro !== report.gatewaySpentMicro + FIXTURE_CALL_COST_MICRO) deny('ACCEPTANCE_TENANT_SPEND_MISMATCH');
+      const other = ledger.state(missionScope, 'another-mission');
+      if (other.settledMicro !== FIXTURE_CALL_COST_MICRO) deny('ACCEPTANCE_OTHER_MISSION_NOT_CHARGED');
+      // The tenant's two books agree in total as well as per mission.
+      if (ledger.totals(missionScope).spentMicro !== gateway.status().spentMicro) deny('ACCEPTANCE_TENANT_LEDGER_MISMATCH');
+
+      // The same id is on the audit chain's own column, not only inside a
+      // payload, so the entries of this mission are a query rather than a
+      // convention.
+      const entries = audit.missionEntries(missionId);
+      if (entries.length < 4) deny('ACCEPTANCE_AUDIT_MISSION_MISSING');
+      if (entries.some(entry => entry.missionId !== missionId)) deny('ACCEPTANCE_AUDIT_MISSION_MISMATCH');
+      if (entries.some(entry => entry.actor !== missionScope.actor || entry.tenant !== missionScope.tenant)) deny('ACCEPTANCE_AUDIT_IDENTITY_MISMATCH');
+
+      // The mission's ledger still has headroom, so the reconciliation is not
+      // the result of a mission that spent everything it was allowed.
+      const settled = ledger.state(missionScope, missionId);
+      if (settled.reservedMicro + settled.settledMicro > settled.ceilingMicro) deny('ACCEPTANCE_LEDGER_OVER_CEILING');
+      audit.append(missionScope, 'mission.settled', { missionId, spentMicro: settled.settledMicro }, { missionId });
+      return {
+        missionId,
+        ledgerSettledMicro: report.ledgerSettledMicro,
+        gatewaySpentMicro: report.gatewaySpentMicro,
+        differenceMicro: report.differenceMicro,
+        otherMissionSpentMicro: gateway.missionSpend('another-mission'),
+        auditEntries: entries.length
+      };
     }));
 
     // The run is finished before the chain is checked, so the chain proves
     // that the mission reached its end and not merely that it started.
-    audit.append(scope, 'mission.finished', { objectiveId, externalActions: false });
+    audit.append(missionScope, 'mission.finished', { objectiveId, externalActions: false }, { missionId });
 
     stages.push(await stage('audit-chain-recomputes', () => {
       const report = audit.verify();
       if (!report.valid) deny('ACCEPTANCE_AUDIT_INVALID');
       const events = audit.entries(scope, 100).map(entry => entry.event);
-      for (const expected of ['mission.accepted', 'mission.boundaries', 'mission.executed', 'mission.finished', 'mission.planned']) {
+      for (const expected of ['mission.accepted', 'mission.boundaries', 'mission.executed', 'mission.finished', 'mission.planned', 'mission.settled']) {
         if (!events.includes(expected)) deny('ACCEPTANCE_AUDIT_EVENT_MISSING');
       }
       return { entries: report.entries, events };
@@ -310,6 +409,7 @@ export async function runMissionAcceptance({ dir, scope = { actor: 'release-oper
           ETERNYX_QUEUE_PATH: queuePath,
           ETERNYX_INFERENCE_GATEWAY_PATH: gatewayPath,
           ETERNYX_AUDIT_CHAIN_PATH: auditPath,
+          ETERNYX_COST_LEDGER_PATH: ledgerPath,
           ETERNYX_OBSERVABILITY_PATH: observabilityPath
         },
         scope, key, clock
@@ -338,6 +438,8 @@ export async function runMissionAcceptance({ dir, scope = { actor: 'release-oper
     try { store.close(); } catch { /* a live claim keeps the store open */ }
     try { gateway.close(); } catch { /* already closed */ }
     try { observability.close(); } catch { /* already closed */ }
+    try { ledger.close(); } catch { /* already closed */ }
+    try { authority.close(); } catch { /* already closed */ }
     audit.close();
   }
 
@@ -348,6 +450,7 @@ export async function runMissionAcceptance({ dir, scope = { actor: 'release-oper
     stages,
     evidence: {
       objectiveId,
+      missionId,
       plannerCalls,
       gatewayCalls,
       spentMicro,
@@ -474,7 +577,7 @@ export async function runMissionRecoveryDrill({ dir, scope = { actor: 'owner', t
     if (await queue.dispatchNext() !== null) deny('DRILL_RAN_WITHOUT_REVIEW');
 
     // The audit chain records the interruption honestly.
-    audit.append(scope, 'mission.interrupted', { objectiveId, reason: 'HOST_KILLED' });
+    audit.append(scope, 'mission.interrupted', { objectiveId, reason: 'HOST_KILLED' }, { missionId: objectiveId });
 
     // An incident is opened against the objective that is actually broken.
     const incident = observability.declare({ title: 'Mission interrupted by host loss', severity: 'sev2', sloId: 'mission.success-rate' });
@@ -525,7 +628,7 @@ export async function runMissionRecoveryDrill({ dir, scope = { actor: 'owner', t
     const resumed = queue.resume({ id: objectiveId, reviewHash, confirmation: 'RESUME ' + reviewHash, fence: expired.fence, checkpointHash });
     if (resumed.state !== 'approved') deny('DRILL_RESUME_NOT_APPROVED');
     resumedState = resumed.state;
-    audit.append(scope, 'mission.resumed', { objectiveId, fence: expired.fence, checkpointHash });
+    audit.append(scope, 'mission.resumed', { objectiveId, fence: expired.fence, checkpointHash }, { missionId: objectiveId });
 
     // The remaining work runs exactly once. The task that was already
     // verified keeps the thread that verified it, so a re-execution would

@@ -34,7 +34,7 @@ import { lstatSync } from 'node:fs';
 // The gateway owns the *policy around* a call. It does not own the wire
 // format: a transport is anything with a `complete(request)` method that
 // returns a neutral turn, exactly as the agent loop already expects.
-const APP = 1163152768, SCHEMA = 1, GENESIS = '0'.repeat(64), DAY = 86400000;
+const APP = 1163152768, SCHEMA = 2, GENESIS = '0'.repeat(64), DAY = 86400000;
 const deny = code => { throw Error(code); };
 const exact = (v, keys) => v !== null && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
 const label = v => typeof v === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(v);
@@ -42,6 +42,7 @@ const label = v => typeof v === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(v);
 // its own grammar. It is still not a path and not a command.
 const modelName = v => typeof v === 'string' && /^[A-Za-z0-9._:@-]{1,64}$/.test(v);
 const integer = (v, min, max) => Number.isSafeInteger(v) && v >= min && v <= max;
+const missionIdOK = v => typeof v === 'string' && v.length >= 1 && v.length <= 64 && /^[A-Za-z0-9_-]+$/.test(v);
 const sha = v => createHash('sha256').update(v).digest('hex');
 const hash = v => createHash('sha256').update(JSON.stringify(v)).digest('hex');
 
@@ -71,11 +72,20 @@ function normalizeUsage(usage) {
   return { ...usage };
 }
 
-export function openInferenceGateway(path, { mode = 'locked', scope, clock = Date.now } = {}) {
+export function openInferenceGateway(path, { mode = 'locked', scope, clock = Date.now, ledger = null } = {}) {
   if (mode !== 'offline-review') deny('GATEWAY_LOCKED');
   if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) deny('INVALID_GATEWAY_CONFIG');
   if (!exact(scope, ['actor', 'tenant']) || !Object.values(scope).every(label)) deny('INVALID_GATEWAY_SCOPE');
   if (typeof clock !== 'function') deny('INVALID_GATEWAY_CLOCK');
+  // The gateway may settle a mission's ledger directly.
+  //
+  // Before this, a model call could spend money and appear in no mission's
+  // books at all: the gateway knew the tenant's daily ceiling, but it had no
+  // notion of which mission a call belonged to, so the money was unattributable
+  // below the tenant. With a ledger attached, a call that names a mission is
+  // charged to that mission at the moment it settles, and a call whose
+  // mission cannot pay is refused rather than spent.
+  if (ledger !== null && (typeof ledger !== 'object' || typeof ledger.charge !== 'function')) deny('INVALID_GATEWAY_LEDGER');
   const owner = { actor: scope.actor, tenant: scope.tenant };
   try { if (!lstatSync(path).isFile()) deny('INVALID_GATEWAY_PATH'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   const db = new DatabaseSync(path, { allowExtension: false, enableDoubleQuotedStringLiterals: false });
@@ -91,12 +101,17 @@ export function openInferenceGateway(path, { mode = 'locked', scope, clock = Dat
         db.exec("CREATE TABLE gateway_meta(id INTEGER PRIMARY KEY CHECK(id=1),scope TEXT NOT NULL,last_ms INTEGER NOT NULL,head_hash TEXT NOT NULL) STRICT; INSERT INTO gateway_meta VALUES(1,'" + JSON.stringify(owner) + "',0,'" + GENESIS + "');" +
           "CREATE TABLE transports(id TEXT PRIMARY KEY,provider TEXT NOT NULL,model TEXT NOT NULL,digest TEXT NOT NULL,locality TEXT NOT NULL CHECK(locality IN ('local','remote')),cost_micro INTEGER NOT NULL CHECK(cost_micro>=0),enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),registered_at INTEGER NOT NULL) STRICT;" +
           "CREATE TABLE routes(purpose TEXT PRIMARY KEY,transport_id TEXT NOT NULL) STRICT;" +
-          "CREATE TABLE calls(id TEXT PRIMARY KEY,purpose TEXT NOT NULL,transport_id TEXT NOT NULL,provider TEXT NOT NULL,model TEXT NOT NULL,digest TEXT NOT NULL,locality TEXT NOT NULL,sensitivity TEXT NOT NULL,request_hash TEXT NOT NULL,response_hash TEXT,usage TEXT,cost_micro INTEGER NOT NULL CHECK(cost_micro>=0),state TEXT NOT NULL CHECK(state IN ('settled','refused','failed')),reason TEXT,at INTEGER NOT NULL) STRICT;" +
+          "CREATE TABLE calls(id TEXT PRIMARY KEY,mission_id TEXT,purpose TEXT NOT NULL,transport_id TEXT NOT NULL,provider TEXT NOT NULL,model TEXT NOT NULL,digest TEXT NOT NULL,locality TEXT NOT NULL,sensitivity TEXT NOT NULL,request_hash TEXT NOT NULL,response_hash TEXT,usage TEXT,cost_micro INTEGER NOT NULL CHECK(cost_micro>=0),state TEXT NOT NULL CHECK(state IN ('settled','refused','failed')),reason TEXT,at INTEGER NOT NULL) STRICT;" +
           "CREATE TABLE budget(id INTEGER PRIMARY KEY CHECK(id=1),day INTEGER NOT NULL,spent_micro INTEGER NOT NULL CHECK(spent_micro>=0)) STRICT;" +
           "CREATE TABLE gateway_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,kind TEXT NOT NULL,subject TEXT NOT NULL,event TEXT NOT NULL,detail TEXT NOT NULL,payload_hash TEXT NOT NULL,prev_hash TEXT NOT NULL,entry_hash TEXT NOT NULL) STRICT;" +
           "CREATE TRIGGER gateway_event_no_update BEFORE UPDATE ON gateway_events BEGIN SELECT RAISE(ABORT,'GATEWAY_APPEND_ONLY'); END;" +
           "CREATE TRIGGER gateway_event_no_delete BEFORE DELETE ON gateway_events BEGIN SELECT RAISE(ABORT,'GATEWAY_APPEND_ONLY'); END;" +
           'PRAGMA application_id=' + APP + '; PRAGMA user_version=' + SCHEMA + ';');
+      } else if (app === APP && version === 1) {
+        // Schema 2 adds the mission column to a call record. A call written
+        // under schema 1 keeps its null mission id and its recorded cost, so
+        // the history of what was spent stays intact.
+        db.exec('ALTER TABLE calls ADD COLUMN mission_id TEXT; PRAGMA user_version=2;');
       } else if (app !== APP || version !== SCHEMA) deny('UNSUPPORTED_GATEWAY_SCHEMA');
       const m = db.prepare('SELECT scope FROM gateway_meta WHERE id=1').get();
       if (!m || m.scope !== JSON.stringify(owner)) deny('GATEWAY_SCOPE_DENIED');
@@ -209,12 +224,20 @@ export function openInferenceGateway(path, { mode = 'locked', scope, clock = Dat
   // transport's own reported usage. A refused request is still recorded, so
   // the log shows the attempt and the reason, not a silent gap.
   async function complete(request) {
-    if (!exact(request, ['purpose', 'sensitivity', 'payload', 'maxTokens', 'callCostMicroUsd'])) deny('INVALID_INFERENCE_REQUEST');
+    const keys = Object.keys(request ?? {});
+    const optional = ['missionId'];
+    if (!keys.every(k => k === 'purpose' || k === 'sensitivity' || k === 'payload' || k === 'maxTokens' || k === 'callCostMicroUsd' || optional.includes(k))) deny('INVALID_INFERENCE_REQUEST');
+    if (!exact(request, ['purpose', 'sensitivity', 'payload', 'maxTokens', 'callCostMicroUsd']) && !exact(request, ['purpose', 'sensitivity', 'payload', 'maxTokens', 'callCostMicroUsd', 'missionId'])) deny('INVALID_INFERENCE_REQUEST');
     if (!PURPOSES.includes(request.purpose)) deny('INVALID_INFERENCE_PURPOSE');
     if (!SENSITIVITIES.includes(request.sensitivity)) deny('INVALID_INFERENCE_SENSITIVITY');
     if (!integer(request.maxTokens, 1, 8192)) deny('INVALID_INFERENCE_REQUEST');
     if (!integer(request.callCostMicroUsd, 0, 1000000000)) deny('INVALID_INFERENCE_COST');
     if (request.payload === null || typeof request.payload !== 'object') deny('INVALID_INFERENCE_PAYLOAD');
+    // A call may name the mission it belongs to. The name is a label, not an
+    // authority: it does not grant anything, it only makes the money that
+    // this call spends joinable with the mission that spent it.
+    const missionId = Object.hasOwn(request, 'missionId') ? request.missionId : null;
+    if (missionId !== null && !missionIdOK(missionId)) deny('INVALID_MISSION_ID');
     const row = transportFor(request.purpose);
     const requestHash = hash(request.payload);
 
@@ -222,9 +245,9 @@ export function openInferenceGateway(path, { mode = 'locked', scope, clock = Dat
       const id = randomUUID();
       tx(() => {
         const t = now();
-        db.prepare('INSERT INTO calls(id,purpose,transport_id,provider,model,digest,locality,sensitivity,request_hash,response_hash,usage,cost_micro,state,reason,at) VALUES(?,?,?,?,?,?,?,?,?,NULL,NULL,0,\'refused\',?,?)')
-          .run(id, request.purpose, row.id, row.provider, row.model, row.digest, row.locality, request.sensitivity, requestHash, 'SENSITIVITY_EXCEEDS_LOCALITY', t);
-        appendEvent('call', id, 'refused', { purpose: request.purpose, transportId: row.id, reason: 'SENSITIVITY_EXCEEDS_LOCALITY' });
+        db.prepare('INSERT INTO calls(id,mission_id,purpose,transport_id,provider,model,digest,locality,sensitivity,request_hash,response_hash,usage,cost_micro,state,reason,at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL,NULL,0,\'refused\',?,?)')
+          .run(id, missionId, request.purpose, row.id, row.provider, row.model, row.digest, row.locality, request.sensitivity, requestHash, 'SENSITIVITY_EXCEEDS_LOCALITY', t);
+        appendEvent('call', id, 'refused', { purpose: request.purpose, transportId: row.id, missionId, reason: 'SENSITIVITY_EXCEEDS_LOCALITY' });
       });
       deny('SENSITIVITY_EXCEEDS_LOCALITY');
     }
@@ -241,9 +264,9 @@ export function openInferenceGateway(path, { mode = 'locked', scope, clock = Dat
     const dailyCeiling = dailyCeilingMicro();
     if (state.spentMicro + row.cost_micro > dailyCeiling) {
       tx(() => {
-        db.prepare('INSERT INTO calls(id,purpose,transport_id,provider,model,digest,locality,sensitivity,request_hash,response_hash,usage,cost_micro,state,reason,at) VALUES(?,?,?,?,?,?,?,?,?,NULL,NULL,0,\'refused\',?,?)')
-          .run(randomUUID(), request.purpose, row.id, row.provider, row.model, row.digest, row.locality, request.sensitivity, requestHash, 'DAILY_BUDGET_EXCEEDED', t);
-        appendEvent('call', request.purpose, 'refused', { reason: 'DAILY_BUDGET_EXCEEDED' });
+        db.prepare('INSERT INTO calls(id,mission_id,purpose,transport_id,provider,model,digest,locality,sensitivity,request_hash,response_hash,usage,cost_micro,state,reason,at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL,NULL,0,\'refused\',?,?)')
+          .run(randomUUID(), missionId, request.purpose, row.id, row.provider, row.model, row.digest, row.locality, request.sensitivity, requestHash, 'DAILY_BUDGET_EXCEEDED', t);
+        appendEvent('call', request.purpose, 'refused', { missionId, reason: 'DAILY_BUDGET_EXCEEDED' });
       });
       deny('DAILY_BUDGET_EXCEEDED');
     }
@@ -259,23 +282,46 @@ export function openInferenceGateway(path, { mode = 'locked', scope, clock = Dat
       const reason = e instanceof Error ? e.message : 'TRANSPORT_FAILED';
       const id = randomUUID();
       tx(() => {
-        db.prepare('INSERT INTO calls(id,purpose,transport_id,provider,model,digest,locality,sensitivity,request_hash,response_hash,usage,cost_micro,state,reason,at) VALUES(?,?,?,?,?,?,?,?,?,NULL,NULL,0,\'failed\',?,?)')
-          .run(id, request.purpose, row.id, row.provider, row.model, row.digest, row.locality, request.sensitivity, requestHash, reason.slice(0, 128), now());
-        appendEvent('call', id, 'failed', { reason: reason.slice(0, 128) });
+        db.prepare('INSERT INTO calls(id,mission_id,purpose,transport_id,provider,model,digest,locality,sensitivity,request_hash,response_hash,usage,cost_micro,state,reason,at) VALUES(?,?,?,?,?,?,?,?,?,?,NULL,NULL,0,\'failed\',?,?)')
+          .run(id, missionId, request.purpose, row.id, row.provider, row.model, row.digest, row.locality, request.sensitivity, requestHash, reason.slice(0, 128), now());
+        appendEvent('call', id, 'failed', { missionId, reason: reason.slice(0, 128) });
       });
       throw e;
     }
 
     const responseHash = hash(turn);
     const id = randomUUID();
+    // The mission pays for the call that was made on its behalf.
+    //
+    // The charge happens before the call is recorded as settled, and a call
+    // whose mission cannot pay is refused. Money that was already spent at
+    // the provider is still shown in the tenant's daily spend and in the
+    // call record, because a discrepancy the operator cannot see is worse
+    // than one they can.
+    if (missionId !== null && ledger !== null) {
+      try {
+        ledger.charge(owner, missionId, row.cost_micro);
+      } catch (caught) {
+        const reason = caught instanceof Error ? caught.message : 'LEDGER_DENIED';
+        tx(() => {
+          const at = now();
+          db.prepare('INSERT INTO calls(id,mission_id,purpose,transport_id,provider,model,digest,locality,sensitivity,request_hash,response_hash,usage,cost_micro,state,reason,at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,\'failed\',?,?)')
+            .run(id, missionId, request.purpose, row.id, row.provider, row.model, row.digest, row.locality, request.sensitivity, requestHash, responseHash, JSON.stringify(usage), row.cost_micro, 'MISSION_LEDGER_DENIED', at);
+          spendMicro(at, row.cost_micro);
+          appendEvent('call', id, 'failed', { missionId, reason: 'MISSION_LEDGER_DENIED', detail: reason.slice(0, 128) });
+        });
+        deny('MISSION_LEDGER_DENIED');
+      }
+    }
     return tx(() => {
       const at = now();
-      db.prepare('INSERT INTO calls(id,purpose,transport_id,provider,model,digest,locality,sensitivity,request_hash,response_hash,usage,cost_micro,state,reason,at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,\'settled\',NULL,?)')
-        .run(id, request.purpose, row.id, row.provider, row.model, row.digest, row.locality, request.sensitivity, requestHash, responseHash, JSON.stringify(usage), row.cost_micro, at);
+      db.prepare('INSERT INTO calls(id,mission_id,purpose,transport_id,provider,model,digest,locality,sensitivity,request_hash,response_hash,usage,cost_micro,state,reason,at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,\'settled\',NULL,?)')
+        .run(id, missionId, request.purpose, row.id, row.provider, row.model, row.digest, row.locality, request.sensitivity, requestHash, responseHash, JSON.stringify(usage), row.cost_micro, at);
       spendMicro(at, row.cost_micro);
-      appendEvent('call', id, 'settled', { purpose: request.purpose, transportId: row.id, costMicroUsd: row.cost_micro, totalTokens: usage.totalTokens });
+      appendEvent('call', id, 'settled', { purpose: request.purpose, transportId: row.id, missionId, costMicroUsd: row.cost_micro, totalTokens: usage.totalTokens });
       return {
         id,
+        missionId,
         purpose: request.purpose,
         transportId: row.id,
         provider: row.provider,
@@ -352,7 +398,30 @@ export function openInferenceGateway(path, { mode = 'locked', scope, clock = Dat
   function calls(limit = 100) {
     if (!integer(limit, 1, 1000)) deny('INVALID_GATEWAY_LIMIT');
     return tx(() => db.prepare('SELECT * FROM calls ORDER BY at DESC, id LIMIT ?').all(limit).map(r => ({
-      id: r.id, purpose: r.purpose, transportId: r.transport_id, provider: r.provider, model: r.model, digest: r.digest,
+      id: r.id, missionId: r.mission_id ?? null, purpose: r.purpose, transportId: r.transport_id, provider: r.provider, model: r.model, digest: r.digest,
+      locality: r.locality, sensitivity: r.sensitivity, requestHash: r.request_hash, responseHash: r.response_hash,
+      usage: r.usage ? JSON.parse(r.usage) : null, costMicroUsd: r.cost_micro, state: r.state, reason: r.reason, at: r.at
+    })));
+  }
+
+  // What one mission spent at this gateway.
+  //
+  // This is the money half of a mission's cost. Before it existed, a model
+  // call could spend real money and appear in no mission's ledger at all,
+  // because the gateway had no notion of which mission a call belonged to.
+  // Only settled calls count: a refused or failed call never reached a
+  // transport and therefore never cost anything.
+  function missionSpend(missionId) {
+    if (!missionIdOK(missionId)) deny('INVALID_MISSION_ID');
+    return db.prepare("SELECT coalesce(sum(cost_micro),0) AS spent FROM calls WHERE mission_id=? AND state='settled'").get(missionId).spent;
+  }
+
+  // The calls of one mission, in the order they happened.
+  function missionCalls(missionId, limit = 100) {
+    if (!missionIdOK(missionId)) deny('INVALID_MISSION_ID');
+    if (!integer(limit, 1, 1000)) deny('INVALID_GATEWAY_LIMIT');
+    return tx(() => db.prepare('SELECT * FROM calls WHERE mission_id=? ORDER BY at, id LIMIT ?').all(missionId, limit).map(r => ({
+      id: r.id, missionId: r.mission_id ?? null, purpose: r.purpose, transportId: r.transport_id, provider: r.provider, model: r.model, digest: r.digest,
       locality: r.locality, sensitivity: r.sensitivity, requestHash: r.request_hash, responseHash: r.response_hash,
       usage: r.usage ? JSON.parse(r.usage) : null, costMicroUsd: r.cost_micro, state: r.state, reason: r.reason, at: r.at
     })));
@@ -380,5 +449,5 @@ export function openInferenceGateway(path, { mode = 'locked', scope, clock = Dat
   }
 
   function close() { if (!closed) { db.close(); closed = true; } }
-  return Object.freeze({ registerTransport, disableTransport, route, complete, setDailyCeiling, status, summary, calls, events, verify, close });
+  return Object.freeze({ registerTransport, disableTransport, route, complete, setDailyCeiling, status, summary, calls, missionCalls, missionSpend, events, verify, close });
 }

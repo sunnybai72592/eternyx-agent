@@ -28,9 +28,10 @@ export const PLANNER_SYSTEM = [
 // and the verifier still owns the verdict. It also cannot invent a tool: a
 // proposed tool that the operator did not allow stops the run rather than
 // being attempted.
-export function createGovernedPlanner({ gateway, purpose = 'planning', sensitivity = 'internal', maxTokens = 1024, maxCalls = 16, allowedTools = [], validateTool = null, context = null, clock = Date.now } = {}) {
+export function createGovernedPlanner({ gateway, purpose = 'planning', sensitivity = 'internal', maxTokens = 1024, maxCalls = 16, allowedTools = [], validateTool = null, context = null, clock = Date.now, missionId = null } = {}) {
   if (!gateway || typeof gateway.complete !== 'function' || typeof gateway.status !== 'function') deny('INVALID_PLANNER_GATEWAY');
   if (typeof purpose !== 'string' || typeof sensitivity !== 'string') deny('INVALID_PLANNER_CONFIG');
+  if (missionId !== null && (typeof missionId !== 'string' || missionId.length < 1 || missionId.length > 64 || !/^[A-Za-z0-9_-]+$/.test(missionId))) deny('INVALID_PLANNER_CONFIG');
   if (!Number.isInteger(maxTokens) || maxTokens < 16 || maxTokens > 8192) deny('INVALID_PLANNER_CONFIG');
   if (!Number.isInteger(maxCalls) || maxCalls < 1 || maxCalls > 64) deny('INVALID_PLANNER_CONFIG');
   if (!Array.isArray(allowedTools) || allowedTools.length > 32 || !allowedTools.every(label)) deny('INVALID_PLANNER_CONFIG');
@@ -90,12 +91,15 @@ export function createGovernedPlanner({ gateway, purpose = 'planning', sensitivi
     };
 
     calls += 1;
+    // The planner's call belongs to a mission, so the money it spends can be
+    // joined back to the mission that spent it.
     const settled = await gateway.complete({
       purpose,
       sensitivity,
       payload,
       maxTokens,
-      callCostMicroUsd: route.costMicroUsd
+      callCostMicroUsd: route.costMicroUsd,
+      ...(missionId === null ? {} : { missionId })
     });
 
     const turn = settled.turn;
