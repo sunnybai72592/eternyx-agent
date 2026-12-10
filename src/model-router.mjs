@@ -41,7 +41,12 @@ export function createModelRouter({mode='locked',providers,routes,maxCalls=32,ma
    // Never retry, switch providers or report a late reply as successful.
    const timeout=Symbol('router deadline');
    let timer;
-   const pending=Promise.resolve().then(()=>{if(closed)deny('MODEL_ROUTER_CLOSED');return p.generate(input);}).finally(()=>{active--;p.active--;});
+   // Preserve immediate provider dispatch: existing cancellation callers
+   // may signal an already-running adapter as soon as generate returns.
+   let work;
+   try{work=Promise.resolve(p.generate(input));}
+   catch(error){work=Promise.reject(error);}
+   const pending=work.finally(()=>{active--;p.active--;});
    const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>reject(timeout),maxDurationMs);});
    try{
     const result=await Promise.race([pending,deadline]);
