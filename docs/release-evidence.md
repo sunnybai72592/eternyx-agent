@@ -699,3 +699,26 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   The canonical project was not touched, the Agent's runtime still does not
   talk to either database, and hosted authentication, backups and recovery
   remain unproven.
+- **Hosted authentication, bound to a real identity.** The hosted acceptances
+  referenced owner ids that no real account held, so the identities they
+  proved against were a fixture and the isolation they showed was a
+  property of that fixture. `src/hosted-authentication.mjs` provisions two
+  real identities in the canonical project's own user table, signs one of
+  them in through the platform's authentication API with the publishable key,
+  validates the returned token with the identity gateway, and proves that
+  the platform's row level security binds to that signed identity: the owner
+  sees its own profile, another owner's profile is invisible, a forged write
+  is refused by the policy rather than by a missing grant, and a session
+  with no claims sees nothing. `db/supervised-acceptance.sql` then passed
+  against the real owners, and the identities were removed when the run
+  ended. The platform refused the wrong password, the identity gateway
+  refused a tampered token, and the first failure was read out of the
+  platform's own row scan rather than guessed: a null in one of the user
+  table's token columns makes a valid account look like a broken database.
+  The release gate records the offline half as
+  `hosted-authentication-path-is-guarded-and-honest`; the gate runs offline
+  and never reaches the canonical project, so the evidence that the platform
+  was exercised lives in this record and in
+  `docs/hosted-authentication.md`. The signup, confirmation, recovery and
+  refresh paths remain unproven, and the Agent's runtime still does not talk
+  to the database.

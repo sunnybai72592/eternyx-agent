@@ -13,17 +13,28 @@
 //              and the auth schema, so no stand-in is applied and no platform
 //              object is ever created or replaced.
 //
-// The credential never reaches the command line. The connection URL is split
-// into PG* environment variables for the child process, so the password is not
-// visible in the process table and is never printed.
+// The target is identified by the project reference alone, and the transport
+// is verified against a named trust anchor. Both rules live in
+// src/hosted-connection.mjs, and the credential never reaches a command line:
+// the connection URL is split into PG* environment variables for the child
+// process, so the password is not visible in the process table and is never
+// printed.
 //
 // Every run is confirmed explicitly, and a rehearsal run refuses a Supabase
-// host while a canonical run refuses anything that is not a Supabase host.
+// host while a canonical run refuses anything that is not the dedicated
+// project.
 
 import {execFileSync} from 'node:child_process';
-import {existsSync, readdirSync, readFileSync} from 'node:fs';
+import {readdirSync} from 'node:fs';
 import {join, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import {
+  canonicalProjectRef,
+  findPsql,
+  identifyTarget,
+  redactEndpoint,
+  resolveHostedEnvironment
+} from '../src/hosted-connection.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 
@@ -31,108 +42,6 @@ export const CONFIRMATIONS = Object.freeze({
   rehearsal: 'I_CONFIRM_REHEARSAL_MIGRATIONS',
   supabase: 'I_CONFIRM_SUPABASE_MIGRATIONS'
 });
-
-// The dedicated Agent project. The canonical target is identified by this
-// reference and by nothing else, so a connection string for any other project,
-// or for a project that merely looks similar, is refused.
-export function canonicalProjectRef() {
-  const config = readFileSync(join(root, 'supabase', 'config.toml'), 'utf8');
-  const match = /project_id\s*=\s*"([a-z0-9]+)"/.exec(config);
-  if (!match) throw Error('CANONICAL_PROJECT_UNKNOWN');
-  return match[1];
-}
-
-// The trust anchors. Supabase issues the pooler certificate from its own root,
-// which is not in the operating system trust store, so that anchor travels with
-// the repository. The direct database host and the managed rehearsal database
-// are issued by a public authority and are verified against the system store.
-export const SUPABASE_ROOT_CA = 'db/ca/supabase-prod-ca-2021.crt';
-
-export function systemTrustAnchor() {
-  const candidates = [
-    '/etc/ssl/certs/ca-certificates.crt',
-    '/etc/pki/tls/certs/ca-bundle.crt',
-    '/etc/ssl/cert.pem'
-  ];
-  for (const candidate of candidates) if (existsSync(candidate)) return candidate;
-  return null;
-}
-
-// Identify the target from the connection string alone. The project reference
-// comes from the host in the direct form and from the user name in the pooled
-// form, because a pooled connection names the project it belongs to.
-export function identifyTarget(url) {
-  let parsed;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw Error('INVALID_CONNECTION_URL');
-  }
-  const host = (parsed.searchParams.get('host') || parsed.hostname || '').toLowerCase();
-  const username = decodeURIComponent(parsed.searchParams.get('user') || parsed.username || '');
-  const direct = /^db\.([a-z0-9]{10,40})\.supabase\.(co|com|in)$/.exec(host);
-  if (direct) return {kind: 'supabase-direct', host, projectRef: direct[1], pooled: false};
-  const pooled = /^[a-z0-9-]+\.pooler\.supabase\.(co|com|in)$/.exec(host);
-  if (pooled) {
-    const suffix = /\.([a-z0-9]{10,40})$/.exec(username);
-    return {kind: 'supabase-pooled', host, projectRef: suffix ? suffix[1] : null, pooled: true};
-  }
-  return {kind: 'other', host, projectRef: null, pooled: false};
-}
-
-export function findPsql() {
-  const candidates = [
-    '/usr/lib/postgresql/17/bin/psql',
-    '/usr/lib/postgresql/16/bin/psql',
-    '/usr/lib/postgresql/15/bin/psql',
-    '/usr/pgsql-17/bin/psql',
-    '/usr/local/pgsql/bin/psql',
-    '/usr/bin/psql'
-  ];
-  for (const candidate of candidates) if (existsSync(candidate)) return candidate;
-  return 'psql';
-}
-
-// Split a connection URL into PG* variables. The password becomes an
-// environment variable of the child process and never an argument.
-export function hostedConnection(url) {
-  if (typeof url !== 'string' || !/^postgres(ql)?:\/\//.test(url)) throw Error('INVALID_CONNECTION_URL');
-  let parsed;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw Error('INVALID_CONNECTION_URL');
-  }
-  const database = decodeURIComponent(parsed.pathname.replace(/^\//, ''));
-  if (!parsed.hostname && !parsed.searchParams.get('host')) throw Error('INVALID_CONNECTION_URL');
-  if (!database) throw Error('INVALID_CONNECTION_URL');
-  // libpq allows the host and the port to be given as parameters, which is how
-  // a Unix socket directory is addressed. The same convention is honoured here
-  // so a local socket instance and a managed host use one code path.
-  const host = parsed.searchParams.get('host') || parsed.hostname;
-  const port = parsed.searchParams.get('port') || parsed.port || '5432';
-  const env = {
-    PGHOST: host,
-    PGPORT: port,
-    PGUSER: decodeURIComponent(parsed.searchParams.get('user') || parsed.username || ''),
-    PGDATABASE: database,
-    PGCONNECT_TIMEOUT: '15'
-  };
-  const password = decodeURIComponent(parsed.password || parsed.searchParams.get('password') || '');
-  if (password) env.PGPASSWORD = password;
-  return {env, host, port, database};
-}
-
-// A label that is safe to print: the host and the database, never the
-// credential and never the user.
-export function redactEndpoint(url) {
-  const {host, port, database} = hostedConnection(url);
-  return host + ':' + port + '/' + database;
-}
-
-export function isSupabaseHost(host) {
-  return /\.supabase\.(co|in|com)$/.test(String(host || '')) || /\.supabase\./.test(String(host || ''));
-}
 
 export const HOSTED_VERIFICATION = Object.freeze([
   'db/hosted-preflight.sql',
@@ -174,40 +83,14 @@ export function migrationPlan(target) {
   throw Error('UNKNOWN_TARGET');
 }
 
-// The transport policy. A connection to a managed database is only accepted
-// when the server certificate is verified against a named trust anchor, so a
-// connection that cannot be verified is refused rather than downgraded. A Unix
-// socket has no network path to encrypt, and it is used only against a
-// throwaway local instance.
-export function transportPolicy({target, identification}) {
-  const policy = {sslmode: 'verify-full', sslrootcert: null, encrypted: true};
-  if (target === 'supabase') {
-    if (identification.kind === 'supabase-pooled') {
-      policy.sslrootcert = join(root, SUPABASE_ROOT_CA);
-    } else {
-      policy.sslrootcert = systemTrustAnchor();
-    }
-    if (!policy.sslrootcert || !existsSync(policy.sslrootcert)) throw Error('TLS_TRUST_ANCHOR_MISSING');
-    return policy;
-  }
-  if (String(identification.host || '').startsWith('/')) {
-    policy.sslmode = 'disable';
-    policy.encrypted = false;
-    return policy;
-  }
-  policy.sslrootcert = systemTrustAnchor();
-  if (!policy.sslrootcert) throw Error('TLS_TRUST_ANCHOR_MISSING');
-  return policy;
-}
-
 function psqlFile(psql, file, env) {
   try {
-    const stdout = execFileSync(psql, ['-X', '-v', 'ON_ERROR_STOP=1', '-f', file], {
+    execFileSync(psql, ['-X', '-v', 'ON_ERROR_STOP=1', '-f', file], {
       encoding: 'utf8',
       env: {...process.env, ...env},
       stdio: ['ignore', 'pipe', 'pipe']
     });
-    return {ok: true, file, stdout};
+    return {ok: true, file};
   } catch (error) {
     const detail = String(error.stderr || error.stdout || error.message || '');
     return {ok: false, file, detail: detail.trim().split('\n').slice(-8).join('\n')};
@@ -238,20 +121,7 @@ export function applyHostedMigrations({target, url, confirm, rollback = false, r
   const plan = migrationPlan(target);
   const expected = CONFIRMATIONS[target];
   if (confirm !== expected) throw Error('MIGRATION_CONFIRMATION_REQUIRED');
-  const {env, host, database} = hostedConnection(url);
-  const identification = identifyTarget(url);
-  if (target === 'supabase') {
-    // The canonical target is identified by the project reference alone.
-    if (identification.kind === 'other') throw Error('CANONICAL_TARGET_REQUIRED');
-    if (!identification.projectRef) throw Error('CANONICAL_PROJECT_UNIDENTIFIED');
-    if (identification.projectRef !== canonicalProjectRef()) throw Error('CANONICAL_PROJECT_REQUIRED');
-  }
-  if (target === 'rehearsal' && identification.kind !== 'other') {
-    throw Error('REHEARSAL_STANDIN_REFUSED_ON_CANONICAL_HOST');
-  }
-  const transport = transportPolicy({target, identification});
-  env.PGSSLMODE = transport.sslmode;
-  if (transport.sslrootcert) env.PGSSLROOTCERT = transport.sslrootcert;
+  const {env, database, identification, transport} = resolveHostedEnvironment({target, url});
   const steps = [];
   const rollbackFiles = plan.rollback.map(f => join(root, 'supabase', 'rollback', f));
   const files = rollback ? rollbackFiles : [

@@ -1027,3 +1027,46 @@ script rather than by the Supabase CLI, so no migration ledger records what
 has been applied and a second apply must be preceded by a rollback; and the
 tenant separation is proved against a stand-in `auth.uid()`, which proves the
 policy logic and not the identity the platform will attach to a session.
+
+## Thirty-fifth gap addressed after this review
+
+The hosted acceptances named two owner ids that no real account held, so the
+identities in the acceptance were a fiction and the isolation they proved was
+a property of a fixture rather than of the platform. The canonical project's
+authentication had never been exercised: the release gate could say that the
+migrations apply to a real PostgreSQL and still say nothing about whether a
+signed identity binds to the platform's own policies.
+
+`src/hosted-authentication.mjs` closes that gap for the authentication
+layer. It provisions two real identities in the platform's own user table,
+signs one of them in through the platform's authentication API with the
+publishable key, validates the token with the identity gateway, and proves
+that the platform's policies bind to that signed identity: the owner sees its
+own profile, another owner's profile is invisible, a forged write is refused
+by the policy rather than by a missing grant, and a session with no claims
+sees nothing. The supervised acceptance then runs against the real owners,
+and the identities are removed when the run ends.
+
+The first attempt failed with a five hundred and the message "database error
+querying schema" for an account that was correct in every visible way. The
+cause was in the platform's own row scan, not in the Agent: the token
+columns of the user table are read into plain strings, and a null in any of
+them fails the scan of the whole row. The fixture now writes every column
+the platform reads, and the release gate checks that it still does.
+
+The release gate records the offline half as
+`hosted-authentication-path-is-guarded-and-honest`, and
+`test/hosted-authentication.test.mjs` holds the fixture, the negative
+controls and the refusals in place. The evidence that the platform was
+exercised is in `docs/release-evidence.md` and in
+`docs/hosted-authentication.md`, not in the gate, because the gate runs
+offline and never reaches the canonical project.
+
+What this does not close: the signup, confirmation, recovery and refresh
+paths are still unproven, and the identities were provisioned with the
+database credential rather than through the signup endpoint; the Agent's
+runtime still does not talk to the database, because the supervised runtime
+runs against the local SQLite store and the hosted lease is a rehearsal of
+the Postgres lease semantics; and the identity that provisions the fixture
+is the same identity that uses it, because the project has no key management
+and no separation between those two roles.
