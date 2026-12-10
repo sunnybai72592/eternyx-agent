@@ -12,6 +12,9 @@ import {applyHostedMigrations, CONFIRMATIONS, migrationPlan} from '../scripts/ap
 import {redactEndpoint} from './hosted-connection.mjs';
 import {authenticateHostedIdentity, HOSTED_FIXTURE_IDENTITIES, PLATFORM_STRING_COLUMNS, provisionStatement} from './hosted-authentication.mjs';
 import {BACKUP_SOURCE_SCHEMA, buildRestorePlan, restoreSchemaName, runHostedBackupDrill} from './hosted-backup.mjs';
+import {HostedRefusal, createHostedSupervisedStore, validOwnerId} from './hosted-supervised.mjs';
+import {HOSTED_SUPERVISED_OWNERS, runHostedSupervisedDrill} from './hosted-supervised-drill.mjs';
+import {runPostgresClientCheck} from './postgres-client-check.mjs';
 import {compareRecordings} from './reasoning-benchmark.mjs';
 import {runComparisonConsole} from './comparison-console.mjs';
 import {acceptCognitiveLifecycle} from './cognitive-acceptance.mjs';
@@ -1227,6 +1230,95 @@ export async function acceptLocalRelease(){
       assert.doesNotMatch(drillMission,/settle\(/);
       pass('hosted-backup-restore-path-is-guarded-and-honest',t);
      }
+    t=start();{
+     // The supervised runtime, hosted. The runtime the Agent actually uses
+     // lived in a local file, and the hosted database that held the same
+     // schema was reached by scripts and never by the Agent. This leg
+     // checks the part that can be checked without a network: the store
+     // calls the reviewed functions with bound parameters, the refusals are
+     // the database's own reason codes, and the drill asserts exactly the
+     // refusals the reviewed SQL can raise. The hosted run itself is
+     // reported as evidence, never claimed by this gate.
+     assert.equal(validOwnerId(HOSTED_SUPERVISED_OWNERS[0].id),true);
+     assert.equal(validOwnerId(HOSTED_SUPERVISED_OWNERS[1].id),true);
+     assert.throws(()=>createHostedSupervisedStore({ownerId:HOSTED_SUPERVISED_OWNERS[0].id}),/CONNECTION_REQUIRED/);
+     assert.throws(()=>createHostedSupervisedStore({client:{},ownerId:'not-a-uuid'}),/INVALID_OWNER_ID/);
+     // The connection policy is the same one every other hosted path uses.
+     await assert.rejects(
+      ()=>runHostedSupervisedDrill({databaseUrl:'not-a-connection'}),
+      /INVALID_CONNECTION_URL/
+     );
+     await assert.rejects(
+      ()=>runHostedSupervisedDrill({databaseUrl:'postgresql://u:p@db.example.test:5432/postgres',target:'supabase'}),
+      /CANONICAL_TARGET_REQUIRED/
+     );
+     await assert.rejects(
+      ()=>runHostedSupervisedDrill({databaseUrl:'postgresql://u:p@db.devnstkszrtftfvcunwo.supabase.co:5432/postgres',target:'rehearsal'}),
+      /REHEARSAL_STANDIN_REFUSED_ON_CANONICAL_HOST/
+     );
+     // The store's calls are the reviewed functions, with the value bound
+     // rather than spliced into the statement.
+     const calls=[];
+     const client={
+      async query(text,parameters=[]){calls.push({text,parameters});return {rows:[]};},
+      async close(){}
+     };
+     const store=createHostedSupervisedStore({client,ownerId:HOSTED_SUPERVISED_OWNERS[0].id});
+     await store.submit({eventId:'gate-event',priority:1,graph:{objective:'gate',tasks:[]}}).catch(()=>{});
+     assert.match(calls[0].text,/eternyx_agent_supervised\.create_review\(\$1::uuid,\$2::text,\$3::int,\$4::jsonb\)/);
+     assert.ok(!calls[0].text.includes('"objective"'));
+     assert.equal(calls[0].parameters[0],HOSTED_SUPERVISED_OWNERS[0].id);
+     // A refusal keeps the database's own reason code and message.
+     const refusing={
+      async query(){throw Object.assign(Error('CLAIM_NOT_OWNED'),{code:'P0001'});},
+      async close(){}
+     };
+     const refusingStore=createHostedSupervisedStore({client:refusing,ownerId:HOSTED_SUPERVISED_OWNERS[0].id});
+     await assert.rejects(
+      ()=>refusingStore.approve({id:'objective',reviewHash:'a'.repeat(64)}),
+      error=>{
+       assert.equal(error instanceof HostedRefusal,true);
+       assert.equal(error.message,'CLAIM_NOT_OWNED');
+       assert.equal(error.code,'P0001');
+       return true;
+      }
+     );
+     // The drill asserts the refusals the reviewed SQL produces, so the
+     // drill cannot drift away from the contract it claims.
+     const candidateSql=readFileSync(join(root,'db','supervised-candidate.sql'),'utf8');
+     for(const reason of ['REVIEW_DENIED','CLAIM_NOT_OWNED','OBJECTIVE_DENIED','INVALID_CHECKPOINT','OBJECTIVE_NOT_RESUMABLE'])
+      assert.match(candidateSql,new RegExp("RAISE EXCEPTION '"+reason+"'"));
+     const drillSource=readFileSync(join(root,'src','hosted-supervised-drill.mjs'),'utf8');
+     assert.match(drillSource,/expectRefusal\(error, 'REVIEW_DENIED'\)/);
+     assert.match(drillSource,/expectRefusal\(error, 'CLAIM_NOT_OWNED'\)/);
+     assert.match(drillSource,/expectRefusal\(error, 'OBJECTIVE_DENIED'\)/);
+     assert.match(drillSource,/expectRefusal\(error, 'INVALID_CHECKPOINT'\)/);
+     assert.match(drillSource,/expectRefusal\(error, 'OBJECTIVE_NOT_RESUMABLE'\)/);
+     // The wire client is a dependency-free module of its own.
+     const clientSource=readFileSync(join(root,'src','postgres-client.mjs'),'utf8');
+     assert.doesNotMatch(clientSource,/from '(?!node:)[^']*'/);
+     assert.doesNotMatch(clientSource,/require\(/);
+     assert.match(clientSource,/rejectUnauthorized: true/);
+     // The client check asks for what it claims to ask for and prints no
+     // credential, and it refuses the connections it should refuse.
+     await assert.rejects(
+      ()=>runPostgresClientCheck({databaseUrl:'not-a-connection'}),
+      /INVALID_CONNECTION_URL/
+     );
+     await assert.rejects(
+      ()=>runPostgresClientCheck({databaseUrl:'postgresql://u:p@db.example.test:5432/postgres',target:'supabase'}),
+      /CANONICAL_TARGET_REQUIRED/
+     );
+     await assert.rejects(
+      ()=>runPostgresClientCheck({databaseUrl:'postgresql://u:p@db.devnstkszrtftfvcunwo.supabase.co:5432/postgres',target:'rehearsal'}),
+      /REHEARSAL_STANDIN_REFUSED_ON_CANONICAL_HOST/
+     );
+     const checkSource=readFileSync(join(root,'src','postgres-client-check.mjs'),'utf8');
+     assert.match(checkSource,/select version\(\)/);
+     assert.match(checkSource,/error\.code/);
+     assert.doesNotMatch(checkSource,/PGPASSWORD/);
+     pass('hosted-supervised-runtime-path-is-guarded-and-honest',t);
+    }
     t=start();{
      // The service levels and the incident record. The system measures a
      // great deal, but nothing answered the question an operator asks at

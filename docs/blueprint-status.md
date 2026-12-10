@@ -1113,3 +1113,63 @@ rather than onto another machine; the Agent's runtime still does not talk to
 the database, because the supervised runtime runs against the local SQLite
 store; and the identity the drill provisions is written with the database
 credential, because the project has no key management.
+
+## Thirty-seventh gap addressed after this review
+
+The supervised runtime existed in two places and the Agent used only one of
+them. `src/objective-queue.mjs` kept the running objectives, the checkpoints
+and the two fixed slots in a local SQLite file, and `db/supervised-candidate.sql`
+held the same runtime as a reviewed PostgreSQL candidate that scripts reached
+and the Agent never did. The runtime that ran and the database that was
+supposed to hold its state were two separate things that happened to agree,
+and the gap map for Phase AD recorded it plainly: there was no hosted
+supervised runtime, only a hosted rehearsal of one.
+
+`src/hosted-supervised.mjs` closes that gap. It is the supervised runtime
+over a real connection to a real hosted PostgreSQL, calling the same
+reviewed functions the acceptance scripts call, with the claim and the slot
+taken in one transaction, the receipt recomputed against the reviewed graph
+before it is stored and the slot released by the same transaction that
+writes the terminal state. `src/postgres-client.mjs` is the connection under
+it: a PostgreSQL wire protocol client built from the Node built-ins alone,
+with the extended query protocol, so every value the runtime sends is bound
+by the server as a parameter. `src/postgres-client-check.mjs` checks the
+client itself against a real server — the version, a bound parameter, a
+server error with its own SQLSTATE `42P01`, a rolled-back transaction and
+the reuse of the same connection afterwards — and it passed on both the
+canonical project and the managed rehearsal database, both PostgreSQL 17.12.
+
+The answer is deliberately not taken from the database. The runtime runs the
+task with its own local tool registry, asks the server only for the canonical
+digests of the values it computed, and the server recomputes the expected
+output of the reviewed task with its own independent implementation and
+refuses the receipt if the two disagree. A receipt the database accepts is
+therefore a receipt two independent implementations agree on.
+
+The refusals are the database's, and the drill asserts them by name. A second
+owner is refused at every step with the database's own reason code
+(`REVIEW_DENIED`, nothing to claim, `CLAIM_NOT_OWNED`, `OBJECTIVE_DENIED`); a
+receipt that disagrees with the reviewed graph is refused
+(`INVALID_CHECKPOINT`); a lost worker is interrupted and never completed; a
+cancellation is acknowledged only by the terminal settlement. The drill was
+run against the canonical project over the pooled route with a verified TLS
+channel, and against the managed rehearsal database, and both databases were
+verified to be left with no objectives, no checkpoints, no cancellations and
+both slot rows afterwards.
+
+The release gate records the offline half as
+`hosted-supervised-runtime-path-is-guarded-and-honest`, and
+`test/hosted-supervised.test.mjs` and `test/postgres-client.test.mjs` hold
+the store's mapping, the client's framing and the drill's assertions in
+place. The evidence that a hosted database was exercised is in
+`docs/release-evidence.md` and in `docs/hosted-supervised-runtime.md`, not in
+the gate, because the gate runs offline and never reaches a hosted database.
+
+What this does not close: the Agent's own mission runner still runs against
+the local SQLite store, so the hosted runtime is proven reachable but not
+adopted; the claim token identifies a worker process and a lease rather than
+an authenticated principal; the connection is a single connection with no
+pool, so the two fixed slots were not tested against two live claimants; and
+the drill connects as the schema owner, which bypasses row level security,
+so a refusal by policy rather than by the function's own logic is still
+unproven.
