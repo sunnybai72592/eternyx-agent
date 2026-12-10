@@ -360,3 +360,15 @@ filesystem. It proves the contract, not the distribution.
   or that the model itself is safe against a hostile prompt once trusted
   content reaches its context. The catalogue is seven fixed strings and the
   gate used no model, no network and no real agent.
+- The governed context acceptance proves that a source carrying an instruction
+  aimed at the model contributes no excerpt to the research context, that the
+  injected sentence appears in no form in the rendered context, that a clean
+  source in the same corpus still reaches the model, that the withheld source
+  is reported with its reason and digest and can never be cited, that the
+  agent loop withholds a screened tool result and records the quarantine in
+  the run record, and that the context chain verifies. It does not prove
+  that the pattern list catches an adaptive or encoded attack, that every
+  entry point in the system routes outside content through the context, that
+  an injection split across several tool results is caught, or that a model
+  is safe once ordinary-looking content reaches its context. The gate used
+  no hosted model, no network and no real agent.
