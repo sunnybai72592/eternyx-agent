@@ -6,9 +6,9 @@ const bounded=(v,max)=>typeof v==='string'&&v.trim().length>0&&v.isWellFormed()&
 const purposes=Object.freeze({chat:'conversation',planning:'context',engineering:'projectContext',research:'researchContext'});
 // Only trusted, explicitly registered local adapters. This cannot attest a
 // supplied adapter's behavior or the egress policy of its model server.
-export function createModelRouter({mode='locked',providers,routes,maxCalls=32,maxActive=2,maxInputBytes=262144}={}){
+export function createModelRouter({mode='locked',providers,routes,maxCalls=32,maxActive=2,maxInputBytes=262144,maxDurationMs=125000}={}){
  if(mode!=='local-rehearsal')deny('MODEL_ROUTER_LOCKED');
- if(!Array.isArray(providers)||providers.length<1||providers.length>4||!routes||Object.getPrototypeOf(routes)!==Object.prototype||Object.keys(routes).length<1||Object.keys(routes).length>4||!integer(maxCalls,1,256)||!integer(maxActive,1,4)||!integer(maxInputBytes,4096,2097152))deny('INVALID_ROUTER_CONFIG');
+ if(!Array.isArray(providers)||providers.length<1||providers.length>4||!routes||Object.getPrototypeOf(routes)!==Object.prototype||Object.keys(routes).length<1||Object.keys(routes).length>4||!integer(maxCalls,1,256)||!integer(maxActive,1,4)||!integer(maxInputBytes,4096,2097152)||!integer(maxDurationMs,1,300000))deny('INVALID_ROUTER_CONFIG');
  const entries=new Map(),mapping=new Map();
  for(const p of providers){
   if(!exact(p,['id','adapter','maxActive'])||!label(p.id)||entries.has(p.id)||typeof p.adapter?.generate!=='function'||!integer(p.maxActive,1,4))deny('INVALID_ROUTER_PROVIDER');
@@ -18,7 +18,7 @@ export function createModelRouter({mode='locked',providers,routes,maxCalls=32,ma
   if(!Object.hasOwn(purposes,purpose)||!entries.has(id))deny('INVALID_ROUTER_ROUTE');
   mapping.set(purpose,id);
  }
- let calls=0,active=0,inputBytes=0,closed=false;
+ let calls=0,active=0,inputBytes=0,timeouts=0,closed=false;
  function adapter(purpose){
   if(!mapping.has(purpose))deny('MODEL_PURPOSE_DISABLED');
   const p=entries.get(mapping.get(purpose)),contextKey=purposes[purpose];
@@ -36,16 +36,31 @@ export function createModelRouter({mode='locked',providers,routes,maxCalls=32,ma
    // Charge before inference, including failures. No retry, fallback, provider
    // changes, external dispatch or implicit context sharing.
    calls++;inputBytes+=size;active++;p.calls++;p.active++;
+   // A deadline bounds the caller's wait, not the adapter's actual work.
+   // Hold both concurrency slots until the adapter settles, even after timeout.
+   // Never retry, switch providers or report a late reply as successful.
+   const timeout=Symbol('router deadline');
+   let timer;
+   // Preserve immediate provider dispatch: existing cancellation callers
+   // may signal an already-running adapter as soon as generate returns.
+   let work;
+   try{work=Promise.resolve(p.generate(input));}
+   catch(error){work=Promise.reject(error);}
+   const pending=work.finally(()=>{active--;p.active--;});
+   const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>reject(timeout),maxDurationMs);});
    try{
-    const result=await p.generate(input);
+    const result=await Promise.race([pending,deadline]);
     if(!bounded(result,262144))deny('INVALID_ROUTED_RESPONSE');
     if(closed)deny('MODEL_ROUTER_CLOSED');
     return result;
-   }catch{p.failures++;deny('ROUTED_MODEL_FAILED');}
-   finally{active--;p.active--;}
+   }catch(error){
+    p.failures++;
+    if(error===timeout){timeouts++;deny('ROUTED_MODEL_TIMEOUT');}
+    deny('ROUTED_MODEL_FAILED');
+   }finally{clearTimeout(timer);}
   }});
  }
- function status(){return {closed,calls,active,inputBytes,maxCalls,maxActive,maxInputBytes,routes:Object.fromEntries(mapping),providers:[...entries].map(([id,p])=>({id,active:p.active,calls:p.calls,failures:p.failures,maxActive:p.limit}))};}
+ function status(){return {closed,calls,active,inputBytes,maxCalls,maxActive,maxInputBytes,maxDurationMs,timeouts,routes:Object.fromEntries(mapping),providers:[...entries].map(([id,p])=>({id,active:p.active,calls:p.calls,failures:p.failures,maxActive:p.limit}))};}
  function close(){closed=true;}
  return Object.freeze({adapter,status,close});
 }

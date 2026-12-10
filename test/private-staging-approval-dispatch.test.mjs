@@ -15,13 +15,13 @@ const schema=name=>readFileSync(new URL('../staging/'+name+'.sql',import.meta.ur
 
 function fixture(t){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-dispatch-')),path=join(dir,'jobs.db');
- let db=new DatabaseSync(path),now=Date.now(),gate=null,claimed=0;
+ let db=new DatabaseSync(path),now=Date.now(),gate=null,claimed=0,onClaim=null;
  db.exec(schema('001-sample-jobs'));
  const binding={prepare(sql){return {bind(...args){ return {
   async first(){
    if(gate&&sql.startsWith("UPDATE agent_stage_jobs SET state='running',claimed_at=? WHERE id=?"))await gate;
    const x=db.prepare(sql).get(...args);
-   if(x&&sql.startsWith("UPDATE agent_stage_jobs SET state='running'"))claimed++;
+   if(x&&sql.startsWith("UPDATE agent_stage_jobs SET state='running'")){claimed++;onClaim?.();}
    return x??null;
   },
   async all(){return {results:db.prepare(sql).all(...args)};},
@@ -35,6 +35,7 @@ function fixture(t){
  const approve=(j,opts,confirmation=j.approvalCommand)=>api('approve',{id:j.id,reviewHash:j.reviewHash,confirmation},opts);
  t.after(()=>{db.close();rmSync(dir,{recursive:true,force:true});});
  return {api,prepare,approve,env,tasks,ctx,tick:ms=>now+=ms,claimed:()=>claimed,cron:()=>worker.scheduled(cron,env),
+  afterClaim:fn=>{onClaim=fn;},
   addSchema:name=>db.exec(schema(name)),
   reopen:()=>{db.close();db=new DatabaseSync(path);worker=createStagingWorker({clock:()=>now});},
   hold:()=>{let release;gate=new Promise(r=>{release=r;});return release;}
@@ -98,4 +99,46 @@ test('expired approval never registers work',async t=>{
  f.tick(300001);
  assert.equal((await f.approve(j)).status,409);
  assert.equal(f.tasks.length,0);
+});
+
+test('legacy paths do not publish after their claim or staging window closes',async t=>{
+ for(const path of ['approval','cron']){
+  for(const boundary of ['claim','window','relock']){
+   const f=fixture(t),j=await f.prepare();
+   f.afterClaim(()=>{
+    if(boundary==='claim')f.tick(300000);
+    if(boundary==='window')f.tick(600000);
+    if(boundary==='relock')f.env.STAGING_PHASE='evidence';
+   });
+   assert.equal((await f.approve(j,path==='cron'?owner:f.ctx)).status,200);
+   if(path==='cron')await f.cron();
+   else await Promise.all(f.tasks);
+   assert.equal(f.claimed(),1);
+   f.env.STAGING_PHASE='evidence';delete f.env.STAGING_EXPIRES_AT;
+   const hidden=await f.api('inspect',{id:j.id});
+   assert.equal(hidden.status,404,`${path}: ${boundary}`);
+   assert.deepEqual((await (await f.api('list')).json()).jobs,[]);
+  }
+ }
+});
+test('a receipt survives relocking without reopening execution',async t=>{
+ const f=fixture(t),j=await f.prepare();
+ assert.equal((await f.approve(j)).status,200);
+ await Promise.all(f.tasks);
+ const before=await (await f.api('inspect',{id:j.id})).json();
+ f.env.STAGING_PHASE='admission';
+ assert.equal((await f.api('prepare')).status,503);
+ f.env.STAGING_PHASE='evidence';delete f.env.STAGING_EXPIRES_AT;
+ f.reopen();
+ const read=await f.api('inspect',{id:j.id});
+ assert.equal(read.status,200);
+ const after=await read.json();
+ assert.deepEqual(after.result,before.result);
+ assert.equal(verifyStagingReceipt(JSON.stringify(after),j.id,j.reviewHash).verifiedTasks,2);
+ for(const action of ['inspect','approve','cancel']){
+  if(action==='inspect')assert.equal((await f.api(action,{id:j.id},other)).status,404);
+  else if(action==='approve')assert.equal((await f.approve(j)).status,503);
+  else assert.equal((await f.api(action,{id:j.id})).status,503);
+ }
+ assert.deepEqual((await (await f.api('list',{},other)).json()).jobs,[]);
 });

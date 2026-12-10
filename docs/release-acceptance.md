@@ -11,3 +11,9 @@ On Linux the release gate also runs two synthetic input files through the actual
 ## Integrated cognitive decision acceptance
 
 The release gate now exercises the actual cognitive console driver on disposable SQLite stores: denied retention without ledger creation, separate denied and exact analysis approval, reopened historical receipt, changed evidence with a newly reviewed held decision, explicit decision comparison, declined purge and exact purge with tombstone inspection. The test suite runs the same lifecycle in fresh CLI processes through a real Linux PTY for each interactive command; nonmutating commands use fresh subprocesses. Python 3 standard library on the Linux test host only. Bounded prompts/output/process deadlines, no actual model or hosted data, no change in authorization or production-readiness claims. Run node --test test/cognitive-terminal.test.mjs. This is automated synthetic operator acceptance, not a human usability or causal accuracy evaluation.
+
+## Paired mission backup restoration
+
+The gate `paired-mission-backup-and-restore` runs an isolated, fixed-data disaster recovery rehearsal: close the objective and scheduler stores, copy both to a paired snapshot, remove the disposable originals, restore into a different directory, and verify SHA-256 hashes before opening either copy. The rehearsal checks historical receipts and scheduler audit integrity, tenant separation, quarantine of interrupted work while unrelated approved work completes, exact one-use resume approval, and completion with the old checkpoint unchanged. The backup itself remains unchanged. Run just this check with `node --test test/mission-backup-rehearsal.test.mjs`.
+
+This proves restoration of two quiesced local SQLite fixtures, not a backup utility, a live or cross-host snapshot, hosted PostgreSQL restore, production disaster recovery, or a recovery time guarantee. Do not use this rehearsal on real database files; it accepts none.

@@ -20,6 +20,7 @@
     "web": "node src/web-cli.mjs",
     "build:edge-preview": "node scripts/build-edge-preview.mjs",
     "accept:local-model": "node src/local-model-acceptance-cli.mjs",
+    "evaluate:local-reasoning": "node src/local-reasoning-evaluation-cli.mjs",
     "audit:offline": "node src/security-assessment-cli.mjs",
     "enterprise:offline": "node src/enterprise-review-cli.mjs",
     "commerce:offline": "node src/commerce-review-cli.mjs",

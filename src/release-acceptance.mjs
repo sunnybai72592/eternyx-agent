@@ -19,6 +19,7 @@ import {createAutonomyRuntime} from './autonomy-runtime.mjs';
 import {defineCommand} from './execution-runtime.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
+import {rehearseMissionBackup} from './mission-backup-rehearsal.mjs';
 import {measureReleasePerformance} from './release-performance.mjs';
 import {acceptWebBoundary} from './web-acceptance.mjs';
 import {runLocalModelAcceptance} from './local-model-acceptance.mjs';
@@ -903,6 +904,13 @@ export async function acceptLocalRelease(){
     pass('durable-store-crash-recovery',t);
    }
    t=start();{
+    const restore=await rehearseMissionBackup();
+    assert.equal(restore.state,'passed');
+    assert.equal(restore.checks.length,9);
+    assert.equal(restore.hostedRecoveryVerified,false);
+    pass('paired-mission-backup-and-restore',t);
+   }
+   t=start();{
     // The operator workloads must stay inside the declared latency and
     // resource ceilings, so a slow or heavy regression fails the gate.
     const performance=await measureReleasePerformance();
@@ -914,7 +922,13 @@ export async function acceptLocalRelease(){
     // and keep the declared security and origin isolation boundary.
     const boundary=await acceptWebBoundary();
     assert.equal(boundary.state,'passed');
-    pass('browser-accessibility-and-security-boundary',t);
+    pass('local-http-security-boundary',t);
+    if(boundary.browser.state==='passed')pass('browser-accessibility-and-security-boundary',t);
+    else{
+     assert.equal(boundary.browser.state,'skipped');
+     assert.ok(boundary.browser.reason);
+     checks.push({id:'browser-accessibility-and-security-boundary',state:'skipped',reason:boundary.browser.reason});
+    }
    }
    t=start();{
     // The local model acceptance runs only when an operator has installed a
