@@ -60,6 +60,25 @@ BEGIN
     END IF;
    END LOOP;
   END IF;
- RAISE NOTICE 'hosted preflight passed';
+  -- The tenant schema exists only when it has been deployed.
+  IF EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='eternyx_agent_tenant') THEN
+   IF (SELECT count(*) FROM pg_class c JOIN pg_namespace s ON s.oid=c.relnamespace
+       WHERE s.nspname='eternyx_agent_tenant' AND c.relkind='r'
+         AND c.relrowsecurity AND c.relforcerowsecurity)<>1 THEN
+    RAISE EXCEPTION 'tenant RLS not enabled and forced';
+   END IF;
+   IF (SELECT count(*) FROM pg_policies WHERE schemaname='eternyx_agent_tenant')<>1 THEN
+    RAISE EXCEPTION 'unexpected tenant policy count';
+   END IF;
+   FOREACH r IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+    IF has_schema_privilege(r,'eternyx_agent_tenant','USAGE') OR has_schema_privilege(r,'eternyx_agent_tenant','CREATE') THEN
+     RAISE EXCEPTION 'tenant schema leaked to %',r;
+    END IF;
+    IF has_table_privilege(r,'eternyx_agent_tenant.records','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER') THEN
+     RAISE EXCEPTION 'tenant table leaked to %',r;
+    END IF;
+   END LOOP;
+  END IF;
+  RAISE NOTICE 'hosted preflight passed';
 END $$;
 SELECT 'Hosted preflight passed' AS result;

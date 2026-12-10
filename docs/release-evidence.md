@@ -427,3 +427,23 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   the corpus resembles the records a real deployment reads, that semantic
   paraphrase is caught, or that the screening cannot be bypassed inside the
   model. The gate ran entirely offline against a fixed corpus.
+- The hosted topology acceptance proves that a hosted connection string is
+  refused when it has no transport security, an unsupported scheme, a local
+  host or no password, and that the resolved configuration carries no secret
+  and requires the operator to state which hosted project it belongs to. It
+  proves that the tenant plan refuses a duplicate tenant, a malformed tenant
+  id and a malformed slug, and that it states the separation explicitly
+  rather than leaving it to be inferred. It proves that a credential can be
+  rotated, that the previous version stops working immediately rather than at
+  expiry, that a revoked credential is refused forever, that the store keeps
+  no recoverable secret and that the issue, rotation and revocation history
+  is hash chained. It proves that the readiness report reports the hosted
+  leg as unverified and `hostedVerified` as false, because no hosted project
+  was contacted. It proves that the tenant separation holds on a real
+  PostgreSQL: a weak application role sees only its own tenant's row and is
+  refused when it writes another tenant's row, and a session with no tenant
+  claim sees nothing. It does not prove that a hosted project was deployed,
+  that the hosted roles or JWT claims behave the same way, that the session
+  claim is set from a verified principal, or that a credential in the hosted
+  provider can be revoked from this ring. The tenant leg ran entirely on a
+  disposable local PostgreSQL.
