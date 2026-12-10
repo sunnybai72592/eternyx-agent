@@ -40,7 +40,8 @@ const DEFAULT_SYSTEM = [
   'Be concise. Do not claim an action was performed unless a tool result says so.'
 ].join(' ');
 
-export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens = 1024, maxCalls = 32, allowedTools = null, system = DEFAULT_SYSTEM, ledger = null, runId = null, verifier = null, criteria = null } = {}) {
+export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens = 1024, maxCalls = 32, allowedTools = null, system = DEFAULT_SYSTEM, ledger = null, runId = null, callGuard = null, verifier = null, criteria = null } = {}) {
+  if (callGuard !== null && typeof callGuard !== 'function') deny('INVALID_CALL_GUARD');
   if (!transport || typeof transport.complete !== 'function') deny('INVALID_TRANSPORT');
   if (!authorizer || typeof authorizer.authorize !== 'function') deny('INVALID_AUTHORIZER');
   if (ledger !== null && (typeof ledger.openRun !== 'function')) deny('INVALID_LEDGER');
@@ -122,11 +123,20 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
       // record shows the reasoning that produced the calls.
       messages.push(assistantCallMessage(turn));
 
+      // A trusted objective guard may narrow tool authority, never broaden it.
+      // Only receipts from earlier model turns qualify as observed evidence.
+      const priorReceipts = callGuard ? Object.freeze(structuredClone(receipts)) : null;
       for (const call of turn.toolCalls) {
         let decision;
         if(!permitted.has(call.name)||!toolInputValid(call.name,call.arguments)) decision={decision:'denied',reason:'INVALID_TOOL_INPUT'};
         else {
-          try {
+          let guardAllowed=true;
+          if(callGuard){
+            try{guardAllowed=callGuard(call,{priorReceipts,turnCallCount:turn.toolCalls.length,step:step+1})===true;}
+            catch{guardAllowed=false;}
+          }
+          if(!guardAllowed)decision={decision:'denied',reason:'OBJECTIVE_CALL_DENIED'};
+          else try {
             decision=authorizer.authorize(call);
             if(decision?.decision==='approved'){
               if(decision.callId!==call.id||decision.tool!==call.name||digest(decision.arguments)!==digest(call.arguments)||typeof decision.grantId!=='string'||!decision.grantId||grantIds.has(decision.grantId)) decision={decision:'denied',reason:'AUTHORIZATION_BINDING_DENIED'};
