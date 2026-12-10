@@ -819,3 +819,46 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   afterthought. This check proves that the client speaks the protocol; it
   proves nothing about the supervised runtime, which has its own drill, and
   nothing about the platform's durability, which has its own drill.
+- **The Phase Z and Phase AB suites, run against a hosted database.** Both
+  suites had been proved on one machine: the cross-host lease against one
+  SQLite file, and the business reconciliation against a local queue. A file
+  lock cannot arbitrate between two machines, so the proof did not transfer
+  to foreign infrastructure. Phase AD-5 ran both suites, unchanged, against
+  a real hosted PostgreSQL. The lease drill (`src/hosted-lease-runtime.mjs`,
+  `src/hosted-lease-runtime-drill.mjs`) let two separate connections contend
+  for one tenant-scoped lease: the contended acquisition was refused
+  `LEASE_HELD`, the renewal of an expired lease was refused `LEASE_EXPIRED`,
+  the takeover raised the fence from one to two, the replaced host was fenced
+  out of the lease it once owned with `LEASE_FENCE_LOST` on both its renewal
+  and its release, the event chain of five entries verified, and a second
+  tenant named its own lease. The business acceptance
+  (`src/hosted-business-acceptance.mjs`) ran the Phase AB graph — the same
+  eight reviewed steps, the same tools, the same dependencies — and the
+  Phase AB adjudicator against the hosted supervised schema, with the
+  database recomputing every receipt from the reviewed graph with its own
+  independent implementation. The verdict was `verified` with all four
+  business criteria met; a receipt that disagreed with the reviewed graph
+  was refused by the database with `INVALID_CHECKPOINT`; the drift control
+  was `not_verified` with `CRITERION_NOT_MET`; the missing-evidence control
+  was `insufficient_evidence` with `NO_VERIFIED_RECEIPTS`; `modelCalls` was 0
+  and `externalActions` was false. This required one change in the reviewed
+  SQL: `expected_task_output` and `validate_graph` now also implement
+  `math.summary` and `text.find`, without which the Phase AB graph could not
+  be recomputed by the hosted database at all, and
+  `db/supervised-acceptance.sql` proves that recomputation. Both the
+  canonical project `devnstkszrtftfvcunwo` over the pooled route with a
+  verified TLS channel and the managed rehearsal database, both PostgreSQL
+  17.12, passed both suites and were left as they were found. The release
+  gate records the offline half as
+  `hosted-phase-z-and-ab-suites-run-against-the-hosted-database`; the gate
+  runs offline and never reaches a hosted database, so the evidence that a
+  database was exercised lives in this record and in
+  `docs/hosted-suite-parity.md`. What this does not close: the two hosts in
+  the lease drill are two connections on one machine, so a network partition
+  between them is not exercised; the lease schema carries no tenant column
+  and no row level security policy, so the tenant binding is by name and not
+  by policy; the lease event log is append-only, so the drill's history is
+  permanent; the adjudicator is local code running on the machine that made
+  the claim; the tools are deterministic local functions, so the database
+  verifies a computation and not a capability it granted; and no model was
+  consulted.

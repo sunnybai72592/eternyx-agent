@@ -100,14 +100,25 @@ AS $$ SELECT encode(sha256(convert_to(p_value::text,'UTF8')),'hex') $$;
 CREATE FUNCTION eternyx_agent_supervised.expected_task_output(p_task jsonb)
 RETURNS jsonb LANGUAGE plpgsql IMMUTABLE SECURITY INVOKER SET search_path=pg_catalog
 AS $$
-DECLARE txt text; ws text:=U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\000A\2028\2029\000B\000C\200D\000E\000F\3000\FEFF'; total numeric;
+DECLARE txt text; qry text; ws text:=U&'\0009\000A\000B\000C\000D\0020\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\000A\2028\2029\000B\000C\200D\000E\000F\3000\FEFF'; total numeric; hits bigint; n integer; mn numeric; mx numeric;
 BEGIN
  IF p_task->>'tool'='math.sum' THEN
   SELECT coalesce(sum((value::text)::numeric),0) INTO total FROM jsonb_array_elements(p_task->'input'->'values');
   RETURN jsonb_build_object('sum',total);
+ ELSIF p_task->>'tool'='math.summary' THEN
+  SELECT count(*),coalesce(sum((value::text)::numeric),0),min((value::text)::numeric),max((value::text)::numeric)
+   INTO n,total,mn,mx FROM jsonb_array_elements(p_task->'input'->'values');
+  RETURN jsonb_build_object('count',n,'sum',total,'min',mn,'max',mx);
  ELSIF p_task->>'tool'='text.stats' THEN
   txt:=p_task->'input'->>'text';
   RETURN jsonb_build_object('characters',char_length(txt),'words',regexp_count(translate(txt,ws,repeat(' ',char_length(ws))),'[^ ]+'),'lines',CASE WHEN txt='' THEN 0 ELSE 1+regexp_count(txt,E'\r\n|\r|\n') END);
+ ELSIF p_task->>'tool'='text.find' THEN
+  txt:=p_task->'input'->>'text'; qry:=p_task->'input'->>'query';
+  -- The number of non-overlapping occurrences of a literal, counted the way
+  -- the local tool counts them: the shortest text that remains after every
+  -- occurrence is removed, divided by the length of the query.
+  hits:=(char_length(txt)-char_length(replace(txt,qry,'')))/NULLIF(char_length(qry),0);
+  RETURN jsonb_build_object('count',hits);
  ELSE RAISE EXCEPTION 'TOOL_DENIED';
  END IF;
 END $$;
@@ -142,9 +153,19 @@ BEGIN
     IF jsonb_typeof(v)<>'number' THEN RETURN false; END IF;
     IF (v::text)::numeric<>trunc((v::text)::numeric) OR abs((v::text)::numeric)>1000000000 THEN RETURN false; END IF;
    END LOOP;
-  ELSIF t->>'tool'='text.stats' THEN
-   IF jsonb_typeof(t->'input'->'text') IS DISTINCT FROM 'string' OR length(t->'input'->>'text')>20000 OR octet_length(t->'input'->>'text')>20000 THEN RETURN false; END IF;
-  ELSE RETURN false; END IF;
+   ELSIF t->>'tool'='text.stats' THEN
+    IF jsonb_typeof(t->'input'->'text') IS DISTINCT FROM 'string' OR length(t->'input'->>'text')>20000 OR octet_length(t->'input'->>'text')>20000 THEN RETURN false; END IF;
+   ELSIF t->>'tool'='text.find' THEN
+    IF jsonb_typeof(t->'input'->'text') IS DISTINCT FROM 'string' OR length(t->'input'->>'text')>20000 OR octet_length(t->'input'->>'text')>20000 THEN RETURN false; END IF;
+    IF jsonb_typeof(t->'input'->'query') IS DISTINCT FROM 'string' OR length(t->'input'->>'query')<1 OR length(t->'input'->>'query')>256 THEN RETURN false; END IF;
+   ELSIF t->>'tool'='math.summary' THEN
+    IF jsonb_typeof(t->'input'->'values') IS DISTINCT FROM 'array' THEN RETURN false; END IF;
+    IF jsonb_array_length(t->'input'->'values')<1 OR jsonb_array_length(t->'input'->'values')>1000 THEN RETURN false; END IF;
+    FOR v IN SELECT value FROM jsonb_array_elements(t->'input'->'values') LOOP
+     IF jsonb_typeof(v)<>'number' THEN RETURN false; END IF;
+     IF (v::text)::numeric<>trunc((v::text)::numeric) OR abs((v::text)::numeric)>1000000000 THEN RETURN false; END IF;
+    END LOOP;
+   ELSE RETURN false; END IF;
  END LOOP;
  -- Every dependency must resolve to a task of the same graph.
  FOR t IN SELECT value FROM jsonb_array_elements(p_graph->'tasks') LOOP

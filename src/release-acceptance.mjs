@@ -62,7 +62,10 @@ import {openObservability,SLOS} from './observability.mjs';
 import {openObservabilityCollector,auditCollectorContinuity,COLLECTOR_WORK_ID} from './observability-collector.mjs';
 import {openHostedExecution,issueHostedPrincipal} from './hosted-execution.mjs';
 import {acceptMissionEndToEnd} from './mission-acceptance.mjs';
-import {acceptBusinessMissionEndToEnd} from './business-acceptance.mjs';
+import {acceptBusinessMissionEndToEnd, businessGraph} from './business-acceptance.mjs';
+import {HostedLeaseRefusal, createHostedLeaseStore, tenantLeaseName, validLeaseName} from './hosted-lease-runtime.mjs';
+import {runHostedLeaseDrill} from './hosted-lease-runtime-drill.mjs';
+import {dependencyOrder, runHostedBusinessAcceptance} from './hosted-business-acceptance.mjs';
 import {measureSystem,recordSystemMeasurements} from './system-telemetry.mjs';
 import {createMeasurementLoop,openMeasurementLoop} from './measurement-loop.mjs';
 import {openHostedKeyRing,parseHostedConnection,planTenantIsolation,resolveHostedConfiguration,hostedReadinessReport} from './hosted-topology.mjs';
@@ -1318,6 +1321,95 @@ export async function acceptLocalRelease(){
      assert.match(checkSource,/error\.code/);
      assert.doesNotMatch(checkSource,/PGPASSWORD/);
      pass('hosted-supervised-runtime-path-is-guarded-and-honest',t);
+    }
+    t=start();{
+     // The Phase Z and Phase AB suites, hosted. Both suites were proved on
+     // one machine, against local stores: a SQLite file for the cross-host
+     // lease, and a local queue for the business reconciliation. This leg
+     // checks the part that can be checked without a network: the lease
+     // store calls the reviewed functions with bound parameters, the
+     // refusals are the database's own reason codes, the business acceptance
+     // uses the Phase AB graph and the Phase AB adjudicator, and the
+     // reviewed SQL can recompute the two tools the business acceptance
+     // needs. The hosted run itself is reported as evidence, never claimed
+     // by this gate.
+     assert.equal(validLeaseName('tenant-a:invoice-register'),true);
+     assert.equal(validLeaseName('a b'),false);
+     assert.equal(tenantLeaseName({tenant:'acme',work:'invoice-register'}),'acme:invoice-register');
+     assert.throws(()=>tenantLeaseName({tenant:'acme/other',work:'x'}),/INVALID_LEASE_TENANT/);
+     // The connection policy is the one every other hosted path uses.
+     await assert.rejects(
+      ()=>runHostedLeaseDrill({databaseUrl:'not-a-connection'}),
+      /INVALID_CONNECTION_URL/
+     );
+     await assert.rejects(
+      ()=>runHostedLeaseDrill({databaseUrl:'postgresql://u:p@db.example.test:5432/postgres',target:'supabase'}),
+      /CANONICAL_TARGET_REQUIRED/
+     );
+     await assert.rejects(
+      ()=>runHostedLeaseDrill({databaseUrl:'postgresql://u:p@db.devnstkszrtftfvcunwo.supabase.co:5432/postgres',target:'rehearsal'}),
+      /REHEARSAL_STANDIN_REFUSED_ON_CANONICAL_HOST/
+     );
+     await assert.rejects(
+      ()=>runHostedBusinessAcceptance({databaseUrl:'not-a-connection'}),
+      /INVALID_CONNECTION_URL/
+     );
+     // The lease store calls the reviewed functions, with the value bound
+     // rather than spliced into the statement, and with the tenant's name
+     // derived rather than supplied.
+     const leaseCalls=[];
+     const leaseClient={
+      async query(text,parameters=[]){leaseCalls.push({text,parameters});return {rows:[]};},
+      async close(){}
+     };
+     const leaseStore=createHostedLeaseStore({client:leaseClient,tenant:'acme'});
+     await leaseStore.acquire({work:'work',holder:'host-a',ttlSeconds:60}).catch(()=>{});
+     assert.match(leaseCalls[0].text,/eternyx_agent_lease\.acquire\(\$1::text,\$2::text,\$3::int\)/);
+     assert.deepEqual(leaseCalls[0].parameters,['acme:work','host-a',60]);
+     // A refusal keeps the database's own reason code and message.
+     const leaseRefusing={
+      async query(){throw Object.assign(Error('LEASE_HELD'),{code:'P0001'});},
+      async close(){}
+     };
+     const refusingLeaseStore=createHostedLeaseStore({client:leaseRefusing,tenant:'acme'});
+     await assert.rejects(
+      ()=>refusingLeaseStore.acquire({work:'work',holder:'host-a',ttlSeconds:60}),
+      error=>{
+       assert.equal(error instanceof HostedLeaseRefusal,true);
+       assert.equal(error.message,'LEASE_HELD');
+       assert.equal(error.code,'P0001');
+       return true;
+      }
+     );
+     // The drill asserts the refusals the reviewed SQL produces, so the
+     // drill cannot drift away from the contract it claims.
+     const leaseSql=readFileSync(join(root,'db','hosted-lease-candidate.sql'),'utf8');
+     const leaseDrill=readFileSync(join(root,'src','hosted-lease-runtime-drill.mjs'),'utf8');
+     for(const reason of ['LEASE_HELD','LEASE_EXPIRED','LEASE_FENCE_LOST']){
+      assert.match(leaseSql,new RegExp("RAISE EXCEPTION '"+reason+"'"));
+      assert.match(leaseDrill,new RegExp("expectRefusal\\(error, '"+reason+"'\\)"));
+     }
+     // The business acceptance is the Phase AB acceptance: the same graph,
+     // the same adjudicator, and the dependency order derived from the
+     // graph rather than assumed.
+     const business=businessGraph();
+     assert.equal(business.tasks.length,8);
+     assert.deepEqual(dependencyOrder(business.tasks).map(task=>task.id),business.tasks.map(task=>task.id));
+     // The reviewed SQL can recompute the two tools the business acceptance
+     // uses, and the acceptance file proves it on the database that runs it.
+     const supervisedSql=readFileSync(join(root,'db','supervised-candidate.sql'),'utf8');
+     assert.match(supervisedSql,/ELSIF p_task->>'tool'='text\.find' THEN/);
+     assert.match(supervisedSql,/ELSIF p_task->>'tool'='math\.summary' THEN/);
+     const supervisedAcceptance=readFileSync(join(root,'db','supervised-acceptance.sql'),'utf8');
+     assert.match(supervisedAcceptance,/text\.find recomputation wrong/);
+     assert.match(supervisedAcceptance,/math\.summary recomputation wrong/);
+     // The hosted acceptance never claims more than it exercised.
+     const businessSource=readFileSync(join(root,'src','hosted-business-acceptance.mjs'),'utf8');
+     assert.match(businessSource,/hostedVerified: false/);
+     assert.match(businessSource,/report\.evidence\.hostedVerified = true/);
+     assert.match(businessSource,/modelCalls: 0/);
+     assert.match(businessSource,/What this does not close/);
+     pass('hosted-phase-z-and-ab-suites-run-against-the-hosted-database',t);
     }
     t=start();{
      // The service levels and the incident record. The system measures a
