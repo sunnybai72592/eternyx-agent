@@ -463,3 +463,32 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   is a multi-window rate, that an alert reaches an operator without someone
   looking, that unacknowledged incidents escalate, or that the recorded
   remediation steps were the steps actually taken.
+- The mission acceptance proves the whole path a mission takes, not the
+  subsystems in isolation. A mission is submitted to the durable queue and
+  waits for review, an approval without the exact confirmation bound to the
+  review hash is refused, and the reviewed graph then runs in a separate OS
+  worker process under the supervisor, which checkpoints every verified task
+  and settles the objective itself. The model boundary registry is probed with
+  the same hostile and ordinary records everywhere, the governed planner is
+  proved to be a routed, costed and recorded model call behind the inference
+  gateway, a hostile observation offered to the planner is withheld while an
+  ordinary one is admitted, and the objective is adjudicated by the verifier
+  against reviewed criteria rather than by the model that proposed the step.
+  The audit chain recomputes after every stage and the incident is closed
+  against a healthy measurement rather than an operator's say-so. It does not
+  prove that a hosted model was exercised, that the subsystems report their
+  own measurements into the observability store, that a long objective
+  survives a mid-horizon restart, or that the stages were covered by one
+  commit rather than recorded in order.
+- The disaster-recovery drill proves what an operator needs to be true after a
+  host dies. The supervisor runs in its own OS process, hangs after its first
+  checkpoint and is killed with `SIGKILL`, and the drill then shows that a
+  dead owner is not an expired claim while the lease is live, that the
+  verified checkpoint survives the kill, that the continuation is a reviewed
+  act whose fence and checkpoint digest must match the durable evidence, that
+  the task which was already verified keeps the thread that verified it so
+  the remaining work ran exactly once, and that the audit chain still
+  recomputes and the incident closes only against a healthy measurement. It
+  does not prove that a lost machine, a lost disk, a lost database or a
+  network partition is survivable, because the drill kills a local process
+  and moves the lease clock forward rather than losing hardware.
