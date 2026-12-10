@@ -50,6 +50,7 @@ import {runAdaptiveSuite,carrierFor} from './adaptive-adversary.mjs';
 import {openAuditChain} from './audit-chain.mjs';
 import {openObservability,SLOS} from './observability.mjs';
 import {acceptMissionEndToEnd} from './mission-acceptance.mjs';
+import {measureSystem,recordSystemMeasurements} from './system-telemetry.mjs';
 import {openHostedKeyRing,parseHostedConnection,planTenantIsolation,resolveHostedConfiguration,hostedReadinessReport} from './hosted-topology.mjs';
 import {rehearseTopology} from '../scripts/rehearse-hosted-topology.mjs';
 import {openCostLedger} from './cost-ledger.mjs';
@@ -1205,6 +1206,60 @@ export async function acceptLocalRelease(){
      assert.equal(mission.externalActions,false);
      pass('end-to-end-mission-acceptance-and-recovery-drill',t);
     }
+   t=start();{
+     // The subsystems report their own numbers.
+     //
+     // The objectives are declared against the subsystems that own the facts
+     // behind them, so the measurement has to come from there too. This
+     // block builds a real queue with a completed objective, a real gateway
+     // with a settled call, a real lease and a real audit chain, measures
+     // them through the telemetry and records the result into a real
+     // observability store. Nothing here is asserted by hand: every number
+     // in the store was derived from the subsystem that owns it.
+     const tdir=join(dir,'telemetry');
+     mkdirSync(tdir,{recursive:true});
+     const tscope={actor:'release-operator',tenant:'local'};
+     const tkey=randomBytes(48);
+     const qpath=join(tdir,'queue.sqlite'),gpath=join(tdir,'gateway.sqlite'),lpath=join(tdir,'lease.sqlite'),apath=join(tdir,'audit.sqlite'),opath=join(tdir,'observability.sqlite');
+     const qstore=openObjectiveQueue(qpath,{mode:'local-rehearsal'});
+     const q=qstore.scope(tscope);
+     const submitted=q.submit({eventId:'telemetry-objective',priority:1,graph:{objective:'Telemetry total',tasks:[{id:'a',tool:'math.sum',input:{values:[2,3]},dependsOn:[]}]}});
+     q.approve({id:submitted.id,reviewHash:submitted.reviewHash,confirmation:'APPROVE '+submitted.reviewHash});
+     assert.equal((await q.dispatchNext()).state,'completed');
+     qstore.close();
+     const g=openInferenceGateway(gpath,{mode:'offline-review',scope:tscope});
+     g.registerTransport({id:'telemetry-fixture',provider:'fixture',model:'telemetry-fixture-v1',digest:'b'.repeat(64),locality:'local',costMicroUsd:0,adapter:{complete:async()=>({text:'ok',toolCalls:[]})}});
+     g.route('chat','telemetry-fixture');
+     await g.complete({purpose:'chat',sensitivity:'public',payload:{a:1},maxTokens:64,callCostMicroUsd:0});
+     g.close();
+     const l=openHostedLease(lpath,{mode:'local-rehearsal'});
+     l.acquire('telemetry','host-a',60000);
+     l.close();
+     const a=openAuditChain(apath,{key:tkey});
+     a.append(tscope,'mission.finished',{objectiveId:submitted.id});
+     a.close();
+     const tenv={ETERNYX_QUEUE_PATH:qpath,ETERNYX_INFERENCE_GATEWAY_PATH:gpath,ETERNYX_HOSTED_LEASE_PATH:lpath,ETERNYX_AUDIT_CHAIN_PATH:apath,ETERNYX_OBSERVABILITY_PATH:opath};
+     const report=measureSystem({env:tenv,scope:tscope,key:tkey});
+     assert.equal(report.measurements.length,SLOS.length);
+     for(const measurement of report.measurements)assert.equal(measurement.state,'measured',JSON.stringify(measurement));
+     assert.equal(report.measurements.find(m=>m.sloId==='mission.success-rate').value,1);
+     const obs=openObservability(opath,{mode:'offline-rehearsal',scope:tscope});
+     try{
+      const recorded=recordSystemMeasurements(obs,report.measurements);
+      assert.equal(recorded.recorded.length,SLOS.length);
+      assert.equal(recorded.unmeasured.length,0);
+      for(const slo of SLOS)assert.equal(obs.budget(slo.id).state,'within-objective');
+      assert.deepEqual(obs.alerts(),[]);
+      // A store that cannot be read leaves its objective unmeasured, and the
+      // silence is never filled with a placeholder that would look measured.
+      const absent=measureSystem({env:{...tenv,ETERNYX_HOSTED_LEASE_PATH:join(tdir,'absent.sqlite')},scope:tscope,key:tkey});
+      const lease=absent.measurements.find(m=>m.sloId==='lease.exclusivity');
+      assert.equal(lease.state,'unmeasured');
+      assert.equal(lease.value,null);
+      assert.equal(absent.measurements.find(m=>m.sloId==='mission.success-rate').state,'measured');
+     }finally{obs.close();}
+    }
+    pass('subsystems-report-their-own-measurements',t);
    t=start();{
      const restore=await rehearseMissionBackup();
     assert.equal(restore.state,'passed');

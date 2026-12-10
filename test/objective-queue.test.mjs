@@ -315,7 +315,12 @@ test('older queues migrate forward without losing objectives',t=>{
  assert.equal(upgraded.listCancellations().length,0);
  assert.deepEqual(upgraded.checkpoints(record.id),[]);
  const version=new DatabaseSync(path).prepare('PRAGMA user_version').get().user_version;
- assert.equal(version,5);
+ // The queue has migrated forward to the schema that carries its own
+ // approval and dispatch timestamps, so it can report its own latency.
+ assert.equal(version,6);
+ const columns=new DatabaseSync(path).prepare('PRAGMA table_info(objectives)').all().map(c=>c.name);
+ assert.ok(columns.includes('approved_at'));
+ assert.ok(columns.includes('dispatched_at'));
 });
 
 test('a renewed lease keeps a live claim alive past its original deadline',t=>{

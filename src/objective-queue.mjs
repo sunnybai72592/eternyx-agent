@@ -6,7 +6,7 @@ import {isDeepStrictEqual} from 'node:util';
 import {createGraphSession,validateGraph} from './graph.mjs';
 import {validateMission,verifyLocalReceipt} from './core.mjs';
 import {backoffMs,classifyFailure,defaultRetryPolicy,validateRetryPolicy} from './retry-policy.mjs';
-const APP=1163152729,LEASE=60000,REVIEW=300000,HEARTBEAT=20000,SCHEMA=5;
+const APP=1163152729,LEASE=60000,REVIEW=300000,HEARTBEAT=20000,SCHEMA=6;
 const deny=code=>{throw Error(code);};
 // Failures that may be retried without a new review. Everything else is
 // terminal: retrying a governance denial would be exactly the wrong answer.
@@ -71,6 +71,17 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now,random=Mat
      if(!columns.includes('recovery_resume_hash'))db.exec("ALTER TABLE objectives ADD COLUMN recovery_resume_hash TEXT;");
      db.exec('PRAGMA user_version=5;');
     };
+    // Schema 6 adds the two timestamps the queue needs to report its own
+    // dispatch latency: when the objective was approved and when it was
+    // dispatched. A row that predates them keeps its meaning: it was never
+    // measured for dispatch latency, so the timestamps stay zero and the
+    // queue reports no latency for it rather than a made-up one.
+    const migrateToSchema6=()=>{
+     const columns=db.prepare('PRAGMA table_info(objectives)').all().map(c=>c.name);
+     if(!columns.includes('approved_at'))db.exec('ALTER TABLE objectives ADD COLUMN approved_at INTEGER NOT NULL DEFAULT 0;');
+     if(!columns.includes('dispatched_at'))db.exec('ALTER TABLE objectives ADD COLUMN dispatched_at INTEGER NOT NULL DEFAULT 0;');
+     db.exec('PRAGMA user_version=6;');
+    };
     tx(()=>{
       const app=db.prepare('PRAGMA application_id').get().application_id,version=db.prepare('PRAGMA user_version').get().user_version;
       if(app===0&&version===0){
@@ -90,8 +101,9 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now,random=Mat
        migrateToSchema4();
       }else if(app===APP&&version===3){
        migrateToSchema4();
-      }else if(app!==APP||![4,SCHEMA].includes(version))deny('UNSUPPORTED_QUEUE_SCHEMA');
-      if(version<SCHEMA)migrateToSchema5();
+      }else if(app!==APP||![4,5,SCHEMA].includes(version))deny('UNSUPPORTED_QUEUE_SCHEMA');
+      if(version<5)migrateToSchema5();
+      if(version<6)migrateToSchema6();
       if(db.prepare('PRAGMA quick_check').get().quick_check!=='ok')deny('QUEUE_INTEGRITY_FAILED');
     });
    }catch(e){db.close();throw e;}
@@ -150,7 +162,7 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now,random=Mat
      deny('QUEUE_RESULT_INTEGRITY');
     }
    }
-    return {id:r.id,manifest,reviewHash:r.review_hash,state:r.state,createdAt:r.created_at,updatedAt:r.updated_at,expiresAt:r.expires_at,leaseUntil:r.lease_until,result,error:r.error,fence:r.fence,attempts:r.attempts,nextAttemptAt:r.next_attempt_at};
+    return {id:r.id,manifest,reviewHash:r.review_hash,state:r.state,createdAt:r.created_at,updatedAt:r.updated_at,expiresAt:r.expires_at,leaseUntil:r.lease_until,approvedAt:r.approved_at,dispatchedAt:r.dispatched_at,result,error:r.error,fence:r.fence,attempts:r.attempts,nextAttemptAt:r.next_attempt_at};
   }
   function scope(ownerInput){
    open();if(!scopeOK(ownerInput))deny('INVALID_QUEUE_SCOPE');const owner=structuredClone(ownerInput);
@@ -181,7 +193,7 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now,random=Mat
      const t=now();expire(owner,t);const r=requireRow(req.id);view(r);
      if(r.state!=='awaiting_review')deny('OBJECTIVE_INACTIVE');
      if(req.reviewHash!==r.review_hash||req.confirmation!=='APPROVE '+r.review_hash)deny('OBJECTIVE_APPROVAL_REQUIRED');
-     db.prepare("UPDATE objectives SET state='approved',updated_at=? WHERE id=?").run(t,r.id);return view(row(r.id));
+      db.prepare("UPDATE objectives SET state='approved',updated_at=?,approved_at=? WHERE id=?").run(t,t,r.id);return view(row(r.id));
     });
    }
    function cancel(id){
@@ -287,7 +299,9 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now,random=Mat
       return view(r); // Do not extend the original approval or execute work.
      }
      if(bound&&r.error!=='CLAIM_EXPIRED')deny('OBJECTIVE_RECOVERY_EVIDENCE_CHANGED');
-     db.prepare("UPDATE objectives SET state='approved',updated_at=?,error=NULL,expires_at=?,recovery_resume_hash=? WHERE id=?").run(t,t+REVIEW,linked?req.reconciliationHash:null,r.id);
+      // A resumed objective is approved again, so its dispatch latency is
+      // measured from this approval and not from the one that was interrupted.
+      db.prepare("UPDATE objectives SET state='approved',updated_at=?,error=NULL,expires_at=?,recovery_resume_hash=?,approved_at=?,dispatched_at=0 WHERE id=?").run(t,t+REVIEW,linked?req.reconciliationHash:null,t,r.id);
      return view(row(r.id));
     });
    }
@@ -375,7 +389,7 @@ export function openObjectiveQueue(path,{mode='locked',clock=Date.now,random=Mat
      // The fence is monotonic per objective. A claim that was taken over can
      // never be written by the previous holder again.
      const token=process.pid+':'+randomUUID(),fence=r.fence+1;
-     db.prepare("UPDATE objectives SET state='running',claim_id=?,lease_until=?,updated_at=?,fence=?,attempts=attempts+1,next_attempt_at=NULL WHERE id=?").run(token,t+LEASE,t,fence,r.id);
+      db.prepare("UPDATE objectives SET state='running',claim_id=?,lease_until=?,updated_at=?,fence=?,attempts=attempts+1,next_attempt_at=NULL,dispatched_at=? WHERE id=?").run(token,t+LEASE,t,fence,t,r.id);
      return {id:r.id,token,graph:v.manifest.graph,graphHash:r.graph_hash,reviewHash:r.review_hash,deadline:t+LEASE,checkpoints:checkpointMap(r.id,v.manifest.graph),fence,attempts:r.attempts+1};
     }
     function claimNext(targetId){
