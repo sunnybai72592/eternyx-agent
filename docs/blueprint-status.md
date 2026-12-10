@@ -946,3 +946,31 @@ the register and the adjudicator's rules are reviewed input for this one
 mission, and a mission whose outcomes need a judgement a program cannot
 make is not covered here -- the honest answer to such a mission is a person
 looking at it, not a receipt.
+
+## The agreed programme after this review
+
+The six consolidation objectives are complete, so the review moved from
+closing gaps in the code to closing gaps in the proof surface. `docs/roadmap-intelligence-os.md`
+records the agreed programme: the vision, the governing principle that no
+capability ships without an adversarial and independently verified
+demonstration on a system we did not control, the three strategic bets
+(earned autonomy, reality binding, guaranteed experience), and the six
+phases that follow.
+
+The sequence is fixed. Phase AC makes the model author the mission plan while
+the independent adjudicator still decides the business verdict, and it runs
+alongside Phase AD, which binds the same guarantees to a real hosted
+Postgres. Phase AE closes the universal action surface, `SECURITY.md` Article
+XIX, and gates Phase AF, which makes L5 autonomy real across hosts. Phase AG
+turns the system into a platform a user feels, and Phase AH keeps the claims
+honest on a schedule. Phase AC and Phase AD start together because AD is the
+long pole.
+
+What this does not close: a plan is not a capability. The programme describes
+work that has not been done, and nothing in this paragraph should be read as
+evidence that a hosted platform, a model-authored mission or an external action
+exists yet. The only evidence the system currently holds is what its own
+release gates prove on one local machine, and the honest statement of the
+current position remains the one the previous review made: no model decided
+the steps, no hosted platform was exercised, and no external action of any kind
+was taken.
