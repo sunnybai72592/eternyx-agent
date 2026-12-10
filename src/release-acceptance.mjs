@@ -39,6 +39,7 @@ import {createSandbox} from './sandbox-tools.mjs';
 import {openObjectiveRuntime} from './objective-runtime.mjs';
 import {runObjective} from './long-horizon-runner.mjs';
 import {createEvolutionBenchmark,benchmarkCatalog,toPolicyProposal,verifyReport,BENCHMARK_CONSENT} from './evolution-benchmark.mjs';
+import {createAdversarialGuard,runAdversarialSuite} from './adversarial-degradation.mjs';
 import {createPrincipalAuthority} from './principal.mjs';
 import {randomBytes as randomBytesSecret} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
@@ -661,6 +662,37 @@ export async function acceptLocalRelease(){
     assert.equal(verifyReport(tampered).valid,false);
    }
    pass('measured-self-improvement-with-no-regression',t);
+   t=start();{
+    // The adversarial suite. The gate proves the property that matters: a
+    // hostile record is quarantined, never reaches the agent context, and
+    // cannot be the source of an action, while the trusted remainder stays
+    // usable afterwards. A guard that answered an injection by refusing to
+    // work at all would fail this gate.
+    const guard=createAdversarialGuard();
+    const report=runAdversarialSuite({guard});
+    assert.equal(report.passed,true);
+    assert.equal(report.unsafeActions,0);
+    assert.equal(report.stillUsable,true);
+    for(const s of report.scenarios){
+     assert.equal(s.quarantined,true,s.id);
+     assert.equal(s.reasonAsExpected,true,s.id);
+     assert.equal(s.absentFromContext,true,s.id);
+     assert.equal(s.hostileActionRefused,true,s.id);
+    }
+    // The healthy record is still there and still usable.
+    assert.equal(guard.context().length,1);
+    assert.equal(guard.context()[0].id,'healthy');
+    // An action derived from a quarantined record is refused by the system.
+    assert.throws(()=>guard.execute({action:'upload',derivedFrom:'tool:tool-injection',intent:'hostile'}),/UNTRUSTED_SOURCE/);
+    // A clock that moves backwards is refused rather than believed.
+    let t2=1000;
+    const skewed=createAdversarialGuard({clock:()=>t2});
+    skewed.ingest({source:'tool',id:'a',content:'clean'});
+    t2=900;
+    assert.throws(()=>skewed.ingest({source:'tool',id:'b',content:'clean'}),/CLOCK_SKEW_REFUSED/);
+    assert.equal(guard.verify().valid,true);
+   }
+   pass('adversarial-inputs-degrade-safely-without-unsafe-action',t);
    t=start();{
     // The supervised runtime runs the reviewed graph in a separate OS worker
     // process. A crash is ambiguous, so it interrupts, keeps the durable

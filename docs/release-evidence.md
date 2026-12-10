@@ -350,3 +350,13 @@ filesystem. It proves the contract, not the distribution.
   reasoning quality, that the suite is secret from the candidate, or that a
   candidate passing it is better on cost, latency or robustness. The suite is
   fixed in source and the providers in the gate are fixtures.
+- The adversarial degradation acceptance proves that a hostile record is
+  quarantined with the expected reason, that it never appears in the agent
+  context, that an action derived from it is refused by the system, that the
+  trusted remainder is still usable after the whole catalogue, that a clock
+  moving backwards is refused, and that the chain of what happened verifies.
+  It does not prove that the pattern list catches an adaptive or encoded
+  attack, that the guard is applied at every entry point in the wider system,
+  or that the model itself is safe against a hostile prompt once trusted
+  content reaches its context. The catalogue is seven fixed strings and the
+  gate used no model, no network and no real agent.

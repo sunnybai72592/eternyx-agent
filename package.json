@@ -41,6 +41,7 @@
     "gateway": "node src/inference-gateway-cli.mjs",
     "capability": "node src/capability-registry-cli.mjs",
     "sandbox": "node src/sandbox-tools-cli.mjs",
-    "benchmark": "node src/evolution-benchmark-cli.mjs"
+    "benchmark": "node src/evolution-benchmark-cli.mjs",
+    "adversarial": "node src/adversarial-cli.mjs"
   }
 }
