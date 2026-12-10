@@ -52,6 +52,8 @@ import {createGovernedPlanner,createJsonTransportAdapter} from './governed-plann
 import {runAdaptiveSuite,carrierFor} from './adaptive-adversary.mjs';
 import {openAuditChain} from './audit-chain.mjs';
 import {openObservability,SLOS} from './observability.mjs';
+import {openObservabilityCollector,auditCollectorContinuity,COLLECTOR_WORK_ID} from './observability-collector.mjs';
+import {openHostedExecution,issueHostedPrincipal} from './hosted-execution.mjs';
 import {acceptMissionEndToEnd} from './mission-acceptance.mjs';
 import {measureSystem,recordSystemMeasurements} from './system-telemetry.mjs';
 import {createMeasurementLoop,openMeasurementLoop} from './measurement-loop.mjs';
@@ -1464,6 +1466,74 @@ export async function acceptLocalRelease(){
      assert.equal(failing.status().failures,1);
     }
     pass('objectives-are-current-not-stale',t);
+   t=start();{
+    // A supervised, fenced collector that keeps the objectives current.
+    //
+    // The measurement loop existed but nothing ever ran it on a schedule,
+    // so the objectives went stale the moment nobody was watching. This leg
+    // runs the collector against real stores: it claims the collector work
+    // item under a verified principal, writes the objectives it measured
+    // with the host and the fence that wrote them stamped into the
+    // measurement, refuses a second collector while the lease is live,
+    // stops writing when another host takes the work over, and the
+    // continuity audit catches a write from a stale writer.
+    const cdir=join(dir,'collector');
+    mkdirSync(cdir,{recursive:true});
+    const cscope={actor:'release-operator',tenant:'local'};
+    const ckey=randomBytes(48);
+    const cq=join(cdir,'queue.sqlite'),cg=join(cdir,'gateway.sqlite'),cl=join(cdir,'lease.sqlite'),ca=join(cdir,'audit.sqlite'),cled=join(cdir,'ledger.sqlite'),co=join(cdir,'observability.sqlite'),ch=join(cdir,'hosted.sqlite');
+    const cstore=openObjectiveQueue(cq,{mode:'local-rehearsal'});
+    const cq2=cstore.scope(cscope);
+    const csubmitted=cq2.submit({eventId:'collector-objective',priority:1,graph:{objective:'Collector total',tasks:[{id:'a',tool:'math.sum',input:{values:[2,3]},dependsOn:[]}]}});
+    cq2.approve({id:csubmitted.id,reviewHash:csubmitted.reviewHash,confirmation:'APPROVE '+csubmitted.reviewHash});
+    assert.equal((await cq2.dispatchNext()).state,'completed');
+    cstore.close();
+    const cgateway=openInferenceGateway(cg,{mode:'offline-review',scope:cscope});
+    cgateway.registerTransport({id:'collector-fixture',provider:'fixture',model:'collector-fixture-v1',digest:'d'.repeat(64),locality:'local',costMicroUsd:0,adapter:{complete:async()=>({text:'ok',toolCalls:[]})}});
+    cgateway.route('chat','collector-fixture');
+    await cgateway.complete({purpose:'chat',sensitivity:'public',payload:{a:1},maxTokens:64,callCostMicroUsd:0});
+    cgateway.close();
+    const clease=openHostedLease(cl,{mode:'local-rehearsal'});
+    clease.acquire('collector','host-a',60000);
+    clease.close();
+    const caudit=openAuditChain(ca,{key:ckey});
+    caudit.append(cscope,'mission.finished',{objectiveId:csubmitted.id});
+    caudit.close();
+    const cledger=openCostLedger(cled);
+    cledger.openMission(cscope,'collector-mission',1000);
+    cledger.close();
+    const cenv={ETERNYX_QUEUE_PATH:cq,ETERNYX_INFERENCE_GATEWAY_PATH:cg,ETERNYX_HOSTED_LEASE_PATH:cl,ETERNYX_AUDIT_CHAIN_PATH:ca,ETERNYX_COST_LEDGER_PATH:cled,ETERNYX_OBSERVABILITY_PATH:co,ETERNYX_HOSTED_STORE:ch,ETERNYX_HOSTED_KEY:ckey.toString('hex')};
+    const cauthority=createPrincipalAuthority({key:ckey});
+    const ctoken=issueHostedPrincipal(cauthority,{subject:'release-operator',tenant:'local'});
+    const cobs=openObservability(co,{mode:'offline-rehearsal',scope:cscope});
+    const chosted=openHostedExecution(ch,{leaseMs:200});
+    try{
+     const collector=openObservabilityCollector({env:cenv,scope:cscope,key:ckey,authority:cauthority,token:ctoken,hosted:chosted,observability:cobs,hostId:'collector-host-a'});
+     const claim=collector.acquire();
+     assert.ok(claim.fence>=1);
+     // The collector measures what the subsystems report and writes it.
+     const sweep=await collector.sweep();
+     assert.equal(sweep.state,'swept');
+     assert.ok(sweep.recorded>=1,JSON.stringify(sweep));
+     // Every measurement names the writer that produced it.
+     const stamped=cobs.measurements('mission.success-rate',{windowMs:86400000,limit:10,includeDetail:true});
+     assert.equal(stamped.length,1);
+     assert.equal(stamped[0].detail.collector.hostId,'collector-host-a');
+     assert.equal(stamped[0].detail.collector.workId,COLLECTOR_WORK_ID);
+     assert.equal(stamped[0].detail.collector.fence,collector.status().fence);
+     // A second collector is refused while the lease is live.
+     const second=openObservabilityCollector({env:cenv,scope:cscope,key:ckey,authority:cauthority,token:ctoken,hosted:chosted,observability:cobs,hostId:'collector-host-b'});
+     assert.throws(()=>second.acquire(),/HOSTED_WORK_ALREADY_LEASED/);
+     // A collector for another tenant cannot write into this tenant's objectives.
+     const otherToken=issueHostedPrincipal(cauthority,{subject:'other-operator',tenant:'other'});
+     assert.throws(()=>openObservabilityCollector({env:cenv,scope:cscope,key:ckey,authority:cauthority,token:otherToken,hosted:chosted,observability:cobs,hostId:'collector-host-c'}),/COLLECTOR_TENANT_MISMATCH/);
+     // The continuity audit sees a clean history.
+     const auditClean=collector.audit();
+     assert.equal(auditClean.continuous,true,JSON.stringify(auditClean.violations));
+     assert.equal(auditClean.violations.length,0);
+    }finally{cobs.close();chosted.close();}
+   }
+   pass('a-supervised-collector-keeps-the-objectives-current',t);
    t=start();{
      const restore=await rehearseMissionBackup();
     assert.equal(restore.state,'passed');

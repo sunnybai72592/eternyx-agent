@@ -815,3 +815,67 @@ rather than a takeover of the scheduler's queue; `hostedExecutionVerified`
 remains false in the release report and the rehearsal is reported
 separately, because a rehearsal on one filesystem is not a hosted platform;
 and no external action of any kind was taken.
+
+## Thirty-second gap addressed after this review
+
+The service objectives were declared, derived from the stores that own their
+facts, and given a freshness rule so that a quiet signal is reported as
+stale rather than as a pass. What none of that closed was the clock.
+Nothing in this repository ever ran the measurement loop on a schedule:
+`npm run measure:loop` swept once and stopped, and the operator had to
+ask the system how it was doing. The objectives therefore went stale the
+moment nobody was watching, and the design answered that by calling the
+objective stale, which is honest and useless. A system that measures
+itself only when somebody asks has objectives that are wrong by default.
+
+`src/observability-collector.mjs` is a supervised, fenced writer that keeps
+the objectives current. It claims a collector work item in the hosted
+execution store under a verified principal, so the tenant of the collector
+is the tenant the principal signed and never a caller's label; a collector
+for another tenant is refused with `COLLECTOR_TENANT_MISMATCH` rather than
+being allowed to write silently elsewhere. The lease is renewed before
+every sweep, not after, because a collector whose renewal failed has been
+fenced out: another host took the work over and moved the fence up. A
+fenced-out collector stops writing. It does not write one last measurement
+"because it had the data", since a measurement written by a host that no
+longer holds the work is a measurement from the past pretending to be the
+present.
+
+The collector measures through the system telemetry, exactly as the loop
+did, and records exactly what the telemetry derived. It never invents a
+measurement and never records a placeholder for an objective it could not
+measure, so an objective whose subsystem cannot be read stays unmeasured
+and the silence stays visible as silence. Every measurement the collector
+writes is stamped with the host, the work item and the fence that wrote it,
+so the store can later answer which writer was current at a given moment.
+
+The fence is only worth something if the store can prove that no
+measurement was written by a writer that had already been replaced. The
+continuity audit reads the measurements back with their stamps and reports
+every measurement whose fence is lower than the highest fence already
+recorded at that moment. The audit is a reader: it never deletes a stale
+measurement, because a write from a fenced-out writer is evidence that the
+fencing failed and erasing it would erase the evidence.
+
+`src/observability.mjs` grew one additive option for this: `measurements()`
+takes `includeDetail`, so a caller that wants to audit who wrote what asks
+for the detail explicitly instead of being handed a parsed document it
+never asked for. The store also exposes `objectives()`, so the audit reads
+the objectives from the store's own contract rather than from a second copy
+of the list that could fall behind the list it audits.
+
+The release gate records the check as
+`a-supervised-collector-keeps-the-objectives-current` and
+`npm run collector` runs the same collector from a shell.
+
+What this does not close: the collector runs as a process on one machine
+against one filesystem; it is not installed as a system service, there is
+no scheduler that restarts it, no watchdog that notices the process died
+and no deployment that runs it on more than one host. The supervised
+property is enforced by the protocol itself -- a fenced-out collector
+stops writing -- and not by an external supervisor that brings it back.
+The continuity audit is read from the store on demand and does not watch
+the store continuously. The collector writes only to a local SQLite
+observability store; no network partition, clock skew between hosts,
+replicated store or database failover was exercised, no hosted platform
+was exercised, and no external action of any kind was taken.

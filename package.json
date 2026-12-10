@@ -59,6 +59,7 @@
     "identity": "node src/mission-identity-cli.mjs",
     "real-model": "node src/real-model-planner-cli.mjs run",
     "hosted:execution": "node src/hosted-execution-cli.mjs",
-    "hosted:rehearse": "node src/hosted-execution-cli.mjs rehearse"
+    "hosted:rehearse": "node src/hosted-execution-cli.mjs rehearse",
+    "collector": "node src/observability-collector-cli.mjs run"
   }
 }
