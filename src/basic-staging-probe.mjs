@@ -1,40 +1,25 @@
+import { readJson, validGenerationId } from './basic-provider-http.mjs';
 import { checkBasicProvider } from './basic-provider-preflight.mjs';
 import { PROFILE, ENDPOINT, buildMockRequest } from './openrouter-mock-transport.mjs';
 import { parseToolCall } from './model-protocol.mjs';
 import { createAgentAuthorizer } from './agent-authorization.mjs';
 import { runVerifiedObjective } from './verified-objective.mjs';
 
-const objective = 'Sum [17,-4,9]';
-const args = '{"values":[17,-4,9]}';
+import { getStagingCase } from './basic-staging-cases.mjs';
+
 const catalogUrl = 'https://openrouter.ai/api/v1/models/' + PROFILE.model + '/endpoints';
 
-async function readJson(fetcher, url, options = {}) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25000);
-  try {
-    const response = await fetcher(url, { ...options, redirect: 'error', signal: controller.signal });
-    if (!response.ok) throw Error('HTTP_' + response.status);
-    const chunks = [];
-    let size = 0;
-    for await (const chunk of response.body) {
-      size += chunk.length;
-      if (size > 1048576) throw Error('RESPONSE_TOO_LARGE');
-      chunks.push(chunk);
-    }
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
-  } finally {
-    clearTimeout(timer);
-    controller.abort();
-  }
-}
-
-export async function runBasicStagingProbe({ key, fetcher = fetch }) {
+export async function runBasicStagingProbe({ key, fetcher = fetch, caseId = 'sum', recordAttempt }) {
+  const { objective, toolName, input, expected } = getStagingCase(caseId);
+  const wireName = toolName.replace('.', '_');
+  const args = JSON.stringify(input);
   if (typeof key !== 'string' || !key.trim()) throw Error('STAGING_KEY_REQUIRED');
   const listing = checkBasicProvider(await readJson(fetcher, catalogUrl));
   if (!listing.eligibleForProbe) throw Error(listing.reason);
   const policy = buildMockRequest({ mode: 'mock-only', requestId: 'staging', modelAlias: PROFILE.alias,
     fixtureId: 'synthetic-greeting-v1' }).request.body.provider;
   const costs = [];
+  const generationIds = [];
   let acceptedCall;
   const transport = {
     async complete(request) {
@@ -42,15 +27,18 @@ export async function runBasicStagingProbe({ key, fetcher = fetch }) {
       if (acceptedCall) {
         const observation = request.messages.at(-1);
         if (observation.role !== 'tool' || observation.toolCallId !== acceptedCall.id ||
-            observation.content !== '{"sum":22}') throw Error('LOCAL_OBSERVATION_MISMATCH');
+            observation.content !== JSON.stringify(expected)) throw Error('LOCAL_OBSERVATION_MISMATCH');
         messages.push({ role: 'assistant', content: null, tool_calls: [acceptedCall] },
           { role: 'tool', tool_call_id: acceptedCall.id, content: observation.content });
       }
       const tool = request.tools[0];
       const body = { model: PROFILE.model, provider: policy, stream: false, max_completion_tokens: 128,
-        messages, tools: [{ type: 'function', function: { name: 'math_sum', description: tool.description,
+        messages, tools: [{ type: 'function', function: { name: wireName, description: tool.description,
           parameters: tool.parameters } }], tool_choice: 'auto' };
+      const attempt = costs.length + 1;
+      await recordAttempt?.({ caseId, attempt, phase: 'started' });
       costs.push(null);
+      generationIds.push(null);
       let response;
       try {
         response = await readJson(fetcher, ENDPOINT, { method: 'POST', headers: {
@@ -58,8 +46,11 @@ export async function runBasicStagingProbe({ key, fetcher = fetch }) {
       } catch (error) {
         throw Error(/^HTTP_\d{3}$/.test(error.message) ? error.message : 'PROVIDER_RESPONSE_UNAVAILABLE');
       }
+      if (validGenerationId(response?.id)) generationIds[generationIds.length - 1] = response.id;
       const cost = response?.usage?.cost;
       if (typeof cost === 'number' && Number.isFinite(cost) && cost >= 0) costs[costs.length - 1] = cost;
+      await recordAttempt?.({ caseId, attempt, phase: 'response', generationId: generationIds.at(-1),
+        reportedCost: costs.at(-1) });
       if (cost !== 0) throw Error('ZERO_COST_UNCONFIRMED');
       const choice = response.choices?.[0];
       if (response.error || response.model !== PROFILE.model || response.provider !== PROFILE.providerLabel ||
@@ -71,14 +62,15 @@ export async function runBasicStagingProbe({ key, fetcher = fetch }) {
         return { text: choice.message.content, toolCalls: [] };
       }
       if (choice.finish_reason !== 'tool_calls' || !Array.isArray(calls) || calls.length !== 1 ||
-          calls[0]?.type !== 'function' || calls[0].function?.name !== 'math_sum') throw Error('EXPECTED_SUM_CALL');
-      const call = parseToolCall({ id: calls[0].id, name: 'math.sum', arguments: calls[0].function.arguments });
-      if (JSON.stringify(call.arguments) !== args) throw Error('UNEXPECTED_SUM_INPUT');
-      acceptedCall = { id: call.id, type: 'function', function: { name: 'math_sum', arguments: args } };
+          calls[0]?.type !== 'function' || calls[0].function?.name !== wireName) throw Error(caseId === 'sum' ? 'EXPECTED_SUM_CALL' : 'EXPECTED_CASE_CALL');
+      const call = parseToolCall({ id: calls[0].id, name: toolName, arguments: calls[0].function.arguments });
+      if (JSON.stringify(call.arguments) !== args) throw Error(caseId === 'sum' ? 'UNEXPECTED_SUM_INPUT' : 'UNEXPECTED_CASE_INPUT');
+      acceptedCall = { id: call.id, type: 'function', function: { name: wireName, arguments: args } };
       return { text: null, toolCalls: [call] };
     }
   };
   const run = await runVerifiedObjective(objective, { transport, authorizer: createAgentAuthorizer(), maxSteps: 2 });
-  return { model: PROFILE.model, provider: PROFILE.providerSlug, objective, verified: run.objectiveVerified,
-    reason: run.reason ?? null, receipts: run.receipts, reportedCostPerAttempt: costs };
+  return { caseId, model: PROFILE.model, provider: PROFILE.providerSlug, objective, verified: run.objectiveVerified,
+    verifiedAnswer: run.objectiveVerified ? run.final.trim() : null,
+    reason: run.reason ?? null, receipts: run.receipts, reportedCostPerAttempt: costs, generationIds };
 }
