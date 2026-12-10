@@ -14,6 +14,10 @@ BEGIN;
 
 -- A weak application role: usage on the tenant schema and nothing else.
 CREATE ROLE eternyx_tenant_probe NOLOGIN;
+-- The session must be able to assume the probe role. On a hosted project the
+-- owner can already do this; on a managed rehearsal database the membership
+-- is granted inside this transaction and disappears with it.
+GRANT eternyx_tenant_probe TO CURRENT_USER;
 GRANT USAGE ON SCHEMA eternyx_agent_tenant TO eternyx_tenant_probe;
 GRANT SELECT, INSERT ON eternyx_agent_tenant.records TO eternyx_tenant_probe;
 
@@ -80,6 +84,7 @@ DROP FUNCTION eternyx_agent_tenant.probe_count();
 DROP FUNCTION eternyx_agent_tenant.probe_write(uuid);
 REVOKE ALL ON TABLE eternyx_agent_tenant.records FROM eternyx_tenant_probe;
 REVOKE ALL ON SCHEMA eternyx_agent_tenant FROM eternyx_tenant_probe;
+REVOKE eternyx_tenant_probe FROM CURRENT_USER;
 DROP ROLE eternyx_tenant_probe;
 
 ROLLBACK;

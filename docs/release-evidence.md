@@ -676,3 +676,26 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   `a-real-business-mission-is-verified-end-to-end`. No model was consulted,
   no network was used, no hosted platform was exercised and no external
   action was taken.
+- **The hosted migrations, applied to a real PostgreSQL.** The four reviewed
+  migrations had only ever been applied to a disposable instance that the
+  repository created and destroyed itself, so "hosted" in the release gate
+  named a rehearsal rather than a place. `scripts/apply-hosted-migration.mjs`
+  applies them to a real PostgreSQL, verifies them with the hosted
+  acceptance scripts, rolls them back and reapplies them, and it separates
+  the canonical project from the managed rehearsal database rather than
+  blurring them: the canonical target refuses any host that is not a
+  Supabase host, the disposable platform stand-in is refused on the
+  canonical host, and every run needs its own exact confirmation phrase. The
+  credential never reaches a command argument, because the URL is split into
+  `PG*` environment variables for the child process and only the host and
+  database name are ever printed. On a managed PostgreSQL 17 instance the
+  four migrations applied, `db/hosted-preflight.sql`,
+  `db/supervised-acceptance.sql`, `db/hosted-lease-acceptance.sql` and
+  `db/hosted-tenant-acceptance.sql` passed, and the rollback removed all
+  four schemas: a weak application role saw exactly its own tenant's rows, a
+  write for another tenant was refused by the policy rather than by a
+  missing grant, and an unclaimed session saw nothing. The release gate
+  records the check as `hosted-postgres-apply-path-is-complete-and-guarded`.
+  The canonical project was not touched, the Agent's runtime still does not
+  talk to either database, and hosted authentication, backups and recovery
+  remain unproven.
