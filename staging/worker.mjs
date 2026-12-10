@@ -693,6 +693,13 @@ act(()=>refresh());
 `;
 const assets=new Map([['/',[browserHtml,'text/html']],['/stage.css',[browserCss,'text/css']],['/stage.js',[browserJs,'text/javascript']]]);
 const routes={capabilities:[],preflight:['graph'],plan:['objective'],prepare:[],list:[],inspect:['id'],approve:['id','reviewHash','confirmation'],cancel:['id']};
+// Both legacy paths must still be inside their current execution window
+// and hold the same reviewed claim immediately before publishing a receipt.
+async function publishLegacyResult(db,env,row,clock,result){
+ const now=clock();
+ if(!settings(env,now)?.active||workforceMode(env)!=='legacy'||now>=row.claimed_at+windowMs)return;
+ await run(db,"UPDATE agent_stage_jobs SET state='completed',result=? WHERE id=? AND owner=? AND review_hash=? AND state='running' AND claimed_at=?",JSON.stringify(result),row.id,row.owner,row.review_hash,row.claimed_at);
+}
 // The fixed sample can finish in the short platform waitUntil window. D1
 // claim fencing keeps this path mutually exclusive with the ordinary cron.
 function dispatchApprovedSample(ctx,env,db,approved,clock){
@@ -706,8 +713,7 @@ function dispatchApprovedSample(ctx,env,db,approved,clock){
   if(!claimed)return;
   if(jobKind(claimed)!=='sample'||await hash(manifest(claimed))!==approved.review_hash)throw Error('REVIEW_INTEGRITY');
   const result=await results(claimed);
-  if(!settings(env,clock())?.active)return;
-  await run(db,"UPDATE agent_stage_jobs SET state='completed',result=? WHERE id=? AND owner=? AND review_hash=? AND state='running' AND claimed_at=?",JSON.stringify(result),claimed.id,claimed.owner,approved.review_hash,now);
+  await publishLegacyResult(db,env,claimed,clock,result);
  }).catch(()=>{
   // Do not expose inputs or identities. A failed claim never bypasses fencing;
   // unclaimed rows remain queued, while the normal stale-claim policy applies
@@ -795,7 +801,7 @@ export function createStagingWorker({clock=Date.now}={}){
    const row=await first(db,"UPDATE agent_stage_jobs SET state='running',claimed_at=?1 WHERE id=(SELECT id FROM agent_stage_jobs WHERE state='approved' AND expires_at>?1 ORDER BY created_at,id LIMIT 1) AND state='approved' AND expires_at>?1 RETURNING *",now);
    if(!row)return;
    const result=await results(row);
-   await run(db,"UPDATE agent_stage_jobs SET state='completed',result=? WHERE id=? AND owner=? AND state='running' AND claimed_at=?",JSON.stringify(result),row.id,row.owner,now);
+   await publishLegacyResult(db,env,row,clock,result);
   }
  };
 }
