@@ -306,9 +306,27 @@ filesystem. It proves the contract, not the distribution.
   local store is a rehearsal on one filesystem and cannot arbitrate between
   real hosts.
 
-
 ## Performance evidence integrity
 
 The performance runner requires every declared ceiling to be a finite nonnegative number. It rejects omitted or unexpected ceilings rather than silently disabling checks, checks exact unrounded latency and memory values, and requires the expected sample count for each workload. Display rounding does not affect gate decisions. Memory figures are sampled in the measuring process, not continuous or aggregate worker-process maxima. The optional `dir` argument is a parent for a newly created scratch directory; only that child is removed. No caller-owned files or databases are used by the benchmark.
 
 The local HTTP security boundary and actual browser accessibility evidence are recorded separately. Missing Chrome or ChromeDriver leaves browser accessibility skipped, not passed. The aggregate local gate remains a local rehearsal and cannot establish production readiness.
+- The governed inference gateway acceptance proves that a purpose with no
+  route cannot be dispatched, that sensitive work is refused by a remote
+  transport and the refusal is on the record, that a caller cannot understate
+  the cost of its own call, and that the daily ceiling stops the call before
+  the transport is reached. It does not prove that a real provider was
+  contacted, that the registered costs match a provider's actual billing, that
+  the locality rule matches a data-protection regime, or that the digest of a
+  registered transport is the digest of the model that answered. The gate ran
+  entirely offline against a fixture adapter.
+- The capability promotion acceptance proves that a locked capability stays
+  locked until a reviewed promotion is activated, that a review whose own
+  checks failed cannot be activated even with a correct hash, that a remote
+  promotion without an egress review and a bounded budget is refused, that a
+  local promotion carrying remote bounds is refused, and that a demotion
+  returns the capability to locked. It does not prove that any review was the
+  right review, that the gates are the right gates, or that a promoted
+  capability behaves correctly in the kernel. No capability was unlocked and
+  the kernel catalogue was not changed.
+>>>>>>> f7e12a2 (feat(capability): make a locked capability a state with a review record)
