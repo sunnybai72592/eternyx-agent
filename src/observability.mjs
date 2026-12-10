@@ -150,7 +150,8 @@ export function openObservability(path, { mode = 'offline-rehearsal', scope = { 
     const win = windowMs ?? slo.windowMs;
     if (!integer(win, 1000, 604800000)) deny('INVALID_MEASUREMENT_WINDOW');
     return tx(() => {
-      const rows = db.prepare('SELECT ok FROM measurements WHERE slo_id=? AND at>=?').all(slo.id, now() - win);
+      const t = now();
+      const rows = db.prepare('SELECT ok FROM measurements WHERE slo_id=? AND at>=?').all(slo.id, t - win);
       const total = rows.length;
       const failed = rows.filter(r => r.ok === 0).length;
       const allowedFailureRate = slo.comparator === 'at-least' ? 1 - slo.target : 0;
@@ -164,7 +165,15 @@ export function openObservability(path, { mode = 'offline-rehearsal', scope = { 
       const burnRate = allowedFailureRate === 0
         ? (observedFailureRate > 0 ? Infinity : 0)
         : (observedFailureRate / allowedFailureRate);
-      const met = total > 0 && failed === 0 && (slo.comparator === 'at-least' ? rows.every(r => r.ok === 1) : true);
+      // Freshness is a separate fact from health. The newest measurement is
+      // looked up regardless of the window, so an objective that was measured
+      // once and never refreshed again is reported as stale rather than as
+      // unmeasured or as healthy. A system that stopped reporting used to
+      // look exactly like a system that was reporting perfectly.
+      const latest = db.prepare('SELECT seq,at FROM measurements WHERE slo_id=? ORDER BY at DESC LIMIT 1').get(slo.id);
+      const ageMs = latest ? t - latest.at : null;
+      const stale = latest !== undefined && ageMs > win;
+      const met = total > 0 && failed === 0 && !stale && (slo.comparator === 'at-least' ? rows.every(r => r.ok === 1) : true);
       return {
         sloId: slo.id,
         subsystem: slo.subsystem,
@@ -177,7 +186,10 @@ export function openObservability(path, { mode = 'offline-rehearsal', scope = { 
         allowedFailureRate,
         remainingBudget: remaining,
         burnRate,
-        state: total === 0 ? 'unmeasured' : (failed === 0 ? 'within-objective' : 'breached'),
+        latestAt: latest ? latest.at : null,
+        ageMs,
+        stale,
+        state: total === 0 ? (stale ? 'stale' : 'unmeasured') : (failed === 0 ? 'within-objective' : 'breached'),
         met
       };
     });
@@ -285,8 +297,12 @@ export function openObservability(path, { mode = 'offline-rehearsal', scope = { 
       if (current.state === 'declared') deny('INCIDENT_NOT_ACKNOWLEDGED');
       const slo = sloById(current.slo_id);
       const win = slo.windowMs;
-      const latest = db.prepare('SELECT seq,at,value,ok FROM measurements WHERE slo_id=? AND at>=? ORDER BY at DESC LIMIT 1').get(slo.id, now() - win);
+      const latest = db.prepare('SELECT seq,at,value,ok FROM measurements WHERE slo_id=? ORDER BY at DESC LIMIT 1').get(slo.id);
       if (!latest) deny('INCIDENT_RESOLUTION_UNVERIFIED');
+      // A measurement that has aged out of the window is not evidence that
+      // the objective is healthy now. Closing an incident on a stale signal
+      // is how an incident comes back three hours later.
+      if (latest.at < now() - win) deny('INCIDENT_RESOLUTION_STALE');
       const withinObjective = slo.comparator === 'at-least' ? latest.ok === 1 : latest.value <= slo.target;
       if (!withinObjective) deny('INCIDENT_RESOLUTION_UNVERIFIED');
       if (measurementSeq !== null && measurementSeq !== latest.seq) deny('INCIDENT_RESOLUTION_UNVERIFIED');
@@ -342,6 +358,10 @@ export function openObservability(path, { mode = 'offline-rehearsal', scope = { 
       scope: { actor: scope.actor, tenant: scope.tenant },
       objectives,
       alerts: alerts({ windowMs, burnRateThreshold }),
+      // A stale objective is not an alert: nothing is burning, the signal has
+      // simply gone quiet. It is on the screen anyway, because an objective
+      // that stopped reporting must not be mistaken for one that is healthy.
+      stale: objectives.filter(objective => objective.state === 'stale').map(objective => ({ sloId: objective.sloId, latestAt: objective.latestAt, ageMs: objective.ageMs })),
       incidents: incidents({ limit: 20 }),
       chain: verify()
     };

@@ -105,9 +105,12 @@ and the alerts already in the store. The audit chain needs its signing key to
 be read, so `ETERNYX_AUDIT_KEY` is taken as a hexadecimal string; without it
 the audit objective is unmeasured with the reason, not a guess.
 
-The module is a reader. It opens each store in the operator's own review
-mode, closes it again, refuses to open a store that is not already on disk,
-and never relaxes a mode or writes to a subsystem store.
+The module is a reader of the subsystems it measures. It opens each of them
+in the operator's own review mode, closes it again, refuses to open one that
+is not already on disk, and never relaxes a mode or writes to a subsystem
+store. The one store it does create is the sink it writes into: the
+observability store is created when it is configured and missing, because a
+measurement that cannot be written anywhere is not a measurement.
 
 ## The acceptance now measures the system
 

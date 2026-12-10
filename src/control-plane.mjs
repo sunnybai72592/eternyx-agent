@@ -7,6 +7,7 @@ import { openHostedLease } from './hosted-lease.mjs';
 import { openInferenceGateway } from './inference-gateway.mjs';
 import { openObjectiveQueue } from './objective-queue.mjs';
 import { openObjectiveRuntime } from './objective-runtime.mjs';
+import { openObservability } from './observability.mjs';
 import { openPolicyArtifacts } from './policy-artifacts.mjs';
 import { openSemanticMemory } from './semantic-memory.mjs';
 
@@ -98,6 +99,24 @@ export const SUBSYSTEMS = Object.freeze([
     env: 'ETERNYX_AUDIT_CHAIN_PATH',
     open: (path, scope, options) => openAuditChain(path, { key: options.key }),
     read: (store, scope) => ({ head: store.head(), entries: store.entries(scope, 1000).length }),
+    chain: store => store.verify()
+  },
+  {
+    // The observability store is the surface that says whether the other
+    // surfaces are healthy, so it belongs on the operator's single screen
+    // like every other subsystem that keeps durable state.
+    id: 'observability',
+    env: 'ETERNYX_OBSERVABILITY_PATH',
+    open: (path, scope) => openObservability(path, { mode: 'offline-rehearsal', scope }),
+    read: store => {
+      const report = store.report();
+      return {
+        objectives: report.objectives.length,
+        alerts: report.alerts.length,
+        stale: report.stale.length,
+        incidents: report.incidents.length
+      };
+    },
     chain: store => store.verify()
   }
 ]);

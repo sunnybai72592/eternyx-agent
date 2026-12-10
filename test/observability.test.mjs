@@ -173,3 +173,54 @@ test('a tampered incident timeline does not verify', () => {
     } finally { reopened.close(); }
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test('a measurement that has aged out of the window is stale, not healthy and not silent', () => {
+  const { store, dir } = open();
+  try {
+    store.record('mission.success-rate', 1);
+    const fresh = store.budget('mission.success-rate');
+    assert.equal(fresh.state, 'within-objective');
+    assert.equal(fresh.stale, false);
+    assert.equal(fresh.ageMs, 0);
+    store.close();
+    // A day later the same measurement is no longer evidence that the
+    // objective is healthy now. It is old evidence, and it is reported as
+    // old rather than as a pass.
+    const later = openObservability(join(dir, 'observability.sqlite'), { mode: 'offline-rehearsal', clock: () => 1000000 + 90000000 });
+    try {
+      const stale = later.budget('mission.success-rate');
+      assert.equal(stale.state, 'stale');
+      assert.equal(stale.stale, true);
+      assert.equal(stale.samples, 0);
+      assert.equal(stale.ageMs, 90000000);
+      assert.equal(stale.latestAt, 1000000);
+      assert.equal(stale.met, false);
+      // A stale objective is not an alert: nothing is burning, the signal
+      // has simply gone quiet. It is on the operator's screen anyway.
+      assert.equal(later.alerts().some(alert => alert.sloId === 'mission.success-rate'), false);
+      const report = later.report();
+      assert.equal(report.stale.length, 1);
+      assert.equal(report.stale[0].sloId, 'mission.success-rate');
+      assert.equal(report.stale[0].ageMs, 90000000);
+      // An objective that was never measured at all is still unmeasured, and
+      // it is not confused with an old measurement.
+      assert.equal(later.budget('lease.exclusivity').state, 'unmeasured');
+    } finally { later.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('an incident cannot be closed against a stale measurement', () => {
+  const { store, dir } = open();
+  try {
+    store.record('mission.success-rate', 1);
+    const incident = store.declare({ title: 'Mission dispatch failing', severity: 'sev2', sloId: 'mission.success-rate' });
+    store.acknowledge(incident.id);
+    store.mitigate(incident.id);
+    store.close();
+    const later = openObservability(join(dir, 'observability.sqlite'), { mode: 'offline-rehearsal', clock: () => 1000000 + 90000000 });
+    try {
+      assert.throws(() => later.resolve(incident.id), /INCIDENT_RESOLUTION_STALE/);
+      assert.equal(later.incident(incident.id).state, 'mitigated');
+    } finally { later.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

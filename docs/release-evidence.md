@@ -510,3 +510,25 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   lease, gateway or audit chain report the same numbers, that an in-flight
   objective is visible to the success rate, that the cost ledger's per-mission
   ceilings are wired in, or that anything schedules the measurement.
+- The objectives are current, not stale. A store that held one measurement
+  from yesterday and a store that held a measurement from a second ago used
+  to be indistinguishable — both said "within objective" — so a system that
+  had stopped reporting looked exactly like a system that was reporting
+  perfectly, and the alert list stayed silent because nothing was burning.
+  The budget of an objective now names the moment of its newest measurement,
+  its age and whether it has aged out of the window, and the state of an
+  objective is one of four: `unmeasured` (never measured), `stale` (measured,
+  and the signal has gone quiet), `within-objective` and `breached`. A stale
+  objective is on the operator's screen and off the alert list, and an
+  incident cannot be closed against a measurement that has expired, which is
+  refused with `INCIDENT_RESOLUTION_STALE` rather than with the
+  `INCIDENT_RESOLUTION_UNVERIFIED` that means there is no measurement at
+  all. The measurement loop sweeps the telemetry on an interval and records
+  what it derived; a sweep that throws is a failed sweep that is counted and
+  reported while the loop keeps going, and the loop never invents a
+  measurement. The cost ledger now exposes its own per-mission ceilings and
+  the budget objective reads them, and the observability store is a
+  subsystem of the control plane. It does not prove that anything schedules
+  the loop, that the loop is fenced or single-owner, that a failed sweep is
+  linked to the stale objectives it caused, or that the cost ledger's own
+  integrity is measured.

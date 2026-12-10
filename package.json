@@ -53,6 +53,7 @@
     "rehearse:topology": "node scripts/rehearse-hosted-topology.mjs",
     "observability": "node src/observability-cli.mjs",
     "accept:mission": "node src/mission-acceptance-cli.mjs all",
-    "telemetry": "node src/system-telemetry-cli.mjs measure"
+    "telemetry": "node src/system-telemetry-cli.mjs measure",
+    "measure:loop": "node src/measurement-loop-cli.mjs sweep"
   }
 }

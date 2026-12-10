@@ -482,3 +482,86 @@ recomputes and not that every subsystem write is covered by it; nothing
 schedules the telemetry, so the objectives stay unmeasured rather than stale
 when no operator calls it; and no hosted model, provider or network was
 exercised by any of it.
+
+## Twenty-seventh gap addressed after this review
+
+Phase U made each objective a derivation from the store that owns the facts
+behind it, so the numbers in the observability store became the system's own
+numbers instead of the acceptance's own numbers. That closed the first half
+of the measurement gap and left the second half open, and the two halves have
+the same shape. Nothing was keeping those numbers current. A store that held
+one measurement from yesterday and a store that held a measurement from a
+second ago were indistinguishable: both said "within objective", both had a
+full error budget, and neither was on the alert list. A system that had
+stopped reporting — because the process died, because the store was
+unreachable, because nobody called the measurement — looked exactly like a
+system that was reporting perfectly, and the alert list stayed silent,
+because nothing was burning. The signal had simply gone quiet, and the
+store could not tell that from a healthy signal.
+
+`src/observability.mjs` now carries freshness as a fact. The budget of an
+objective names the moment of its newest measurement, how old that
+measurement is, and whether it has aged out of the window the objective
+applies to. The state of an objective is one of four: `unmeasured`, meaning
+it has never been measured and nothing is known; `stale`, meaning it was
+measured and the signal has gone quiet; `within-objective`, meaning there are
+fresh measurements inside the objective; and `breached`, meaning there are
+fresh measurements outside it. `stale` is deliberately neither `unmeasured`
+nor `within-objective`, because an objective that has never run and an
+objective that ran yesterday and has not run since are different facts, and
+because a measurement that says nothing about now must not be reported as a
+pass. A stale objective is not an alert, because nothing is burning, but it
+is on the operator's screen: the report carries a stale list naming each one
+with the moment and the age of its last measurement, and the control plane's
+observability row counts them. And the rule that an incident may only be
+closed against a healthy signal now has a second half: closing one against a
+measurement that has aged out of the window is refused with
+`INCIDENT_RESOLUTION_STALE`, separately from the
+`INCIDENT_RESOLUTION_UNVERIFIED` that means there is no measurement at all,
+because one is an absence of evidence and the other is evidence that has
+expired.
+
+`src/measurement-loop.mjs` is what keeps the objectives current. It sweeps
+the telemetry on an interval and records what it derived, using the same
+measurement code the operator's own command uses, so there is no second
+implementation of what a measurement is. It is deliberately boring about
+failure: a sweep that throws is a failed sweep that is counted and
+reported, never an exception that takes the loop down, because a
+measurement loop that dies is one that reports nothing from then on. The
+failure is visible in the store anyway, because a failed sweep means the
+objectives stop being refreshed and the freshness rule turns them stale. The
+loop never invents a measurement and never records a placeholder, so the
+silence stays silence, and it is bounded: a run performs a fixed number of
+sweeps and a scheduled loop stops after a number of sweeps.
+
+Two smaller gaps closed with it. The cost ledger now exposes
+`missions(scope)`, which lists every mission in the scope with its ceiling
+beside what it reserved and settled, and the budget objective reads it, so
+the objective declared against the `cost-ledger` subsystem is actually read
+from that subsystem: it is one only when the tenant's daily ceiling holds
+and every mission the ledger knows about is inside its own ceiling, with the
+missions that are not named by their id and the sources that could not be
+read named in the detail. And the observability store is now a subsystem of
+the control plane, so the operator's single screen carries the objectives,
+the alerts, the stale objectives and the incidents beside every other durable
+store.
+
+The documented detail is in `docs/measurement-freshness.md`. The release gate
+records the check as `objectives-are-current-not-stale`, and it proves the
+claim against real stores: a swept objective is fresh and within its
+objective, the same measurement a day later is stale and is on the screen and
+not on the alert list, an incident cannot be closed against it, and a sweep
+that fails is counted while the loop keeps going.
+
+What this does not close: the windows are long, so a system that stops
+reporting is called stale only after a day of silence, and a shorter window
+would catch it sooner and forget more; nothing in the repository schedules
+the loop, so until a deployment runs it the objectives go stale and stay
+stale, which is honest but is not a measurement; the loop runs in one
+process, is not fenced and holds no lease, so two copies would both write to
+the store; a failed sweep is visible in the loop and a stale objective is
+visible in the store, but nothing links the two and an operator joins them by
+hand; the cost ledger's own integrity is still not measured, because it has
+no hash-chained log to recompute; and every store behind the numbers is
+still a local rehearsal, so nothing here proves a hosted lease, gateway,
+ledger or audit chain report the same numbers.
