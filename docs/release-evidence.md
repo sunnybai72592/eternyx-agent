@@ -306,9 +306,75 @@ filesystem. It proves the contract, not the distribution.
   local store is a rehearsal on one filesystem and cannot arbitrate between
   real hosts.
 
-
 ## Performance evidence integrity
 
 The performance runner requires every declared ceiling to be a finite nonnegative number. It rejects omitted or unexpected ceilings rather than silently disabling checks, checks exact unrounded latency and memory values, and requires the expected sample count for each workload. Display rounding does not affect gate decisions. Memory figures are sampled in the measuring process, not continuous or aggregate worker-process maxima. The optional `dir` argument is a parent for a newly created scratch directory; only that child is removed. No caller-owned files or databases are used by the benchmark.
 
 The local HTTP security boundary and actual browser accessibility evidence are recorded separately. Missing Chrome or ChromeDriver leaves browser accessibility skipped, not passed. The aggregate local gate remains a local rehearsal and cannot establish production readiness.
+- The governed inference gateway acceptance proves that a purpose with no
+  route cannot be dispatched, that sensitive work is refused by a remote
+  transport and the refusal is on the record, that a caller cannot understate
+  the cost of its own call, and that the daily ceiling stops the call before
+  the transport is reached. It does not prove that a real provider was
+  contacted, that the registered costs match a provider's actual billing, that
+  the locality rule matches a data-protection regime, or that the digest of a
+  registered transport is the digest of the model that answered. The gate ran
+  entirely offline against a fixture adapter.
+- The capability promotion acceptance proves that a locked capability stays
+  locked until a reviewed promotion is activated, that a review whose own
+  checks failed cannot be activated even with a correct hash, that a remote
+  promotion without an egress review and a bounded budget is refused, that a
+  local promotion carrying remote bounds is refused, and that a demotion
+  returns the capability to locked. It does not prove that any review was the
+  right review, that the gates are the right gates, or that a promoted
+  capability behaves correctly in the kernel. No capability was unlocked and
+  the kernel catalogue was not changed.
+- The sandboxed tool surface acceptance proves that a file can be written
+  and read back with both results verified against the bytes, that a path
+  outside the root is refused, that a symlink out of the root is refused even
+  though its path is inside, and that only an allowlisted program with
+  allowlisted arguments may run. It does not prove the sandbox is a boundary
+  against a hostile program, that the allowlists are the right allowlists, or
+  that the surface is safe to expose to a model. The tools are not yet wired
+  into the agent loop and the gate never exposed one to a model.
+- The long-horizon objective runtime acceptance proves that a step is
+  committed against the state it was planned against, that a stale step is
+  rejected rather than recorded, that a run resumes only from a checkpoint it
+  can name by digest, that a run survives the process that opened it, that
+  the step budget is checked before a step, and that only a verifier verdict
+  may complete a run. It does not prove that a long objective converges, that
+  a planner can find the right sequence, or that the wall-clock budget is the
+  right one. The planner in the gate is a fixed function: no model was
+  consulted and the runtime does not yet choose what to do next.
+- The held-out self-improvement benchmark acceptance proves that a candidate
+  which regresses a case is held regardless of how many cases it won, that a
+  candidate which merely ties the baseline is not an improvement, that an
+  eligible candidate produces evidence the Phase B hypothesis gate accepts,
+  that the benchmark itself has no promotion path, that activation still
+  requires the exact manifest hash confirmation, and that a tampered report
+  does not verify. It does not prove that the eleven-case suite measures
+  reasoning quality, that the suite is secret from the candidate, or that a
+  candidate passing it is better on cost, latency or robustness. The suite is
+  fixed in source and the providers in the gate are fixtures.
+- The adversarial degradation acceptance proves that a hostile record is
+  quarantined with the expected reason, that it never appears in the agent
+  context, that an action derived from it is refused by the system, that the
+  trusted remainder is still usable after the whole catalogue, that a clock
+  moving backwards is refused, and that the chain of what happened verifies.
+  It does not prove that the pattern list catches an adaptive or encoded
+  attack, that the guard is applied at every entry point in the wider system,
+  or that the model itself is safe against a hostile prompt once trusted
+  content reaches its context. The catalogue is seven fixed strings and the
+  gate used no model, no network and no real agent.
+- The governed context acceptance proves that a source carrying an instruction
+  aimed at the model contributes no excerpt to the research context, that the
+  injected sentence appears in no form in the rendered context, that a clean
+  source in the same corpus still reaches the model, that the withheld source
+  is reported with its reason and digest and can never be cited, that the
+  agent loop withholds a screened tool result and records the quarantine in
+  the run record, and that the context chain verifies. It does not prove
+  that the pattern list catches an adaptive or encoded attack, that every
+  entry point in the system routes outside content through the context, that
+  an injection split across several tool results is caught, or that a model
+  is safe once ordinary-looking content reaches its context. The gate used
+  no hosted model, no network and no real agent.

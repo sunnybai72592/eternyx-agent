@@ -16,6 +16,7 @@
     "agent": "node src/agent-cli.mjs",
     "mission": "node src/mission-cli.mjs",
     "runtime": "node src/runtime-cli.mjs",
+    "objective-runtime": "node src/objective-runtime-cli.mjs",
     "web": "node src/web-cli.mjs",
     "build:edge-preview": "node scripts/build-edge-preview.mjs",
     "accept:local-model": "node src/local-model-acceptance-cli.mjs",
@@ -37,6 +38,12 @@
     "autonomy": "node src/autonomy-cli.mjs",
     "execution": "node src/execution-cli.mjs",
     "migrate:hosted": "node scripts/build-hosted-migration.mjs",
-    "rehearse:hosted": "node scripts/rehearse-hosted-migration.mjs"
+    "rehearse:hosted": "node scripts/rehearse-hosted-migration.mjs",
+    "gateway": "node src/inference-gateway-cli.mjs",
+    "capability": "node src/capability-registry-cli.mjs",
+    "sandbox": "node src/sandbox-tools-cli.mjs",
+    "benchmark": "node src/evolution-benchmark-cli.mjs",
+    "adversarial": "node src/adversarial-cli.mjs",
+    "context": "node src/guarded-context-cli.mjs"
   }
 }
