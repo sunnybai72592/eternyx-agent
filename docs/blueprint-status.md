@@ -119,6 +119,16 @@ The documented detail is in `docs/governed-policy-artifacts.md`. The release gat
 
 What this does not close: the gates reason only over the evidence fields the candidate supplies, so a candidate that presents flattering evidence still passes; the gates are the ones this review chose; and no hosted reviewer has yet looked at a real candidate. The registry is local SQLite on one host, and the four old promotion locks are still locked — this is an alternative path, not a replacement.
 
+## Eighth gap addressed after this review
+
+Retrieval was lexical. Terms were normalised, rare terms were weighted, and two records matched when they shared words. A record about "the aggregate of the batch" was invisible to a query about "the total of the run", and no amount of score tuning could change that, because the two texts share no tokens. The system could remember what it had been told and still not find it again when the question was phrased differently.
+
+`src/semantic-memory.mjs` adds a deterministic concept projection. A small, reviewed lexicon maps surface terms to concepts; a record and a query are both projected onto the concepts they mention, so two texts match when they talk about the same thing even if they use different words. The lexicon is a fixed list a human wrote down, so it is a projection and not comprehension, and adding a concept is a reviewed code change in the same way adding a tool is. Every hit reports whether the match was carried by concepts, by terms, or by both, and the stored projection is verifiable against the stored body, so a record edited out from under its index is reported rather than served with a stale ranking. Trajectory recall applies the same projection to a different question: what did we actually do last time something like this came up. The agent loop records what it did on a terminal run, so a repeated objective can be answered from history rather than from intention.
+
+The documented detail is in `docs/semantic-memory.md`. The release gate records the check as `semantic-memory-and-trajectory-recall`, and `src/semantic-memory-cli.mjs` lets an operator index a record, recall by meaning, record a trajectory and verify the index.
+
+What this does not close: the lexicon is fifteen concepts, matching is bag-of-concepts and bag-of-stems with no word order, negation, scope or coreference, and there is still no embedding model anywhere in the runtime. `perception.semantic` remains locked and this does not change that. The store is local SQLite on one host with the same durability and trust-anchor limits as the rest of the local runtime.
+
 ## Order of the next acceptance work
 
 1. Run the existing inference acceptance on an approved local model. Record model digest, held-out task quality, elapsed time and failures alongside the deterministic replay baseline.

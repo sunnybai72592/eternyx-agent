@@ -29,6 +29,7 @@ import {createObjectiveVerifier,createToolEvidenceAdjudicator} from './objective
 import {createAgentLoop} from './agent-loop.mjs';
 import {createAgentAuthorizer} from './agent-authorization.mjs';
 import {openPolicyArtifacts,effectiveRetryPolicy} from './policy-artifacts.mjs';
+import {openSemanticMemory} from './semantic-memory.mjs';
 import {randomBytes as randomBytesSecret} from 'node:crypto';
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
@@ -232,6 +233,52 @@ export async function acceptLocalRelease(){
     }finally{artifacts.close();}
    }
    pass('governed-policy-promotion',t);
+   t=start();{
+    // Semantic memory and trajectory recall. The retrieval that existed
+    // before was lexical: two records matched when they shared words. The
+    // gate proves that a record is now found by a query that shares no
+    // tokens with it, that an unrelated query returns nothing rather than a
+    // weak match, that the projection is verifiable, and that a trajectory
+    // is recalled by objective similarity.
+    const semantic=openSemanticMemory(join(dir,'semantic.sqlite'),{mode:'offline-rehearsal',scope:{actor:'release-operator',tenant:'local'}});
+    try{
+     semantic.remember({kind:'knowledge',title:'Aggregate of the batch',body:'The aggregate of the batch is the total of every record in it.'});
+     semantic.remember({kind:'note',title:'Unrelated note',body:'A note about nothing in particular.'});
+     // A query with no shared tokens still finds the record by concept.
+     const hits=semantic.recall({query:'how much did the whole run add up to',limit:5,minSimilarity:0});
+     assert.equal(hits.length,1);
+     assert.ok(hits[0].sharedConcepts.includes('arithmetic.total'));
+     assert.equal(hits[0].matchedBy,'concept');
+     assert.ok(hits[0].score>0);
+     // A query that means nothing to the corpus returns nothing.
+     assert.deepEqual(semantic.recall({query:'zzzqqq wwwwvvvv',limit:5,minSimilarity:0}),[]);
+     // The index is verifiable against the stored body.
+     assert.equal(semantic.verify().valid,true);
+     // A trajectory is recorded and recalled by objective similarity.
+     semantic.recordTrajectory({objective:'total of the batch',steps:[{tool:'math.sum',outcome:'executed'}],outcome:'completed'});
+     semantic.recordTrajectory({objective:'count the words in the report',steps:[{tool:'text.stats',outcome:'executed'}],outcome:'completed'});
+     const trajectories=semantic.recallTrajectories({objective:'what is the aggregate of the batch',limit:5,minSimilarity:0});
+     assert.equal(trajectories.length,1);
+     assert.equal(trajectories[0].outcome,'completed');
+     assert.ok(trajectories[0].sharedConcepts.includes('arithmetic.total'));
+    }finally{semantic.close();}
+    // The agent loop records what it actually did, so a repeated objective
+    // can be answered from history rather than from intention.
+    const trajectoryStore=openSemanticMemory(join(dir,'trajectory.sqlite'),{mode:'offline-rehearsal',scope:{actor:'release-operator',tenant:'local'}});
+    try{
+     const script=turns=>{const calls=[];return{async complete(request){calls.push(request);return turns[Math.min(calls.length-1,turns.length-1)];}};};
+     const loop=await createAgentLoop({
+      transport:script([{text:null,toolCalls:[{id:'call_1',name:'math.sum',arguments:{values:[2,3]}}]},{text:'The sum is 5.',toolCalls:[]}]),
+      authorizer:createAgentAuthorizer(),trajectory:trajectoryStore
+     }).run('total of 2 and 3');
+     assert.equal(loop.status,'completed');
+     const recorded=trajectoryStore.recallTrajectories({objective:'total of 2 and 3',limit:5,minSimilarity:0});
+     assert.equal(recorded.length,1);
+     assert.equal(recorded[0].outcome,'completed');
+     assert.deepEqual(recorded[0].steps,[{tool:'math.sum',outcome:'executed'}]);
+    }finally{trajectoryStore.close();}
+   }
+   pass('semantic-memory-and-trajectory-recall',t);
    t=start();{
     // The supervised runtime runs the reviewed graph in a separate OS worker
     // process. A crash is ambiguous, so it interrupts, keeps the durable
