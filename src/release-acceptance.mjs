@@ -37,6 +37,8 @@ import {openHostedLease} from './hosted-lease.mjs';
 import {openInferenceGateway} from './inference-gateway.mjs';
 import {openCapabilityRegistry} from './capability-registry.mjs';
 import {createSandbox} from './sandbox-tools.mjs';
+import {openObjectiveRuntime} from './objective-runtime.mjs';
+import {runObjective} from './long-horizon-runner.mjs';
 import {createPrincipalAuthority} from './principal.mjs';
 import {randomBytes as randomBytesSecret} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
@@ -556,6 +558,63 @@ export async function acceptLocalRelease(){
     }finally{sandbox.close();}
    }
    pass('sandboxed-tool-surface-executes-and-verifies',t);
+   t=start();{
+    // The long-horizon objective runtime. The gate proves the three
+    // properties that make a long objective resumable: a step is committed
+    // against the state it was planned against, a stale step is rejected
+    // rather than recorded, and a run resumes from a checkpoint it can
+    // name. It also proves the budgets are checked before a step rather
+    // than after it, and that only a verifier verdict may complete a run.
+    const runtimePath=join(dir,'runtime.sqlite');
+    let runtime=openObjectiveRuntime(runtimePath,{mode:'offline-review',scope:{actor:'release-operator',tenant:'local'}});
+    const bounds={maxSteps:3,maxStepMs:1000,maxTotalMs:60000,maxToolCalls:20};
+    const run=runtime.openRun({objective:'verify the sum',criteria:[{id:'sum',statement:'tool:math.sum.sum == 10'}],bounds,plan:{step:1}});
+    const stale=runtime.stateHash(run.id);
+    runtime.commit(run.id,{id:'s1',kind:'act',plannedAgainst:runtime.stateHash(run.id),plan:{do:'sum'},result:{status:'completed',receipts:[],refusals:[],toolCalls:0}});
+    assert.equal(runtime.state(run.id).run.stepCount,1);
+    // A step planned against a state that has moved on is rejected.
+    assert.throws(()=>runtime.commit(run.id,{id:'s2',kind:'act',plannedAgainst:stale,plan:{},result:{toolCalls:0}}),/STEP_IS_STALE/);
+    // A resume needs the exact digest of the checkpoint it resumes from.
+    const checkpoint=runtime.state(run.id).checkpoint;
+    assert.throws(()=>runtime.resume(run.id,'RESUME wrong'),/RESUME_CONFIRMATION_REQUIRED/);
+    assert.equal(runtime.resume(run.id,'RESUME '+checkpoint.stateHash).fromSeq,1);
+    // A run survives the process that opened it.
+    runtime.close();
+    runtime=openObjectiveRuntime(runtimePath,{mode:'offline-review',scope:{actor:'release-operator',tenant:'local'}});
+    assert.equal(runtime.state(run.id).run.stepCount,1);
+    // The budget is checked before a step, not after it.
+    assert.equal(runtime.canStep(run.id).allowed,true);
+    runtime.commit(run.id,{id:'s2',kind:'act',plannedAgainst:runtime.stateHash(run.id),plan:{},result:{status:'completed',receipts:[],refusals:[],toolCalls:0}});
+    runtime.commit(run.id,{id:'s3',kind:'act',plannedAgainst:runtime.stateHash(run.id),plan:{},result:{status:'completed',receipts:[],refusals:[],toolCalls:0}});
+    assert.equal(runtime.canStep(run.id).reason,'STEP_BUDGET_EXCEEDED');
+    // Only a verifier verdict may complete a run.
+    assert.throws(()=>runtime.complete(run.id,{objectiveVerified:true,verificationHash:'nope'}),/INVALID_VERDICT/);
+    assert.equal(runtime.verify().valid,true);
+    runtime.close();
+    // The runner completes a run when the verifier is satisfied, and abandons
+    // it when the planner stops.
+    const runnerRuntime=openObjectiveRuntime(join(dir,'runner.sqlite'),{mode:'offline-review',scope:{actor:'release-operator',tenant:'local'}});
+    const runnerRun=runnerRuntime.openRun({objective:'verify the sum',criteria:[{id:'sum',statement:'tool:math.sum.sum == 10'}],bounds,plan:{}});
+    const completed=await runObjective({
+     runtime:runnerRuntime,runId:runnerRun.id,
+     planner:({stepCount})=>stepCount===0?{kind:'act',id:'s1',plan:{do:'sum'},objective:'add 2, 3 and 5'}:{kind:'stop'},
+     loopFactory:()=>({run:async()=>({status:'completed',receipts:[{taskId:'t1',tool:'math.sum',status:'verified',output:{sum:10}}],refusals:[],final:'10'})}),
+     verifier:{verify:async({receipts})=>receipts.length?{objectiveVerified:true,verificationHash:'b'.repeat(64)}:{objectiveVerified:false,verificationHash:'b'.repeat(64)}}
+    });
+    assert.equal(completed.state,'completed');
+    assert.equal(runnerRuntime.state(runnerRun.id).run.state,'completed');
+    const stopRun=runnerRuntime.openRun({objective:'verify the sum',criteria:[{id:'sum',statement:'tool:math.sum.sum == 10'}],bounds:{...bounds,maxSteps:2},plan:{}});
+    const abandoned=await runObjective({
+     runtime:runnerRuntime,runId:stopRun.id,
+     planner:()=>({kind:'stop'}),
+     loopFactory:()=>({run:async()=>({status:'completed',receipts:[],refusals:[]})}),
+     verifier:{verify:async()=>({objectiveVerified:false,verificationHash:'c'.repeat(64)})}
+    });
+    assert.equal(abandoned.state,'abandoned');
+    assert.equal(abandoned.stopped,'PLANNER_STOPPED');
+    runnerRuntime.close();
+   }
+   pass('long-horizon-objective-completes-across-restarts',t);
    t=start();{
     // The supervised runtime runs the reviewed graph in a separate OS worker
     // process. A crash is ambiguous, so it interrupts, keeps the durable

@@ -338,3 +338,12 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   against a hostile program, that the allowlists are the right allowlists, or
   that the surface is safe to expose to a model. The tools are not yet wired
   into the agent loop and the gate never exposed one to a model.
+- The long-horizon objective runtime acceptance proves that a step is
+  committed against the state it was planned against, that a stale step is
+  rejected rather than recorded, that a run resumes only from a checkpoint it
+  can name by digest, that a run survives the process that opened it, that
+  the step budget is checked before a step, and that only a verifier verdict
+  may complete a run. It does not prove that a long objective converges, that
+  a planner can find the right sequence, or that the wall-clock budget is the
+  right one. The planner in the gate is a fixed function: no model was
+  consulted and the runtime does not yet choose what to do next.
