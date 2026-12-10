@@ -49,6 +49,7 @@ import {createGovernedPlanner,createJsonTransportAdapter} from './governed-plann
 import {runAdaptiveSuite,carrierFor} from './adaptive-adversary.mjs';
 import {openAuditChain} from './audit-chain.mjs';
 import {openObservability,SLOS} from './observability.mjs';
+import {acceptMissionEndToEnd} from './mission-acceptance.mjs';
 import {openHostedKeyRing,parseHostedConnection,planTenantIsolation,resolveHostedConfiguration,hostedReadinessReport} from './hosted-topology.mjs';
 import {rehearseTopology} from '../scripts/rehearse-hosted-topology.mjs';
 import {openCostLedger} from './cost-ledger.mjs';
@@ -1176,8 +1177,36 @@ export async function acceptLocalRelease(){
     for(const row of drill)assert.ok(row.recoveryMs<5000,`${row.name} recovery took ${row.recoveryMs}ms`);
     pass('durable-store-crash-recovery',t);
    }
+    t=start();{
+     // The whole mission, end to end. Every subsystem has been proved on its
+     // own; this proves the path a mission actually takes. A mission is
+     // reviewed before it runs, it runs under supervision, the model boundary
+     // is probed, the planner is routed and costed, the objective is
+     // adjudicated against reviewed criteria, the audit chain recomputes and
+     // the incident is closed against a healthy measurement. The drill kills
+     // a mission mid-flight and proves what survives and what is refused.
+     const mission=await acceptMissionEndToEnd({});
+     assert.equal(mission.state,'passed');
+     assert.equal(mission.acceptance.passed,true);
+     assert.equal(mission.drill.passed,true);
+     assert.equal(mission.acceptance.stages.length,6);
+     assert.equal(mission.drill.checks.length,5);
+     for(const stage of mission.acceptance.stages)assert.equal(stage.state,'passed',JSON.stringify(stage));
+     for(const check of mission.drill.checks)assert.equal(check.state,'passed',JSON.stringify(check));
+     // The hostile observation never reached the model and the ordinary one
+     // did, so the boundary is not deaf.
+     assert.equal(mission.acceptance.evidence.modelSawHostile,false);
+     assert.equal(mission.acceptance.evidence.modelSawOrdinary,true);
+     // The killed mission kept its checkpoints and the rest ran exactly once.
+     assert.deepEqual(mission.drill.checks[1].detail.checkpoints,['a']);
+     assert.equal(mission.drill.checks[2].detail.repeatedThreadId,mission.drill.checks[2].detail.firstThreadId);
+     // No hosted model and no network was exercised, so it is not claimed.
+     assert.equal(mission.hostedVerified,false);
+     assert.equal(mission.externalActions,false);
+     pass('end-to-end-mission-acceptance-and-recovery-drill',t);
+    }
    t=start();{
-    const restore=await rehearseMissionBackup();
+     const restore=await rehearseMissionBackup();
     assert.equal(restore.state,'passed');
     assert.equal(restore.checks.length,9);
     assert.equal(restore.hostedRecoveryVerified,false);

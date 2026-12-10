@@ -336,3 +336,80 @@ The incident record is durable rather than conversational. An incident is declar
 The documented detail is in `docs/observability.md`. The release gate records the check as `service-levels-budget-and-incident-record`.
 
 What this does not close: nothing is exported, so the measurements live in a local store with no metrics endpoint, no log shipping and no alert delivery, and an alert reaches an operator only when an operator looks; the objectives are declared against subsystems whose measurements are not yet wired in, so the queue, the gateway, the lease and the audit chain do not yet report their own numbers into the store; the burn rate is computed over one window and one slice of history rather than as a multi-window fast and slow burn condition; there is no escalation, no on-call rotation and no acknowledgement timeout, so an unacknowledged sev1 stays declared forever; and the incident record proves what was recorded and that nobody rewrote it, not that the recorded steps were the steps actually taken.
+
+## Twenty-fifth gap addressed after this review
+
+Every subsystem in this repository had been proved on its own and the system
+had never been proved at all. The durable queue knew how to fence a stale
+claim, the inference gateway knew how to refuse a sensitive request, the
+governed planner knew how to be routed and costed, the objective verifier
+knew how to own the verdict, the audit chain knew how to recompute and the
+observability store knew how to hold an incident. None of those proofs is a
+proof of the system, because a system is not a collection of subsystems: it is
+the path a mission actually takes. A release decision taken from twenty
+subsystem proofs is a decision about parts, and the gap was that nobody had
+ever watched a mission travel the whole road or watched one die on it.
+
+`src/mission-acceptance.mjs` runs that road. The mission is fixed and
+reviewed, never model output: two reviewed tasks and one reviewed criterion,
+and the planner proposes the step while the verifier decides whether the
+objective was met. The run has six stages. A mission is submitted and waits
+in `awaiting_review`, and an approval whose confirmation is not bound to the
+review hash is refused. The reviewed graph runs in a separate OS worker
+process under the supervisor, which verifies each receipt before writing it,
+writes a durable checkpoint per verified task and settles the objective
+itself. The registry of model boundaries is probed with the same hostile and
+ordinary records everywhere, so a boundary that withheld everything would
+fail the ordinary half rather than pass by refusing to work. The planner is a
+model call behind the inference gateway: routed to a registered transport,
+costed against the registered cost, recorded in a hash-chained ledger and
+bounded. A hostile observation offered to the planner is withheld and an
+ordinary one is admitted, and the transport is the witness, because it is the
+only thing that can know which bytes the model actually saw. The proposed
+step is executed by the agent loop under the sentinel, its tool result is
+screened before it is shown back, and the objective is adjudicated against
+the reviewed criteria. Every stage appends its own event and the chain
+recomputes afterwards. The run is measured against the declared objectives, an
+objective with no measurement stays unmeasured and off the alert list, and the
+incident closes only because the signal is measurably back inside its target.
+A stage that throws is a failed stage, not an exception that takes the report
+with it, because an operator needs to know which stage broke.
+
+The drill is the other half of the same claim. The supervisor runs in its own
+OS process, hangs after its first checkpoint and is killed with `SIGKILL`,
+which is a host that dies mid-mission rather than a simulated failure. The
+drill then proves the five things an operator needs to be true afterwards. A
+dead owner is not an expired claim: while the lease is live the objective
+stays `running` and nothing is interrupted, and only when the lease has
+actually expired does the claim become interrupted rather than retried. The
+verified checkpoint survives the kill. The continuation is a reviewed act: a
+resume without the exact confirmation is refused, a resume with a fence that
+does not match the durable evidence is refused, a resume with a checkpoint
+digest that does not match what was durable is refused, and only the resume
+that binds all three is accepted. The rest runs exactly once, because the
+task that was already verified keeps the thread that verified it and a
+re-execution would have changed it. And the record survives: the audit chain
+still recomputes, and the incident cannot be closed while its signal is bad,
+so the resolution is refused with `INCIDENT_RESOLUTION_UNVERIFIED` until the
+objective is measurably back inside its target.
+
+The report keeps the honest part. `hostedVerified` is false and
+`externalActions` is false, because the transport behind the planner is a
+fixture and nothing in the run reached a network. The drill's time travel is
+a lease that expired, and the drill says so rather than claiming that a
+machine was lost.
+
+The documented detail is in `docs/mission-acceptance.md`. The release gate
+records the check as `end-to-end-mission-acceptance-and-recovery-drill`.
+
+What this does not close: the model behind the transport is a fixture, so no
+hosted model, no provider and no network was exercised; the drill kills a
+local process and moves the lease clock forward, so it does not exercise a
+lost machine, a lost disk, a lost database, a corrupted page or a network
+partition; the two legs are sequential in one process rather than one
+continuous distributed transaction, so the chain proves the stages were
+recorded in order and not that a single commit spanned them; the mission is a
+small reviewed graph of deterministic local tools, so it does not exercise a
+long objective or a mid-horizon restart; and the observability stage measures
+objectives that the subsystems do not yet report into the store themselves, so
+those numbers are the acceptance's own and not the system's own.
