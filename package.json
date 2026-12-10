@@ -50,6 +50,7 @@
     "planner": "node src/governed-planner-cli.mjs",
     "adversary": "node src/adaptive-adversary-cli.mjs",
     "topology": "node src/hosted-topology-cli.mjs",
-    "rehearse:topology": "node scripts/rehearse-hosted-topology.mjs"
+    "rehearse:topology": "node scripts/rehearse-hosted-topology.mjs",
+    "observability": "node src/observability-cli.mjs"
   }
 }
