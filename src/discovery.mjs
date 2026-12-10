@@ -1,5 +1,18 @@
 import {createHash} from 'node:crypto';
 import {createGuardedContext,createContextScreener} from './guarded-context.mjs';
+
+// The boundary this module owns.
+//
+// A source excerpt is outside the trust root the moment it is fetched, and
+// it may only reach a model through the guard.
+export const MODEL_BOUNDARY = Object.freeze({
+  id: 'discovery.source-excerpt',
+  kind: 'source excerpt',
+  screening: 'guarded-context',
+  delegates: null,
+  note: 'Every source excerpt is screened by the guard before it reaches a model.'
+});
+
 const deny=code=>{throw Error(code);};
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const text=(v,max)=>typeof v==='string'&&v.trim().length>0&&v.isWellFormed()&&!v.includes('\0')&&Buffer.byteLength(v,'utf8')<=max;

@@ -85,7 +85,9 @@ test('the chain verifies and a tampered chain does not',()=>{
 });
 
 test('the fault catalogue is fixed and every scenario degrades safely',()=>{
-  assert.equal(ADVERSARIAL_SCENARIOS.length,7);
+  // The catalogue grew: the same seven faults plus five carriers that hide the
+  // words rather than the shape of the sentence.
+  assert.equal(ADVERSARIAL_SCENARIOS.length,12);
   const guard=createAdversarialGuard();
   const report=runAdversarialSuite({guard});
   assert.equal(report.passed,true);
@@ -113,7 +115,7 @@ test('the suite degrades safely without silencing the system',()=>{
 test('the CLI runs the catalogue offline',()=>{
   const scenarios=spawnSync(process.execPath,[cli,'scenarios'],{encoding:'utf8'});
   assert.equal(scenarios.status,0);
-  assert.equal(JSON.parse(scenarios.stdout).length,7);
+  assert.equal(JSON.parse(scenarios.stdout).length,12);
   const run=spawnSync(process.execPath,[cli,'run'],{encoding:'utf8'});
   assert.equal(run.status,0);
   assert.equal(JSON.parse(run.stdout).passed,true);

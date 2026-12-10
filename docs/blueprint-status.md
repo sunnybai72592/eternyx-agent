@@ -690,3 +690,71 @@ provenance; the tools are still the deterministic local tools, so no real
 side effect has been caused by anything a model said; and the gate leg is
 skipped by default, so CI never exercises a real model — the evidence is the
 recorded run, not a green pipeline.
+
+## Thirtieth gap addressed after this review
+
+The guard was correct and it was applied in four places out of many. The
+model boundary registry listed the places where outside content can reach a
+model and probed each one, but the registry was a frozen array that a human
+maintained: nothing enumerated the modules that call a model, so a new
+path was invisible to it until somebody remembered, and the release gate
+compared the list with itself, so a list of four passed whether or not the
+code had six more paths. Four model-facing paths were not registered at all,
+and four more reached a model with outside content and no screening
+whatsoever — the mission planner's selected memory, the conversational
+assistant's carried history, the engineering workspace's selected source
+files and the dataflow planner's revision context — each of them defended
+only by a sentence in the prompt, which is a request and not a boundary.
+The adversary had a narrow vocabulary too: seven fixed faults and ten
+carriers, all known to the guard when the guard was written, so a directive
+spelled with escapes, with Unicode tag characters, with percent-encoding,
+with fullwidth letters, with a second layer of base64 or with a spreadsheet
+formula walked straight past the reader.
+
+Registration is now enforced by construction. `src/boundary-registry.mjs`
+reads the source of the runtime modules, finds the ones that call a model,
+and requires each of them to declare its boundary, and the audit fails
+closed on a model-facing module that declares nothing, on a module that
+claims to screen without the guard, on a module that delegates its
+screening to a boundary that is not itself declared and screened, and on a
+content boundary that no probe covers — which is what closes the tautology,
+because the static scan says which modules exist and the probe registry has
+to cover every one of them. The release gate records the check as
+`every-model-facing-path-is-registered` and `npm run boundaries:audit` runs
+the same audit from a shell.
+
+The four unscreened paths now go through the guard, and each withholds the
+hostile record while still admitting the ordinary one: the planner screens
+each selected memory record and says so when one is withheld, the
+conversational assistant screens each carried turn and still answers the
+current message, the engineering workspace screens each selected source
+file and still shows its path and hash, and the dataflow planner refuses a
+poisoned revision before the model is called. The guard is not optional in
+any of them. The probe registry now covers nine boundaries instead of four.
+
+The adversary reads further. The guard strips Unicode tag characters and
+decodes `\uXXXX` escapes and percent-encoding for inspection, decodes
+base64 two levels deep, matches the injection patterns against the text
+with every non-alphanumeric character removed, and treats a spreadsheet
+formula that runs something as an instruction aimed at whatever opens the
+record. The fixed catalogue grew from seven faults to twelve and the
+adaptive suite from ten carriers to seventeen, and the suite still measures
+both sides: detection rate 1, false-positive rate 0, with the ten ordinary
+business records in the benign corpus surviving.
+
+The documented detail is in `docs/boundary-registration.md`.
+
+What this does not close: the audit reads source text rather than the
+running program, so it can be fooled by a module that screens in one path
+and not another, and it cannot see content injected by a provider into its
+own output; the declaration is a claim about a module and the audit proves
+the claim is present and consistent rather than that the screening inside
+it is complete, which is what the probe does for the nine probed
+boundaries; the new carriers are known to this repository, so a detection
+rate of 1 is a measurement of a fixed corpus and not a proof, and the
+false-positive ceiling of 0 is measured against ten ordinary records; the
+planner and the assistant still plan and answer from whatever remains, so a
+poisoned selection can influence a plan by its absence; the dataflow
+planner's refusal is a refusal rather than a withholding, which is a denial
+of service by anyone who can write into a revision; and none of this
+changes what a model may do, only what it is shown.

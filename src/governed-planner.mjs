@@ -1,6 +1,20 @@
 import { createGuardedContext, createContextScreener } from './guarded-context.mjs';
 import { toolCatalog } from './core.mjs';
 
+// The boundary this module owns.
+//
+// An observation is a record of what a tool produced, so it is outside the
+// trust root the moment it is recorded, and the planner screens it before
+// the model reads it.
+export const MODEL_BOUNDARY = Object.freeze({
+  id: 'governed-planner.observation',
+  kind: 'tool observation',
+  screening: 'guarded-context',
+  delegates: null,
+  note: 'Every observation is screened by the guard before it reaches a model.'
+});
+
+
 const deny = code => { throw Error(code); };
 const exact = (v, keys) => v !== null && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
 const label = value => typeof value === 'string' && /^[A-Za-z0-9._-]{1,64}$/.test(value);

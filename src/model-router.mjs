@@ -1,4 +1,17 @@
 const deny=code=>{throw Error(code);};
+
+// This module is a transport, not a content boundary.
+//
+// It routes a request to a registered local adapter and bounds the calls.
+// The content in a request was screened by the module that built it.
+export const MODEL_BOUNDARY = Object.freeze({
+  id: 'model-router.transport',
+  kind: 'transport',
+  screening: 'transport-policy',
+  delegates: null,
+  note: 'The router carries no content of its own; it applies transport policy.'
+});
+
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const label=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(v);
 const integer=(v,min,max)=>Number.isSafeInteger(v)&&v>=min&&v<=max;
@@ -21,7 +34,7 @@ export function createModelRouter({mode='locked',providers,routes,maxCalls=32,ma
  let calls=0,active=0,inputBytes=0,timeouts=0,closed=false;
  function adapter(purpose){
   if(!mapping.has(purpose))deny('MODEL_PURPOSE_DISABLED');
-  const p=entries.get(mapping.get(purpose)),contextKey=purposes[purpose];
+  const provider=entries.get(mapping.get(purpose)),contextKey=purposes[purpose];
   return Object.freeze({async generate(request){
    if(closed)deny('MODEL_ROUTER_CLOSED');
    if(!exact(request,['system','objective'])&&!exact(request,['system','objective',contextKey]))deny('INVALID_ROUTED_REQUEST');
@@ -32,10 +45,10 @@ export function createModelRouter({mode='locked',providers,routes,maxCalls=32,ma
    }
    const input=structuredClone(request),size=Buffer.byteLength(JSON.stringify(input),'utf8');
    if(calls>=maxCalls||inputBytes+size>maxInputBytes)deny('MODEL_ROUTER_BUDGET');
-   if(active>=maxActive||p.active>=p.limit)deny('MODEL_ROUTER_BUSY');
+   if(active>=maxActive||provider.active>=provider.limit)deny('MODEL_ROUTER_BUSY');
    // Charge before inference, including failures. No retry, fallback, provider
    // changes, external dispatch or implicit context sharing.
-   calls++;inputBytes+=size;active++;p.calls++;p.active++;
+   calls++;inputBytes+=size;active++;provider.calls++;provider.active++;
    // A deadline bounds the caller's wait, not the adapter's actual work.
    // Hold both concurrency slots until the adapter settles, even after timeout.
    // Never retry, switch providers or report a late reply as successful.
@@ -44,9 +57,9 @@ export function createModelRouter({mode='locked',providers,routes,maxCalls=32,ma
    // Preserve immediate provider dispatch: existing cancellation callers
    // may signal an already-running adapter as soon as generate returns.
    let work;
-   try{work=Promise.resolve(p.generate(input));}
+   try{work=Promise.resolve(provider.generate(input));}
    catch(error){work=Promise.reject(error);}
-   const pending=work.finally(()=>{active--;p.active--;});
+   const pending=work.finally(()=>{active--;provider.active--;});
    const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>reject(timeout),maxDurationMs);});
    try{
     const result=await Promise.race([pending,deadline]);
@@ -54,7 +67,7 @@ export function createModelRouter({mode='locked',providers,routes,maxCalls=32,ma
     if(closed)deny('MODEL_ROUTER_CLOSED');
     return result;
    }catch(error){
-    p.failures++;
+    provider.failures++;
     if(error===timeout){timeouts++;deny('ROUTED_MODEL_TIMEOUT');}
     deny('ROUTED_MODEL_FAILED');
    }finally{clearTimeout(timer);}

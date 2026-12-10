@@ -34,6 +34,20 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 
+// This module does not screen anything itself.
+//
+// It drives the governed planner, and the planner screens every observation
+// before a model sees it. The delegation is named so the boundary registry
+// can check that the target is itself declared and screened.
+export const MODEL_BOUNDARY = Object.freeze({
+  id: 'real-model-planner.governed-planner',
+  kind: 'delegated screening',
+  screening: 'delegated',
+  delegates: 'governed-planner.observation',
+  note: 'Screening is delegated to the governed planner boundary.'
+});
+
+
 export const REAL_MODEL_PLANNER_SCHEMA = 'eternyx-real-model-planner-v1';
 
 const deny = code => { throw Error(code); };

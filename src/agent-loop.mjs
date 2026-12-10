@@ -3,6 +3,21 @@ import { createHash } from 'node:crypto';
 import { toolCatalog, toolInputValid, runVerifiedTool } from './core.mjs';
 import { buildRequest, toolDefinitions, toolResultMessage, snapshotTurn, assistantCallMessage } from './model-protocol.mjs';
 
+// The boundary this module owns.
+//
+// The tool result is outside the trust root the moment it is produced, and
+// this is the only place it may enter a model's context. The declaration is
+// read by the boundary registry, which fails closed when a model-facing
+// module does not declare one.
+export const MODEL_BOUNDARY = Object.freeze({
+  id: 'agent-loop.tool-result',
+  kind: 'tool result',
+  screening: 'guarded-context',
+  delegates: null,
+  note: 'Every tool result is screened by the guard before it reaches a model.'
+});
+
+
 // The agent loop.
 //
 // This is the first module in the repository where a model drives execution.

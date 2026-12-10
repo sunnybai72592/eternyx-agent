@@ -583,3 +583,27 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   `ETERNYX_MODEL`. This was a loopback run against a local model server: no
   hosted provider, no public network and no external action was exercised,
   and the report says so.
+
+- **Every model-facing path declares its boundary.** The guard was correct
+  and applied in four places out of many: the boundary registry was a frozen
+  array a human maintained, the release gate compared the list with itself,
+  and four model-facing paths were unregistered while four more reached a
+  model with outside content and no screening at all, defended only by a
+  sentence in the prompt. `src/boundary-registry.mjs` now reads the source,
+  finds the modules that call a model, and fails closed on a module that
+  declares no boundary, on one that claims to screen without the guard, on
+  one that delegates to an unscreened boundary, and on a content boundary
+  that no probe covers. The four unscreened paths now screen their outside
+  content — the planner's selected memory, the assistant's carried history,
+  the engineering workspace's source files and the dataflow planner's
+  revision context — and each withholds the hostile record while still
+  admitting the ordinary one. The probe registry covers nine boundaries
+  instead of four. The adversary reads further as well: tag characters,
+  `\uXXXX` escapes, percent-encoding, two levels of base64, letters
+  separated by punctuation and spreadsheet formulas are all read now, the
+  fixed catalogue grew from seven faults to twelve and the adaptive suite
+  from ten carriers to seventeen, and the suite still measures both sides at
+  detection rate 1 and false-positive rate 0. The release gate records the
+  check as `every-model-facing-path-is-registered`. The audit reads source
+  text rather than the running program, so it proves the declaration is
+  present and honest rather than that the screening inside it is complete.

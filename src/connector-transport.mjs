@@ -2,6 +2,19 @@ import {createHash,randomUUID} from 'node:crypto';
 import {createGuardedContext,createContextScreener,WITHHELD_MARKER} from './guarded-context.mjs';
 import {isDeepStrictEqual} from 'node:util';
 
+// The boundary this module owns.
+//
+// The response of an external origin is outside the trust root the moment it
+// arrives, and only its screened rendering may be shown to a model.
+export const MODEL_BOUNDARY = Object.freeze({
+  id: 'connector.response',
+  kind: 'connector response',
+  screening: 'guarded-context',
+  delegates: null,
+  note: 'A connector response is screened before it becomes model context.'
+});
+
+
 const deny=code=>{throw Error(code);};
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const label=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(v)&&!['__proto__','constructor','prototype'].includes(v);

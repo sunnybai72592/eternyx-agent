@@ -46,6 +46,7 @@ import {createGuardedContext,createContextScreener,WITHHELD_MARKER} from './guar
 import {createDiscovery,RESEARCH_CONSENT} from './discovery.mjs';
 import {openControlPlane,SUBSYSTEMS} from './control-plane.mjs';
 import {probeModelBoundaries,MODEL_BOUNDARIES} from './model-boundary.mjs';
+import {auditRepositoryBoundaries} from './boundary-registry.mjs';
 import {createGovernedPlanner,createJsonTransportAdapter} from './governed-planner.mjs';
 import {runAdaptiveSuite,carrierFor} from './adaptive-adversary.mjs';
 import {openAuditChain} from './audit-chain.mjs';
@@ -839,6 +840,24 @@ export async function acceptLocalRelease(){
     }
    }
    pass('every-model-boundary-screens-outside-content',t);
+   t=start();{
+    // Every model-facing module in this tree declares its boundary.
+    //
+    // The registry of boundaries used to be a list a human maintained, so a
+    // new module that showed content to a model was invisible to it until
+    // somebody remembered, and the gate compared the list with itself. The
+    // audit now reads the source, finds the modules that call a model, and
+    // fails closed on any of them that does not declare a boundary, that
+    // claims to screen without the guard, that delegates to a boundary that
+    // is not itself screened, or that owns a content boundary nothing
+    // probes.
+    const registry=auditRepositoryBoundaries({probedBoundaries:MODEL_BOUNDARIES.map(boundary=>boundary.id)});
+    assert.equal(registry.unregistered.length,0,JSON.stringify(registry.unregistered));
+    assert.equal(registry.dishonest.length,0,JSON.stringify(registry.dishonest));
+    assert.equal(registry.unprobed.length,0,JSON.stringify(registry.unprobed));
+    assert.ok(registry.modelFacingModules>=10);
+   }
+   pass('every-model-facing-path-is-registered',t);
    t=start();{
     // The planner has to be a model that passes the same gates as every
     // other model call: a routed transport, a recorded cost, a hash-chained

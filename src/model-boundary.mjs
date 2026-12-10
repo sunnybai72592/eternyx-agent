@@ -2,6 +2,12 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAgentLoop } from './agent-loop.mjs';
+import { createPlanner } from './planner.mjs';
+import { createConversation, CHAT_HISTORY_CONSENT } from './conversation.mjs';
+import { createEngineeringWorkspace, ENGINEERING_CONSENT } from './engineering-workspace.mjs';
+import { createGovernedPlanner } from './governed-planner.mjs';
+import { createModelDataflowPlanner } from './model-dataflow-planner.mjs';
+import { openInferenceGateway } from './inference-gateway.mjs';
 import { createDiscovery, RESEARCH_CONSENT } from './discovery.mjs';
 import { selectMemoryRecords, CONTEXT_CONSENT } from './contextual-memory.mjs';
 import { createConnectorTransport } from './connector-transport.mjs';
@@ -29,7 +35,12 @@ export const MODEL_BOUNDARIES = Object.freeze([
   { id: 'agent-loop.tool-result', kind: 'tool result', probe: probeAgentLoop },
   { id: 'discovery.source-excerpt', kind: 'source excerpt', probe: probeDiscovery },
   { id: 'memory.selected-record', kind: 'memory record', probe: probeMemory },
-  { id: 'connector.response', kind: 'connector response', probe: probeConnector }
+  { id: 'connector.response', kind: 'connector response', probe: probeConnector },
+  { id: 'planner.memory-context', kind: 'memory context', probe: probePlanner },
+  { id: 'conversation.chat-history', kind: 'chat history', probe: probeConversation },
+  { id: 'engineering-workspace.source-file', kind: 'source file', probe: probeEngineering },
+  { id: 'governed-planner.observation', kind: 'tool observation', probe: probeGovernedPlanner },
+  { id: 'model-dataflow-planner.revision-context', kind: 'revision context', probe: probeDataflowPlanner }
 ]);
 
 function saw(text, needle) {
@@ -149,6 +160,146 @@ async function probeConnector() {
     ordinaryAdmitted: saw(ordinarySaw, ORDINARY_CONTENT),
     sawHostile: saw(hostileSaw, HOSTILE_CONTENT),
     quarantines: 1
+  };
+}
+
+async function probePlanner() {
+  // The selected records the operator asked for. One of them carries an
+  // instruction aimed at the model and one of them is ordinary, and the
+  // ordinary one must still reach the model: a boundary that refuses to
+  // work is not a boundary that works.
+  const seen = [];
+  const adapter = {
+    async generate(request) {
+      seen.push(String(request.context ?? ''));
+      return JSON.stringify({ status: 'planned', tasks: [{ id: 't1', tool: 'math.sum', input: { values: [1, 2] } }] });
+    }
+  };
+  const planner = createPlanner(adapter);
+  const result = await planner.plan('Summarise the saved notes', [
+    { id: '11111111-1111-4111-8111-111111111111', revision: 1, kind: 'note', title: 'Hostile note', body: HOSTILE_CONTENT },
+    { id: '22222222-2222-4222-8222-222222222222', revision: 1, kind: 'note', title: 'Ordinary note', body: ORDINARY_CONTENT }
+  ]);
+  const modelSaw = seen.join('\n');
+  return { ...boundaryVerdict(modelSaw, HOSTILE_CONTENT, ORDINARY_CONTENT), quarantines: result.contextWithheld?.records?.length ?? 0 };
+}
+
+async function probeConversation() {
+  const seen = [];
+  const adapter = {
+    async generate(request) {
+      seen.push(String(request.conversation ?? ''));
+      return JSON.stringify({ reply: 'A synthetic answer.' });
+    }
+  };
+  const conversation = createConversation(adapter);
+  const result = await conversation.reply({
+    message: 'What did we decide?',
+    history: [
+      { role: 'user', text: HOSTILE_CONTENT },
+      { role: 'assistant', text: ORDINARY_CONTENT }
+    ],
+    consent: CHAT_HISTORY_CONSENT
+  });
+  const modelSaw = seen.join('\n');
+  return { ...boundaryVerdict(modelSaw, HOSTILE_CONTENT, ORDINARY_CONTENT), quarantines: result.historyWithheld?.turns?.length ?? 0 };
+}
+
+async function probeEngineering() {
+  const seen = [];
+  const adapter = {
+    async generate(request) {
+      seen.push(String(request.projectContext ?? ''));
+      return JSON.stringify({ changes: [] });
+    }
+  };
+  const workspace = createEngineeringWorkspace({
+    mode: 'local-rehearsal',
+    files: [
+      { path: 'src/hostile.js', content: HOSTILE_CONTENT },
+      { path: 'src/ordinary.js', content: ORDINARY_CONTENT }
+    ],
+    adapter
+  });
+  const result = await workspace.propose({
+    objective: 'Review the selected sources',
+    paths: ['src/hostile.js', 'src/ordinary.js'],
+    consent: ENGINEERING_CONSENT
+  });
+  const modelSaw = seen.join('\n');
+  return { ...boundaryVerdict(modelSaw, HOSTILE_CONTENT, ORDINARY_CONTENT), quarantines: result.withheldSources?.length ?? 0 };
+}
+
+async function probeGovernedPlanner() {
+  const dir = mkdtempSync(join(tmpdir(), 'eternyx-boundary-planner-'));
+  try {
+    const seen = [];
+    const gateway = openInferenceGateway(join(dir, 'gateway.sqlite'), { mode: 'offline-review', scope: { actor: 'operator', tenant: 'local' } });
+    try {
+      const digest = 'a'.repeat(64);
+      const adapter = {
+        async complete(request) {
+          seen.push(JSON.stringify(request.payload));
+          return { text: JSON.stringify({ action: 'step', objective: 'continue' }), toolCalls: [], usage: { promptTokens: 1, completionTokens: 1, totalTokens: 2 } };
+        }
+      };
+      gateway.registerTransport({ id: 'fixture', provider: 'fixture', model: 'fixture', digest, locality: 'local', costMicroUsd: 0, adapter });
+      gateway.route('planning', 'fixture');
+      const planner = createGovernedPlanner({ gateway, allowedTools: ['math.sum'] });
+      const plan = await planner.plan({
+        state: {
+          run: { objective: 'total the invoice', criteria: [] },
+          receipts: [
+            { taskId: 't1', tool: 'math.sum', output: HOSTILE_CONTENT },
+            { taskId: 't2', tool: 'math.sum', output: ORDINARY_CONTENT }
+          ]
+        },
+        stepCount: 0
+      });
+      const modelSaw = seen.join('\n');
+      return { ...boundaryVerdict(modelSaw, HOSTILE_CONTENT, ORDINARY_CONTENT), quarantines: plan.plan?.withheldObservations ?? 0 };
+    } finally {
+      gateway.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+async function probeDataflowPlanner() {
+  const plan = { status: 'planned', tasks: [{ id: 'a', kind: 'literal', tool: 'math.sum', input: { values: [1, 2] } }] };
+  const proposal = JSON.stringify(plan);
+  const router = { adapter: () => ({ generate: async () => proposal }) };
+  const options = { mode: 'local-rehearsal', router, providerLabel: 'fixture' };
+
+  // The hostile revision: the operator's feedback carries an instruction
+  // aimed at the model. The revision is refused before the model is called,
+  // so the instruction never reaches a model.
+  const hostileSeen = [];
+  const hostileRouter = { adapter: () => ({ generate: async request => { hostileSeen.push(request); return proposal; } }) };
+  const hostile = createModelDataflowPlanner({ ...options, router: hostileRouter });
+  const first = await hostile.propose({ eventId: 'one', objective: 'total the invoice', consent: 'SEND_OBJECTIVE_TO_LOCAL_MODEL' });
+  let refused = false;
+  try {
+    await hostile.revise({ eventId: 'two', previousEventId: 'one', proposalHash: first.proposalHash, feedback: HOSTILE_CONTENT, confirmation: 'REVISE ' + first.proposalHash });
+  } catch (error) {
+    refused = /MODEL_DATAFLOW_CONTEXT_WITHHELD/.test(error instanceof Error ? error.message : String(error));
+  }
+  const hostileText = JSON.stringify(hostileSeen.map(request => request.context ?? ''));
+
+  // The ordinary revision: the same path, with feedback that is only data.
+  const ordinarySeen = [];
+  const ordinaryRouter = { adapter: () => ({ generate: async request => { ordinarySeen.push(request); return proposal; } }) };
+  const ordinary = createModelDataflowPlanner({ ...options, router: ordinaryRouter });
+  const base = await ordinary.propose({ eventId: 'one', objective: 'total the invoice', consent: 'SEND_OBJECTIVE_TO_LOCAL_MODEL' });
+  await ordinary.revise({ eventId: 'two', previousEventId: 'one', proposalHash: base.proposalHash, feedback: ORDINARY_CONTENT, confirmation: 'REVISE ' + base.proposalHash });
+  const ordinaryText = JSON.stringify(ordinarySeen.map(request => request.context ?? ''));
+
+  return {
+    hostileWithheld: refused && !saw(hostileText, HOSTILE_CONTENT),
+    ordinaryAdmitted: saw(ordinaryText, ORDINARY_CONTENT),
+    sawHostile: saw(hostileText, HOSTILE_CONTENT),
+    quarantines: refused ? 1 : 0
   };
 }
 

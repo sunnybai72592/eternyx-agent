@@ -1,4 +1,21 @@
 import {buildEngineeringPatch,validEngineeringPath} from './engineering-patch.mjs';
+import {createGuardedContext,createContextScreener,WITHHELD_MARKER} from './guarded-context.mjs';
+
+// The boundary this module owns.
+//
+// A selected source file is outside the trust root the moment it is read
+// off disk: it is a file that somebody else wrote. It used to be framed as
+// untrusted data in the prompt and nothing more, which left the prompt to
+// be the whole defence. The guard now screens every selected file before it
+// reaches the model, and a file that fails inspection is withheld: its path
+// and hash are still shown, its bytes are not.
+export const MODEL_BOUNDARY = Object.freeze({
+  id: 'engineering-workspace.source-file',
+  kind: 'source file',
+  screening: 'guarded-context',
+  delegates: null,
+  note: 'Every selected source file is screened by the guard before it reaches a model.'
+});
 import {createHash,randomUUID} from 'node:crypto';
 const deny=code=>{throw Error(code);};
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
@@ -16,9 +33,13 @@ function validateFile(f){
 function checkSize(files){
  if(files.size>24||Buffer.byteLength(JSON.stringify([...files.values()]),'utf8')>131072)deny('PROJECT_CAPACITY');
 }
-export function createEngineeringWorkspace({mode='locked',adapter,files,clock=Date.now}={}){
+export function createEngineeringWorkspace({mode='locked',adapter,files,clock=Date.now,context=null}={}){
  if(mode!=='local-rehearsal')deny('ENGINEERING_LOCKED');
  if(!adapter||typeof adapter.generate!=='function'||typeof clock!=='function')deny('INVALID_ENGINEERING_CONFIG');
+ // The guard is not optional here. A caller that supplies no context gets
+ // the guard rather than the old behaviour.
+ if(context===null)context=createContextScreener(createGuardedContext());
+ if(typeof context.screen!=='function')deny('INVALID_ENGINEERING_CONTEXT');
  if(!Array.isArray(files)||files.length<1||files.length>24)deny('INVALID_PROJECT');
  let source=new Map(),revision=1,pending=null,busy=false;
  const names=new Set();
@@ -36,7 +57,18 @@ export function createEngineeringWorkspace({mode='locked',adapter,files,clock=Da
   if(busy)deny('ENGINEERING_BUSY');
   if(!exact(request,['objective','paths','consent'])||request.consent!==consentValue||!text(request.objective,2000)||!request.objective.trim()||!Array.isArray(request.paths)||request.paths.length<1||request.paths.length>3||new Set(request.paths).size!==request.paths.length)deny('INVALID_ENGINEERING_REQUEST');
   const objective=request.objective;
-  const selected=request.paths.map(p=>inspect(p)).map(({path,content,hash})=>({path,content,hash}));
+  // Every selected file is screened before it is quoted to the model.
+  //
+  // A file that fails inspection is withheld: its path and its hash are
+  // still shown, so the model knows the file exists and the operator can
+  // see which bytes were withheld, but its content is never sent.
+  const withheldSources=[];
+  const selected=request.paths.map(p=>inspect(p)).map(({path,content,hash})=>{
+   const screened=context.screen({source:'source',id:path.replace(/[^A-Za-z0-9_-]/g,'_').slice(0,64),content});
+   if(screened.shown)return {path,content:screened.text,hash};
+   withheldSources.push({path,reason:screened.reason,digest:screened.digest});
+   return {path,content:WITHHELD_MARKER,hash};
+  });
   const projectContext=JSON.stringify(selected);
   if(Buffer.byteLength(projectContext,'utf8')>4096)deny('SOURCE_CONTEXT_TOO_LARGE');
   pending=null;busy=true;
@@ -45,7 +77,7 @@ export function createEngineeringWorkspace({mode='locked',adapter,files,clock=Da
    if(typeof raw!=='string'||Buffer.byteLength(raw,'utf8')>32768)deny('INVALID_ENGINEERING_RESPONSE');
    let result;try{result=JSON.parse(raw);}catch{deny('INVALID_ENGINEERING_RESPONSE');}
    if(!exact(result,['changes'])||!Array.isArray(result.changes)||result.changes.length>3)deny('INVALID_ENGINEERING_RESPONSE');
-   if(!result.changes.length)return {state:'no_changes',executed:false};
+   if(!result.changes.length)return withheldSources.length?{state:'no_changes',executed:false,withheldSources}:{state:'no_changes',executed:false};
    const chosen=new Map(selected.map(f=>[f.path,f])),used=new Set(),next=new Map(source),changes=[];
    for(const f of result.changes){
     validateFile(f);
@@ -59,7 +91,7 @@ export function createEngineeringWorkspace({mode='locked',adapter,files,clock=Da
    const manifest={revision,objective,changes};
    const createdAt=now();
    pending={id:randomUUID(),reviewHash:digest(manifest),manifest,createdAt,expiresAt:createdAt+300000};
-   return {state:'awaiting_review',executed:false,review:copy(pending)};
+   return withheldSources.length?{state:'awaiting_review',executed:false,review:copy(pending),withheldSources}:{state:'awaiting_review',executed:false,review:copy(pending)};
   }finally{busy=false;}
  }
  function apply(request, exportPatch=false){
