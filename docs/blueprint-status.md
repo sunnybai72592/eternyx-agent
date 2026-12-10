@@ -204,3 +204,13 @@ The sandboxed tool surface is the other half, built so that reaching outside is 
 The documented detail is in `docs/sandboxed-tool-surface.md`. The release gate records the check as `sandboxed-tool-surface-executes-and-verifies`, and `src/sandbox-tools-cli.mjs` lets an operator run one allowlisted tool against an operator-configured root.
 
 What this does not close: the surface is not yet wired into the agent loop, so a model cannot call these tools yet; the allowlists are exact-match and do not describe argument shapes; and the sandbox constrains the filesystem, the process and the egress host, but it is not a kernel-level boundary against a hostile program.
+
+## Fifteenth gap addressed after this review
+
+Everything in the repository that acted, acted once. The agent loop ran a conversation and returned a record, the durable scheduler handed out a work item and took it back, the autonomy supervisor ran a cycle. Each was bounded by a step count, a call count or a duration, and each ended. A real objective does not end: "find out why the reconciliation disagrees, fix it, and prove the fix" is a sequence of sub-objectives that depends on what the previous one found.
+
+The long-horizon objective runtime is that missing piece. Progress is a durable checkpoint rather than an in-memory value, so a run survives the process that opened it. Every step carries the digest of the state it was planned against, so a resumed run cannot quietly redo work a later step invalidated. The wall-clock budget is checked before a step rather than after it. The success criteria are fixed when the run opens, because a run that could rewrite its own criteria would be a run that cannot fail, and only a verifier verdict may complete a run.
+
+The documented detail is in `docs/long-horizon-objective.md`. The release gate records the check as `long-horizon-objective-completes-across-restarts`, and `src/objective-runtime-cli.mjs` lets an operator read the runs, the checkpoints and the chain.
+
+What this does not close: the planner is a supplied function rather than a model, so the runtime holds an objective open but does not yet decide what to do next; the run is local and single-host, so it inherits the single-host limits of the rest of the local runtime; and the runner drives the agent loop one turn per step rather than reasoning across the whole horizon.
