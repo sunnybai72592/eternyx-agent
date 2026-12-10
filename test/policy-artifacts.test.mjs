@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync} from 'node:fs';
+import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
@@ -47,6 +47,20 @@ test('too little paired evidence is refused by the gate',t=>{
   const thin=s.propose({kind:'hypothesis.rule',payload:{rule:'mean3'},evidence:{source:'learning-history',sourceHash:sha,metrics:{...hypothesisMetrics,paired:2}}});
   assert.equal(thin.gatePassed,false);
   assert.equal(thin.gateReason,'INSUFFICIENT_PAIRED_EVIDENCE');
+});
+
+test('the gate reason codes are pinned, and the docs spell them the same way',t=>{
+  const s=store(t);
+  const notLower=s.propose({kind:'hypothesis.rule',payload:{rule:'mean3'},evidence:{source:'learning-history',sourceHash:sha,metrics:{...hypothesisMetrics,candidateError:100}}});
+  assert.equal(notLower.gatePassed,false);
+  assert.equal(notLower.gateReason,'CANDIDATE_ERROR_NOT_LOWER');
+  const noWin=s.propose({kind:'hypothesis.rule',payload:{rule:'mean3'},evidence:{source:'learning-history',sourceHash:sha,metrics:{...hypothesisMetrics,candidateWins:2,candidateLosses:2}}});
+  assert.equal(noWin.gatePassed,false);
+  assert.equal(noWin.gateReason,'CANDIDATE_DID_NOT_IMPROVE');
+  // The documented reason codes are the same strings the gate returns.
+  const doc=readFileSync(fileURLToPath(new URL('../docs/governed-policy-artifacts.md',import.meta.url)),'utf8');
+  assert.match(doc,/CANDIDATE_ERROR_NOT_LOWER/);
+  assert.match(doc,/CANDIDATE_DID_NOT_IMPROVE/);
 });
 
 test('a reviewed candidate is activated and supersedes the previous version',t=>{
