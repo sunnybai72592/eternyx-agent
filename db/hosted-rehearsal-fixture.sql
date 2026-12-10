@@ -10,20 +10,34 @@
 -- auth.jwt() are trusted platform functions. This fixture is a reduced
 -- stand-in and proves migration and rollback mechanics, not hosted behaviour.
 \set ON_ERROR_STOP on
-CREATE ROLE anon NOLOGIN;
-CREATE ROLE authenticated NOLOGIN;
-CREATE ROLE service_role NOLOGIN BYPASSRLS;
-CREATE SCHEMA auth;
-CREATE TABLE auth.users(id uuid PRIMARY KEY);
-INSERT INTO auth.users VALUES ('10000000-0000-0000-0000-000000000001');
-CREATE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+-- The stand-in is idempotent so that it can also be applied to a long lived
+-- managed rehearsal database, not only to a throwaway local instance. A
+-- managed database outlives the run that provisioned it, and a second apply
+-- must not fail merely because the platform shape already exists.
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon NOLOGIN; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated NOLOGIN; END IF;
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='service_role') THEN CREATE ROLE service_role NOLOGIN BYPASSRLS; END IF;
+END
+$$;
+CREATE SCHEMA IF NOT EXISTS auth;
+CREATE TABLE IF NOT EXISTS auth.users(id uuid PRIMARY KEY);
+INSERT INTO auth.users VALUES ('10000000-0000-0000-0000-000000000001') ON CONFLICT DO NOTHING;
+CREATE OR REPLACE FUNCTION auth.jwt() RETURNS jsonb LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
  SELECT coalesce(nullif(current_setting('request.jwt.claims',true),''),'{}')::jsonb
 $$;
-CREATE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
+CREATE OR REPLACE FUNCTION auth.uid() RETURNS uuid LANGUAGE sql STABLE SET search_path=pg_catalog AS $$
  SELECT nullif(auth.jwt()->>'sub','')::uuid
 $$;
 GRANT USAGE ON SCHEMA auth TO authenticated;
 GRANT EXECUTE ON FUNCTION auth.jwt(),auth.uid() TO authenticated;
+-- The stand-in owner must be able to assume the platform roles, because the
+-- hosted acceptance scripts switch into anon, authenticated and service_role
+-- to prove that the policies deny the wrong actor. On a hosted project the
+-- owner already holds these memberships. Here they are granted explicitly so
+-- the same acceptance scripts run unchanged on a managed rehearsal database.
+GRANT anon, authenticated, service_role TO CURRENT_USER;
 -- Hostile default grants simulate a provider default that already exposed
 -- every table to the API roles. The migrations must revoke them again.
 ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO anon, authenticated, service_role;

@@ -8,6 +8,7 @@ import {openObjectiveQueue} from './objective-queue.mjs';
 import {superviseNext} from './objective-supervisor.mjs';
 import {buildPreview} from '../scripts/build-edge-preview.mjs';
 import {rehearse as rehearseHostedMigration} from '../scripts/rehearse-hosted-migration.mjs';
+import {applyHostedMigrations, CONFIRMATIONS, migrationPlan, redactEndpoint} from '../scripts/apply-hosted-migration.mjs';
 import {compareRecordings} from './reasoning-benchmark.mjs';
 import {runComparisonConsole} from './comparison-console.mjs';
 import {acceptCognitiveLifecycle} from './cognitive-acceptance.mjs';
@@ -1118,6 +1119,27 @@ export async function acceptLocalRelease(){
     if(rehearsal.status==='skipped')checks.push({id:'hosted-migration-apply-rollback-reapply',state:'skipped',reason:rehearsal.reason});
     else pass('hosted-migration-apply-rollback-reapply',t);
    }
+    t=start();{
+     // The path that applies the reviewed migrations to a managed PostgreSQL.
+     // Two properties are checked here because they are what makes the path
+     // safe to point at a real instance: the plan is complete, and the
+     // boundaries are refused rather than crossed.
+     const plan=migrationPlan('rehearsal');
+     assert.equal(plan.migrations.length,4);
+     assert.ok(plan.verify.includes('db/hosted-tenant-acceptance.sql'));
+     assert.ok(plan.verify.includes('db/hosted-lease-acceptance.sql'));
+     assert.ok(plan.verify.includes('db/supervised-acceptance.sql'));
+     // The canonical project is never given the disposable platform stand-in,
+     // and the stand-in is never applied to the canonical host.
+     assert.throws(()=>applyHostedMigrations({target:'supabase',url:'postgresql://u:p@db.example.test:5432/agent',confirm:CONFIRMATIONS.supabase}),/CANONICAL_TARGET_REQUIRED/);
+     assert.throws(()=>applyHostedMigrations({target:'rehearsal',url:'postgresql://u:p@db.devnstkszrtftfvcunwo.supabase.co:5432/postgres',confirm:CONFIRMATIONS.rehearsal}),/REHEARSAL_STANDIN_REFUSED_ON_CANONICAL_HOST/);
+     assert.throws(()=>applyHostedMigrations({target:'rehearsal',url:'postgresql://u:p@db.example.test:5432/agent',confirm:'yes'}),/MIGRATION_CONFIRMATION_REQUIRED/);
+     // The credential never reaches a command argument or a printed line.
+     const redacted=redactEndpoint('postgresql://owner:not-a-real-password@db.example.test:5432/agent');
+     assert.equal(redacted,'db.example.test:5432/agent');
+     assert.doesNotMatch(redacted,/not-a-real-password/);
+     pass('hosted-postgres-apply-path-is-complete-and-guarded',t);
+    }
     t=start();{
      // The service levels and the incident record. The system measures a
      // great deal, but nothing answered the question an operator asks at

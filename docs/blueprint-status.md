@@ -974,3 +974,56 @@ release gates prove on one local machine, and the honest statement of the
 current position remains the one the previous review made: no model decided
 the steps, no hosted platform was exercised, and no external action of any kind
 was taken.
+
+## Thirty-fourth gap addressed after this review
+
+The hosted schema was real and the only place it had ever been applied was a
+PostgreSQL instance that this repository created and destroyed inside a
+single command. The release gate called that a rehearsal, correctly, and the
+runtime called itself hosted, also correctly, because the runtime had never
+talked to a database somebody else owned. The gap between "we know the
+migrations work" and "we know they work on a real instance" was open, and it
+was open on the layer that everything else depends on.
+
+`scripts/apply-hosted-migration.mjs` closes that gap for the schema layer. It
+applies the four reviewed migrations to a real PostgreSQL, verifies them with
+the hosted acceptance scripts, rolls them back and reapplies them, and it
+knows two targets that it refuses to blur. The canonical project is the
+dedicated Eternyx Agent project and is only ever reached with its own
+confirmation phrase and only ever from a Supabase host. The managed rehearsal
+database is a different target, supplied with the disposable platform
+stand-in, and that stand-in is refused on the canonical host, because a
+reduced imitation of `auth.uid()` applied to the real project would replace
+the platform's own functions with something that proves nothing.
+
+The credential never reaches a command argument. The URL is split into `PG*`
+environment variables for the child process, so the password is absent from
+the process table and from every printed line, and only the host and the
+database name are ever printed.
+
+On a managed PostgreSQL 17 instance the four migrations applied and
+`db/hosted-preflight.sql`, `db/supervised-acceptance.sql`,
+`db/hosted-lease-acceptance.sql` and `db/hosted-tenant-acceptance.sql` all
+passed, and the rollback removed all four schemas. The tenant acceptance is
+the sharp part: a weak application role sees exactly its own tenant's rows,
+a write for another tenant is refused by the policy rather than by a missing
+grant, and an unclaimed session sees nothing. Two scripts had to change
+before this could run outside a local superuser: the stand-in is now
+idempotent and grants the platform roles to its owner, and the tenant
+acceptance grants and revokes its probe role inside the transaction.
+
+The release gate records the check as
+`hosted-postgres-apply-path-is-complete-and-guarded`, and
+`test/hosted-postgres-apply.test.mjs` applies, verifies, refuses a second
+apply without a reset, and rolls back on a real PostgreSQL instance.
+
+What this does not close: the canonical project was not touched, so hosted
+authentication, hosted key management, backups, point-in-time recovery and
+the real `auth.users` table remain unproven; the Agent's runtime still does
+not talk to either database, because the supervised runtime runs against the
+local SQLite store and the hosted lease is a rehearsal of the Postgres lease
+semantics rather than a client of a live one; the migrations are applied by a
+script rather than by the Supabase CLI, so no migration ledger records what
+has been applied and a second apply must be preceded by a rollback; and the
+tenant separation is proved against a stand-in `auth.uid()`, which proves the
+policy logic and not the identity the platform will attach to a session.
