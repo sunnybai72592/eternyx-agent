@@ -160,6 +160,22 @@ The check runs entirely offline against the local deterministic adjudicator. It
 is evidence about the verifier's own behaviour, not about the quality of any
 model's judgement.
 
+## Governed policy promotion acceptance
+
+The local release gate records a `governed-policy-promotion` check. It proves
+that a candidate whose evidence does not beat the baseline is refused by the
+system itself before any operator review, that no version becomes active after
+that refusal, that activation still requires the exact typed confirmation
+`APPROVE <reviewHash>` over the candidate's own manifest, that a candidate
+widening the shared retryable set is refused with `RETRYABLE_SET_WIDENED`, that
+a successful activation supersedes the previous active version without deleting
+it, that a rollback is itself a recorded activation of an earlier version, and
+that the append-only event chain still verifies after all of that.
+
+The check runs against local SQLite in the offline review mode. It is evidence
+about the registry's own behaviour, not about whether any candidate policy is a
+good idea.
+
 ## What this does not establish
 
 - The scheduler acceptance proves fencing, classification and hash-chained
@@ -181,3 +197,10 @@ model's judgement.
   pass. It does not prove that any reviewed criteria are the right criteria,
   and it does not use a model adjudicator: the bundled one settles only one
   explicit statement form.
+- The governed policy promotion acceptance proves that the gates refuse losing
+  and unsafe candidates, that activation requires a typed confirmation, that
+  versions supersede and roll back rather than being overwritten, and that the
+  event chain verifies. It does not prove that any particular policy is
+  correct, that the gates are the right gates, or that an operator reviewing
+  a candidate will notice a bad one. The gates reason only over the evidence
+  fields the candidate supplies.
