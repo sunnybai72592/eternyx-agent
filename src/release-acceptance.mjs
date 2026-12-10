@@ -43,6 +43,10 @@ import {createEvolutionBenchmark,benchmarkCatalog,toPolicyProposal,verifyReport,
 import {createAdversarialGuard,runAdversarialSuite} from './adversarial-degradation.mjs';
 import {createGuardedContext,createContextScreener,WITHHELD_MARKER} from './guarded-context.mjs';
 import {createDiscovery,RESEARCH_CONSENT} from './discovery.mjs';
+import {openControlPlane,SUBSYSTEMS} from './control-plane.mjs';
+import {openAuditChain} from './audit-chain.mjs';
+import {openCostLedger} from './cost-ledger.mjs';
+import {DatabaseSync} from 'node:sqlite';
 import {createPrincipalAuthority} from './principal.mjs';
 import {randomBytes as randomBytesSecret} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
@@ -743,6 +747,70 @@ export async function acceptLocalRelease(){
     assert.equal(run.turns[0].calls[0].outcome,'quarantined');
    }
    pass('untrusted-content-never-reaches-the-model',t);
+   t=start();{
+    // One operator surface has to report every subsystem that keeps durable
+    // state, and it has to say so when a store is missing or a chain no
+    // longer recomputes. A control plane that reported only what it could
+    // open would hide exactly the failures an operator needs to see.
+    const planeDir=join(dir,'control-plane');
+    mkdirSync(planeDir,{recursive:true});
+    const paths={
+     ETERNYX_INFERENCE_GATEWAY_PATH:join(planeDir,'gateway.sqlite'),
+     ETERNYX_CAPABILITY_REGISTRY_PATH:join(planeDir,'capabilities.sqlite'),
+     ETERNYX_POLICY_ARTIFACTS_PATH:join(planeDir,'policy.sqlite'),
+     ETERNYX_OBJECTIVE_RUNTIME_PATH:join(planeDir,'runtime.sqlite'),
+     ETERNYX_SEMANTIC_MEMORY_PATH:join(planeDir,'memory.sqlite'),
+     ETERNYX_HOSTED_LEASE_PATH:join(planeDir,'lease.sqlite'),
+     ETERNYX_MISSION_SCHEDULER_PATH:join(planeDir,'scheduler.sqlite'),
+     ETERNYX_QUEUE_PATH:join(planeDir,'queue.sqlite'),
+     ETERNYX_COST_LEDGER_PATH:join(planeDir,'ledger.sqlite'),
+     ETERNYX_AUDIT_CHAIN_PATH:join(planeDir,'audit.sqlite')
+    };
+    const planeKey=randomBytesSecret(32);
+    const gateway=openInferenceGateway(paths.ETERNYX_INFERENCE_GATEWAY_PATH,{mode:'offline-review',scope:{actor:'release-operator',tenant:'local'}});gateway.close();
+    const capabilities=openCapabilityRegistry(paths.ETERNYX_CAPABILITY_REGISTRY_PATH,{mode:'offline-review',scope:{actor:'release-operator',tenant:'local'}});capabilities.close();
+    const policy=openPolicyArtifacts(paths.ETERNYX_POLICY_ARTIFACTS_PATH,{mode:'offline-review',scope:{actor:'release-operator',tenant:'local'}});policy.close();
+    const runtime=openObjectiveRuntime(paths.ETERNYX_OBJECTIVE_RUNTIME_PATH,{mode:'offline-review',scope:{actor:'release-operator',tenant:'local'}});runtime.close();
+    const memoryStore=openSemanticMemory(paths.ETERNYX_SEMANTIC_MEMORY_PATH,{mode:'offline-rehearsal',scope:{actor:'release-operator',tenant:'local'}});memoryStore.close();
+    const lease=openHostedLease(paths.ETERNYX_HOSTED_LEASE_PATH,{mode:'local-rehearsal'});lease.close();
+    const scheduler=openDurableScheduler(paths.ETERNYX_MISSION_SCHEDULER_PATH,{mode:'local-rehearsal'});scheduler.close();
+    const queue=openObjectiveQueue(paths.ETERNYX_QUEUE_PATH,{mode:'local-rehearsal'});queue.close();
+    const ledger=openCostLedger(paths.ETERNYX_COST_LEDGER_PATH);ledger.close();
+    const audit=openAuditChain(paths.ETERNYX_AUDIT_CHAIN_PATH,{key:planeKey});audit.append({actor:'release-operator',tenant:'local'},'control-plane.probe',{probe:true});audit.close();
+    const plane=openControlPlane({env:paths,key:planeKey,scope:{actor:'release-operator',tenant:'local'}});
+    try{
+     const status=plane.status();
+     assert.equal(status.schema,'eternyx-control-plane-v1');
+     assert.equal(status.state,'healthy');
+     assert.deepEqual(status.findings,[]);
+     assert.equal(status.totals.subsystems,SUBSYSTEMS.length);
+     assert.equal(status.totals.present,SUBSYSTEMS.length);
+     assert.equal(plane.verify().valid,true);
+     // A store that is configured but absent is a finding, and asking for the
+     // status must never create the store that is missing.
+     const absent=join(planeDir,'never-created.sqlite');
+     const degraded=openControlPlane({env:{...paths,ETERNYX_QUEUE_PATH:absent},key:planeKey,scope:{actor:'release-operator',tenant:'local'}});
+     try{
+      const report=degraded.status();
+      assert.equal(report.state,'degraded');
+      assert.ok(report.findings.some(f=>f.subsystem==='objective-queue'&&f.code==='CONTROL_PLANE_STORE_MISSING'));
+      assert.equal(existsSync(absent),false);
+     }finally{degraded.close();}
+     // A chain that no longer recomputes degrades the whole surface.
+     const tampered=new DatabaseSync(paths.ETERNYX_AUDIT_CHAIN_PATH);
+     tampered.exec('DROP TRIGGER IF EXISTS audit_no_update');
+     tampered.prepare('UPDATE audit_entries SET entry_hash = ? WHERE seq = 1').run('0'.repeat(64));
+     tampered.close();
+     const broken=openControlPlane({env:paths,key:planeKey,scope:{actor:'release-operator',tenant:'local'}});
+     try{
+      const report=broken.status();
+      assert.equal(report.state,'degraded');
+      assert.ok(report.findings.some(f=>f.subsystem==='audit-chain'&&f.code==='CONTROL_PLANE_CHAIN_INVALID'));
+      assert.equal(broken.verify().valid,false);
+     }finally{broken.close();}
+    }finally{plane.close();}
+   }
+   pass('unified-operator-surface-reports-every-subsystem',t);
    t=start();{
     // The supervised runtime runs the reviewed graph in a separate OS worker
     // process. A crash is ambiguous, so it interrupts, keeps the durable

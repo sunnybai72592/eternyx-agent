@@ -23,10 +23,11 @@ function checkJsonShape(value){
  const stack=[[value,0]];let nodes=0;
  while(stack.length){const [v,depth]=stack.pop();if(++nodes>20000||depth>32)deny('JSON_COMPLEXITY_LIMIT');if(v&&typeof v==='object'){for(const key of Object.keys(v)){if(['__proto__','constructor','prototype'].includes(key))deny('JSON_KEY_DENIED');stack.push([v[key],depth+1]);}}}
 }
-export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,modelRouter=null,memoryStore=null,accountOptions=null,queueStore=null,cycleStore=null,engineeringEnabled=false,engineeringRegistry=null,engineeringPipelineAdapter=null,engineeringPipelineJournal=null,missionDemoPath=null,specialistPath=null,releaseDetectiveEnabled=false,releaseFetch=fetch,releasePrivateConfig=null}={}){
+export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,modelRouter=null,memoryStore=null,accountOptions=null,queueStore=null,cycleStore=null,engineeringEnabled=false,engineeringRegistry=null,engineeringPipelineAdapter=null,engineeringPipelineJournal=null,missionDemoPath=null,specialistPath=null,releaseDetectiveEnabled=false,releaseFetch=fetch,releasePrivateConfig=null,controlPlane=null}={}){
  if(typeof releaseDetectiveEnabled!=='boolean'||typeof releaseFetch!=='function')deny('INVALID_RELEASE_DETECTIVE_CONFIG');
  if(accountOptions!==null&&releaseDetectiveEnabled)deny('ACCOUNT_PREVIEW_ISOLATION');
  if(releasePrivateConfig!==null&&!releaseDetectiveEnabled)deny('INVALID_PRIVATE_RELEASE_CONFIG');
+ if(controlPlane!==null&&typeof controlPlane.status!=='function')deny('INVALID_CONTROL_PLANE_CONFIG');
  const releaseLookup=releasePrivateConfig===null?releaseFetch:scopedReleaseGitHub(releasePrivateConfig,releaseFetch);
  let releaseBusy=false;
  if(missionDemoPath!==null&&(typeof missionDemoPath!=='string'||!missionDemoPath||clock!==Date.now))deny('INVALID_MISSION_DEMO_CONFIG');
@@ -75,7 +76,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
     req.headers['sec-fetch-dest']==='document'&&req.headers['sec-fetch-user']==='?1';
   if(req.headers['sec-fetch-site']&&!['same-origin','none'].includes(req.headers['sec-fetch-site'])&&!userNavigation)return json(403,{error:'SITE_DENIED'});
   if(req.method==='GET'){
-   if(req.url==='/api/session')return json(200,{token,releaseDetectiveEnabled,releasePrivateEnabled:releasePrivateConfig!==null,accountPreview:!!account,missionDemoEnabled:!!missionDemo,specialistsEnabled:!!specialists,engineeringEnabled:!account&&engineeringEnabled,mode:account?'account-preview':planner?'local-model':'local-manual',planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,tools:account?[]:['math.sum','text.stats','math.summary','text.find','data.columnTotals']});
+   if(req.url==='/api/session')return json(200,{token,releaseDetectiveEnabled,releasePrivateEnabled:releasePrivateConfig!==null,accountPreview:!!account,missionDemoEnabled:!!missionDemo,specialistsEnabled:!!specialists,engineeringEnabled:!account&&engineeringEnabled,controlPlaneEnabled:!account&&controlPlane!==null,mode:account?'account-preview':planner?'local-model':'local-manual',planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,tools:account?[]:['math.sum','text.stats','math.summary','text.find','data.columnTotals']});
    // Account preview mode serves only its own interface and shared stylesheet.
    const route=landing?(account?'/account':'/'):req.url;
    if(account&&!['/account','/account.js','/style.css'].includes(route))return json(404,{error:'NOT_FOUND'});
@@ -95,7 +96,7 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
   const specialistRoutes=['catalog','sources','list','preview','retain','inspect','assess','verify','execute','cancel','recover'].map(a=>'/api/specialists/'+a);
   if(specialistRoutes.includes(req.url)&&!specialists)return json(503,{error:'SPECIALIST_BROWSER_DISABLED'});
   const engineeringRoutes=['/api/engineering/status','/api/engineering/prepare','/api/engineering/prepare-relational','/api/engineering/prepare-upgrade','/api/engineering/prepare-project','/api/engineering/project-history','/api/engineering/select-project','/api/engineering/registry-list','/api/engineering/registry-history','/api/engineering/registry-inspect','/api/engineering/registry-compare','/api/engineering/registry-publish-preview','/api/engineering/registry-publish','/api/engineering/registry-checkpoint','/api/engineering/registry-restore-preview','/api/engineering/registry-restore','/api/engineering/pipeline-status','/api/engineering/pipeline-prepare','/api/engineering/pipeline-select','/api/engineering/pipeline-start','/api/engineering/pipeline-recover','/api/engineering/pipeline-journal','/api/engineering/pipeline-infer','/api/engineering/pipeline-validate','/api/engineering/pipeline-finalize','/api/engineering/pipeline-cancel','/api/engineering/pipeline-export','/api/engineering/execute','/api/engineering/cancel','/api/engineering/inspect','/api/engineering/export'];
-  if(!account&&missionDemoAction===null&&!specialistRoutes.includes(req.url)&&!engineeringRoutes.includes(req.url)&&!operationRoutes.includes(req.url)&&!['/api/release-detective','/api/review','/api/execute','/api/cancel','/api/plan','/api/chat','/api/memory/list','/api/memory/search','/api/memory/rank','/api/memory/related','/api/memory/save','/api/memory/remove'].includes(req.url))return json(404,{error:'NOT_FOUND'});
+   if(!account&&missionDemoAction===null&&!specialistRoutes.includes(req.url)&&!engineeringRoutes.includes(req.url)&&!operationRoutes.includes(req.url)&&!['/api/release-detective','/api/review','/api/execute','/api/cancel','/api/plan','/api/chat','/api/status','/api/memory/list','/api/memory/search','/api/memory/rank','/api/memory/related','/api/memory/save','/api/memory/remove'].includes(req.url))return json(404,{error:'NOT_FOUND'});
   if(req.headers['content-type']!=='application/json')return json(415,{error:'CONTENT_TYPE_DENIED'});
   if(!/^\d+$/.test(req.headers['content-length']??''))return json(411,{error:'LENGTH_REQUIRED'});
   if(Number(req.headers['content-length'])>limit)return json(413,{error:'BODY_TOO_LARGE'});
@@ -119,7 +120,12 @@ export async function startLocalWeb({port=4173,clock=Date.now,modelAdapter=null,
     finally{releaseBusy=false;}
     return;
    }
-   if(missionDemoAction!==null){const r=missionDemo.handle(missionDemoAction,body);return json(r.status,r.body);}
+    if(missionDemoAction!==null){const r=missionDemo.handle(missionDemoAction,body);return json(r.status,r.body);}
+    if(req.url==='/api/status'){
+     if(controlPlane===null)return json(503,{error:'CONTROL_PLANE_DISABLED'});
+     if(!exact(body,[]))return json(400,{error:'INVALID_STATUS_REQUEST'});
+     return json(200,controlPlane.status());
+    }
    if(account){const result=await account.handle(req.url,body);return json(result.status,result.body);}
    if(req.url.startsWith('/api/memory/')){
     if(!memory)return json(503,{error:'LOCAL_MEMORY_DISABLED'});

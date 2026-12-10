@@ -10,7 +10,15 @@ import {realpathSync,lstatSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {openEngineeringRegistry} from './engineering-registry.mjs';
 import {openEngineeringJournal} from './engineering-journal.mjs';
-let memoryStore=null,router=null,queueStore=null,cycleStore=null,engineeringRegistry=null,engineeringPipelineJournal=null;
+import {openControlPlane} from './control-plane.mjs';
+let memoryStore=null,router=null,queueStore=null,cycleStore=null,engineeringRegistry=null,engineeringPipelineJournal=null,controlPlane=null;
+// The control plane reads the same stores the operator's review CLIs read, so
+// the workspace can answer "is the system healthy" in one call.
+function controlPlaneKey(){
+ const raw=process.env.ETERNYX_AUDIT_CHAIN_KEY;
+ if(typeof raw!=='string'||!/^[0-9a-f]{64,}$/i.test(raw))return null;
+ return Buffer.from(raw,'hex');
+}
 function privatePath(value){
  if(!isAbsolute(value))throw Error('INVALID_PRIVATE_PATH');
  const root=realpathSync(fileURLToPath(new URL('..',import.meta.url))),path=join(realpathSync(dirname(value)),value.split(/[\\/]/).pop());
@@ -55,7 +63,8 @@ try {
  if(missionDemoEnabled&&!missionDemoPath)throw Error('MISSION_DEMO_PRIVATE_QUEUE_REQUIRED');
  const specialistPath=process.env.ETERNYX_SPECIALIST_PATH?privatePath(process.env.ETERNYX_SPECIALIST_PATH):null;
  if(specialistPath&&(!memoryStore||specialistPath===privatePath(memoryPath)))throw Error('SPECIALIST_PRIVATE_STORE_REQUIRED');
- const web=await startLocalWeb({releaseDetectiveEnabled:process.env.ETERNYX_RELEASE_DETECTIVE==='1',releasePrivateConfig,specialistPath,modelRouter:router,memoryStore,queueStore,cycleStore,engineeringEnabled,engineeringRegistry,engineeringPipelineAdapter,engineeringPipelineJournal,missionDemoPath});
+  controlPlane=openControlPlane({env:process.env,key:controlPlaneKey()});
+  const web=await startLocalWeb({releaseDetectiveEnabled:process.env.ETERNYX_RELEASE_DETECTIVE==='1',releasePrivateConfig,specialistPath,modelRouter:router,memoryStore,queueStore,cycleStore,engineeringEnabled,engineeringRegistry,engineeringPipelineAdapter,engineeringPipelineJournal,missionDemoPath,controlPlane});
  if(missionDemoEnabled)console.log('Mission Control background demo enabled. Start a separate demo worker to run approved samples.');
  console.log(engineeringEnabled?'Explicit local application engineering enabled. Synthetic fixtures only.':'Local application engineering disabled.');
  console.log(cycleStore?'Explicit local operating cycles enabled. Keep the database private.':'Local operating cycles disabled.');
@@ -63,5 +72,5 @@ try {
  console.log(router?'Local model planning enabled. Ensure Ollama cloud features are disabled.':'Local model planning disabled. Manual tools available.');
  console.log('ETERNYX local workspace: '+web.origin);
  console.log('Local trusted operator only. Do not expose this port or use a tunnel.');
- for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{router?.close();await web.close();memoryStore?.close();queueStore?.close();cycleStore?.close();engineeringRegistry?.close();engineeringPipelineJournal?.close();process.exitCode=0;});
-}catch(error){memoryStore?.close();queueStore?.close();cycleStore?.close();engineeringRegistry?.close();engineeringPipelineJournal?.close();console.error(error?.message==='INVALID_PRIVATE_RELEASE_CONFIG'?'Release Detective private access needs both the configured repository and a fine-grained token, and must be enabled.':'Unable to start local workspace. Check port 4173, model tag and optional private database paths.');process.exitCode=1;}
+ for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{router?.close();await web.close();memoryStore?.close();queueStore?.close();cycleStore?.close();engineeringRegistry?.close();engineeringPipelineJournal?.close();controlPlane?.close();process.exitCode=0;});
+}catch(error){memoryStore?.close();queueStore?.close();cycleStore?.close();engineeringRegistry?.close();engineeringPipelineJournal?.close();controlPlane?.close();console.error(error?.message==='INVALID_PRIVATE_RELEASE_CONFIG'?'Release Detective private access needs both the configured repository and a fine-grained token, and must be enabled.':'Unable to start local workspace. Check port 4173, model tag and optional private database paths.');process.exitCode=1;}

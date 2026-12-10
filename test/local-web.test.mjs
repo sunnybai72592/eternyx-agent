@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import {startLocalWeb} from '../src/local-web.mjs';
+import {openControlPlane} from '../src/control-plane.mjs';
 const mission={objective:'sum',tasks:[{id:'a',tool:'math.sum',input:{values:[12,25,8]}}]};
 async function fixture(t,options={}){
  const s=await startLocalWeb({port:0,...options});t.after(()=>s.close());
@@ -183,4 +184,21 @@ test('mission progress is local, accessible, and leaves exact approval and recei
  assert.match(page,/id="confirmation" type="checkbox" disabled/);
  assert.match(page,/id="execute" disabled/);
  assert.match(page,/Exact execution record/);
+});
+
+test('the workspace exposes one control plane status and refuses it without a control plane',async t=>{
+  const plane=openControlPlane({env:{},scope:{actor:'local-operator',tenant:'local'}});
+  const {s,post}=await fixture(t,{controlPlane:plane});
+  const session=await (await fetch(s.origin+'/api/session')).json();
+  assert.equal(session.controlPlaneEnabled,true);
+  const r=await post('/api/status',{});
+  assert.equal(r.status,200);
+  const status=await r.json();
+  assert.equal(status.schema,'eternyx-control-plane-v1');
+  assert.equal(status.state,'attention');
+  assert.ok(status.findings.some(f=>f.code==='CONTROL_PLANE_NO_SUBSYSTEMS_CONFIGURED'));
+  assert.ok(status.subsystems.length>0);
+  assert.equal((await post('/api/status',{scope:'other'})).status,400);
+  const plain=await fixture(t);
+  assert.equal((await plain.post('/api/status',{})).status,503);
 });
