@@ -40,7 +40,7 @@ const DEFAULT_SYSTEM = [
   'Be concise. Do not claim an action was performed unless a tool result says so.'
 ].join(' ');
 
-export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens = 1024, maxCalls = 32, allowedTools = null, system = DEFAULT_SYSTEM, ledger = null, runId = null, callGuard = null, verifier = null, criteria = null, trajectory = null, reflection = null } = {}) {
+export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens = 1024, maxCalls = 32, allowedTools = null, system = DEFAULT_SYSTEM, ledger = null, runId = null, callGuard = null, verifier = null, criteria = null, trajectory = null, reflection = null, context = null } = {}) {
   if (callGuard !== null && typeof callGuard !== 'function') deny('INVALID_CALL_GUARD');
   if (!transport || typeof transport.complete !== 'function') deny('INVALID_TRANSPORT');
   if (!authorizer || typeof authorizer.authorize !== 'function') deny('INVALID_AUTHORIZER');
@@ -50,6 +50,13 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
   if (verifier !== null && !Array.isArray(criteria)) deny('INVALID_VERIFIER');
   if (trajectory !== null && typeof trajectory.recordTrajectory !== 'function') deny('INVALID_TRAJECTORY');
   if (reflection !== null && typeof reflection.reflect !== 'function') deny('INVALID_REFLECTION');
+  // The governed context is optional, and it is the thing that makes outside
+  // content safe to show a model. When it is present, every tool result is
+  // screened before it is placed in the model's context: a result that fails
+  // inspection is withheld and replaced by a fixed marker, so an instruction
+  // hidden in a tool result can never become something the model reads as an
+  // instruction. When it is absent the loop keeps its historical behaviour.
+  if (context !== null && typeof context.screen !== 'function') deny('INVALID_CONTEXT');
   if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 32) deny('INVALID_MAX_STEPS');
   if (!Number.isInteger(maxTokens) || maxTokens < 16 || maxTokens > 8192) deny('INVALID_MAX_TOKENS');
   if (!bounded(system, 10000)) deny('INVALID_SYSTEM_PROMPT');
@@ -67,6 +74,10 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
     const turns = [];
     const receipts = [];
     const refusals = [];
+    // Records that were withheld before the model could see them. The run
+    // reports them, so a withheld tool result is visible to the operator
+    // rather than being silently absent.
+    const quarantines = [];
     let final = null;
     const seenIds=new Set(), grantIds=new Set();
     let proposedCount=0;
@@ -96,7 +107,7 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
         const outcome=status==='completed'?'completed':status==='failed'?'failed':status==='incomplete'?'incomplete':(refusals.length?'refused':'failed');
         try{trajectory.recordTrajectory({objective,steps,outcome});}catch{}
       }
-      const record=Object.freeze({status,...(reason?{reason}:{}),objective,turns:Object.freeze(turns),receipts:Object.freeze(receipts),refusals:Object.freeze(refusals),final,stepCount:turns.length,conversationComplete:status==='completed',objectiveVerified,evidence,...(verification?{verification:Object.freeze(verification)}:{}),...(runHandle?{ledger:Object.freeze(ledgerOutcomes.slice())}:{})});
+      const record=Object.freeze({status,...(reason?{reason}:{}),objective,turns:Object.freeze(turns),receipts:Object.freeze(receipts),refusals:Object.freeze(refusals),quarantines:Object.freeze(quarantines.slice()),final,stepCount:turns.length,conversationComplete:status==='completed',objectiveVerified,evidence,...(verification?{verification:Object.freeze(verification)}:{}),...(runHandle?{ledger:Object.freeze(ledgerOutcomes.slice())}:{})});
       // The reflection is optional. It is a critique of the finished run, so
       // it is produced after the record exists and is attached to it. A
       // reflection may only draw a lesson from a run whose objective was
@@ -208,11 +219,29 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
           ledgerOutcomes.push(Object.freeze({ callId: call.id, tool: call.name, state: decision.state }));
         }
         receipts.push(receipt);
+        // Everything a tool returns came from outside the trust root, so it
+        // is screened before it is shown to the model. A result that fails
+        // inspection is withheld and replaced by a fixed marker: the model is
+        // told that content was withheld and why it was not shown, and never
+        // what it said. The receipt keeps the verified bytes for the operator,
+        // because the receipt is the runtime's own evidence and the operator
+        // is inside the trust root.
+        let shown = receipt.output;
+        let withheld = null;
+        if (context !== null) {
+          const screened = context.screen({ source: 'tool', id: call.id, content: typeof receipt.output === 'string' ? receipt.output : JSON.stringify(receipt.output) });
+          if (!screened.shown) {
+            shown = screened.text;
+            withheld = { reason: screened.reason, digest: screened.digest };
+          }
+        }
         record.calls.push(Object.freeze({
-          callId: call.id, tool: call.name, outcome: 'executed',
-          outputHash: receipt.outputHash, status: receipt.status
+          callId: call.id, tool: call.name, outcome: withheld ? 'quarantined' : 'executed',
+          outputHash: receipt.outputHash, status: receipt.status,
+          ...(withheld ? { withheld } : {})
         }));
-        messages.push(toolResultMessage(call, receipt.output));
+        if (withheld) quarantines.push(Object.freeze({ callId: call.id, tool: call.name, ...withheld }));
+        messages.push(toolResultMessage(call, shown));
       }
 
       turns.push(Object.freeze(record));
