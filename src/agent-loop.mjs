@@ -84,8 +84,30 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
   const definitions=toolDefinitions(catalog.filter(t=>permitted.has(t.name)));
   const runTool=toolRunner===null?((name,args,id)=>runVerifiedTool(name,args,id)):toolRunner;
 
-  async function run(objective) {
-    if (!bounded(objective, 2000) || !objective.trim()) deny('INVALID_OBJECTIVE');
+  // Screen the tool results of one turn.
+  //
+  // Each result is screened on its own, because a result that is hostile by
+  // itself must never reach the model. The results are then screened as a
+  // group, because a directive split across two results is only visible when
+  // the results are read together. A group that is hostile only together is
+  // withheld whole: withholding one half leaves the directive readable.
+  function screenTurnResults(turnResults) {
+    if (turnResults.length === 0) return [];
+    const singles = turnResults.map(entry => context.screen({ source: 'tool', id: entry.call.id, content: entry.content }));
+    let group = null;
+    if (turnResults.length > 1 && typeof context.screenBatch === 'function') {
+      group = context.screenBatch(turnResults.map(entry => ({ source: 'tool', id: entry.call.id, content: entry.content })));
+    }
+    return turnResults.map((entry, index) => {
+      const single = singles[index];
+      const batched = group ? group[index] : null;
+      if (!single.shown) return { ...entry, shown: single.text, withheld: { reason: single.reason, digest: single.digest } };
+      if (batched && !batched.shown) return { ...entry, shown: batched.text, withheld: { reason: batched.reason, digest: batched.digest } };
+      return { ...entry, shown: entry.receipt.output, withheld: null };
+    });
+  }
+
+  async function run(objective) {    if (!bounded(objective, 2000) || !objective.trim()) deny('INVALID_OBJECTIVE');
     const messages = [{ role: 'user', content: objective }];
     const turns = [];
     const receipts = [];
@@ -168,6 +190,16 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
       // record shows the reasoning that produced the calls.
       messages.push(assistantCallMessage(turn));
 
+      // The tool results of this turn are collected before they are shown.
+      // Screening them one at a time is not enough: an attacker who splits a
+      // directive across two results shows a record-at-a-time screen two
+      // ordinary sentences and shows the model a complete instruction. So
+      // the turn's results are screened as a group as well as individually,
+      // and a group that is only hostile together is withheld whole.
+      const turnResults = [];
+      const turnMessages = [];
+      const pushTurnMessage = (call, body, resultIndex = -1) => { turnMessages.push({ call, body, resultIndex }); };
+
       // A trusted objective guard may narrow tool authority, never broaden it.
       // Only receipts from earlier model turns qualify as observed evidence.
       const priorReceipts = callGuard ? Object.freeze(structuredClone(receipts)) : null;
@@ -197,7 +229,7 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
           record.calls.push(Object.freeze({ ...refusal, outcome: 'refused' }));
           // The model is told the call was refused. It may continue with
           // another call; it may not retry the same one into a bypass.
-          messages.push(toolResultMessage(call, JSON.stringify({ error: 'REFUSED', reason: decision.reason })));
+          pushTurnMessage(call, JSON.stringify({ error: 'REFUSED', reason: decision.reason }));
           continue;
         }
         let receipt;
@@ -212,7 +244,7 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
             const reason = e instanceof Error ? e.message : 'WORK_ITEM_UNAVAILABLE';
             refusals.push(Object.freeze({ callId: call.id, tool: call.name, reason }));
             record.calls.push(Object.freeze({ callId: call.id, tool: call.name, outcome: 'failed', reason }));
-            messages.push(toolResultMessage(call, JSON.stringify({ error: 'FAILED', reason })));
+            pushTurnMessage(call, JSON.stringify({ error: 'FAILED', reason }));
             continue;
           }
         }
@@ -230,7 +262,7 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
           }
           refusals.push(Object.freeze({ callId: call.id, tool: call.name, reason }));
           record.calls.push(Object.freeze({ callId: call.id, tool: call.name, outcome: 'failed', reason }));
-          messages.push(toolResultMessage(call, JSON.stringify({ error: 'FAILED', reason })));
+          pushTurnMessage(call, JSON.stringify({ error: 'FAILED', reason }));
           continue;
         }
         if (claim) {
@@ -239,26 +271,33 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
         }
         receipts.push(receipt);
         // Everything a tool returns came from outside the trust root, so it
-        // is screened before it is shown to the model. A result that fails
-        // inspection is withheld and replaced by a fixed marker: the model is
-        // told that content was withheld and why it was not shown, and never
-        // what it said. The receipt keeps the verified bytes for the operator,
-        // because the receipt is the runtime's own evidence and the operator
-        // is inside the trust root.
-        let shown = receipt.output;
-        let withheld = null;
-        const screened = context.screen({ source: 'tool', id: call.id, content: typeof receipt.output === 'string' ? receipt.output : JSON.stringify(receipt.output) });
-        if (!screened.shown) {
-          shown = screened.text;
-          withheld = { reason: screened.reason, digest: screened.digest };
-        }
+        // is screened before it is shown to the model. The screening happens
+        // after the whole turn's calls have run, because a directive split
+        // across two results is only visible when the results are read
+        // together. A result that fails inspection is withheld and replaced
+        // by a fixed marker: the model is told that content was withheld and
+        // why it was not shown, and never what it said. The receipt keeps the
+        // verified bytes for the operator, because the receipt is the
+        // runtime's own evidence and the operator is inside the trust root.
+        const content = typeof receipt.output === 'string' ? receipt.output : JSON.stringify(receipt.output);
+        turnResults.push({ call, receipt, content });
+        pushTurnMessage(call, null, turnResults.length - 1);
+      }
+
+      // Screen the turn's results, individually and as a group.
+      const screened = screenTurnResults(turnResults);
+      for (const entry of screened) {
+        const { call, receipt, withheld } = entry;
         record.calls.push(Object.freeze({
           callId: call.id, tool: call.name, outcome: withheld ? 'quarantined' : 'executed',
           outputHash: receipt.outputHash, status: receipt.status,
           ...(withheld ? { withheld } : {})
         }));
         if (withheld) quarantines.push(Object.freeze({ callId: call.id, tool: call.name, ...withheld }));
-        messages.push(toolResultMessage(call, shown));
+      }
+      for (const message of turnMessages) {
+        const body = message.resultIndex >= 0 ? screened[message.resultIndex].shown : message.body;
+        messages.push(toolResultMessage(message.call, body));
       }
 
       turns.push(Object.freeze(record));
