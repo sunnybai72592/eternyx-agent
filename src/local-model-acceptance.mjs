@@ -21,8 +21,11 @@ export async function installedDigest(port,model){
    res.on('end',()=>{if(settled)return;try{
     const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));
     if(!Array.isArray(data.models))throw Error();
-    const matches=data.models.filter(m=>m&&m.name===model&&m.model===model&&typeof m.digest==='string'&&/^[0-9a-f]{64}$/.test(m.digest)&&Number.isSafeInteger(m.size)&&m.size>0);
-    if(matches.length!==1)return finish('LOCAL_MODEL_NOT_INSTALLED');
+    const matches=data.models.filter(m=>m&&(m.name===model||m.model===model));
+    if(matches.length===0)return finish('LOCAL_MODEL_NOT_INSTALLED');
+    if(matches.length!==1)return finish('INVALID_MODEL_INVENTORY');
+    const m=matches[0];
+    if(m.name!==model||m.model!==model||typeof m.digest!=='string'||!/^[0-9a-f]{64}$/.test(m.digest)||!Number.isSafeInteger(m.size)||m.size<=0)return finish('INVALID_MODEL_INVENTORY');
     finish(null,matches[0].digest);
    }catch{finish('INVALID_MODEL_INVENTORY');}});
   });
