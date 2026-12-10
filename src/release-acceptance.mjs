@@ -8,7 +8,9 @@ import {openObjectiveQueue} from './objective-queue.mjs';
 import {superviseNext} from './objective-supervisor.mjs';
 import {buildPreview} from '../scripts/build-edge-preview.mjs';
 import {rehearse as rehearseHostedMigration} from '../scripts/rehearse-hosted-migration.mjs';
-import {applyHostedMigrations, CONFIRMATIONS, migrationPlan, redactEndpoint} from '../scripts/apply-hosted-migration.mjs';
+import {applyHostedMigrations, CONFIRMATIONS, migrationPlan} from '../scripts/apply-hosted-migration.mjs';
+import {redactEndpoint} from './hosted-connection.mjs';
+import {authenticateHostedIdentity, HOSTED_FIXTURE_IDENTITIES, PLATFORM_STRING_COLUMNS, provisionStatement} from './hosted-authentication.mjs';
 import {compareRecordings} from './reasoning-benchmark.mjs';
 import {runComparisonConsole} from './comparison-console.mjs';
 import {acceptCognitiveLifecycle} from './cognitive-acceptance.mjs';
@@ -1138,8 +1140,42 @@ export async function acceptLocalRelease(){
      const redacted=redactEndpoint('postgresql://owner:not-a-real-password@db.example.test:5432/agent');
      assert.equal(redacted,'db.example.test:5432/agent');
      assert.doesNotMatch(redacted,/not-a-real-password/);
-     pass('hosted-postgres-apply-path-is-complete-and-guarded',t);
-    }
+      pass('hosted-postgres-apply-path-is-complete-and-guarded',t);
+     }
+     t=start();{
+      // The hosted authentication path. Offline, this gate proves three
+      // things and no more: the path refuses to run without the platform's
+      // own key, it refuses to run against a host that is not the canonical
+      // project, and its fixture writes every column the platform's own row
+      // scan reads, because a null in one of them makes a valid account look
+      // like a broken database.
+      //
+      // It does not claim that the platform was exercised. The canonical run
+      // is an operator-held act against the real project, and its evidence is
+      // the release record, not this gate.
+      await assert.rejects(
+        ()=>authenticateHostedIdentity({databaseUrl:'postgresql://u:p@db.example.test:5432/postgres'}),
+        /INVALID_AUTH_CONFIG/
+      );
+      await assert.rejects(
+        ()=>authenticateHostedIdentity({
+          databaseUrl:'postgresql://u:p@db.example.test:5432/postgres',
+          publishableKey:'sb_publishable_'+'k'.repeat(40)
+        }),
+        /CANONICAL_TARGET_REQUIRED/
+      );
+      const statement=provisionStatement({identities:HOSTED_FIXTURE_IDENTITIES,secret:'pw',suffix:'gate'});
+      for(const column of PLATFORM_STRING_COLUMNS)assert.ok(statement.includes(column),column+' is not written by the fixture');
+      // The acceptance keeps its negative controls, and it does not hide a
+      // value inside a dollar quoted block, where the client would not
+      // substitute it.
+      const script=readFileSync(join(root,'db','hosted-authenticated-acceptance.sql'),'utf8');
+      assert.match(script,/unclaimed session saw rows/);
+      assert.match(script,/insufficient_privilege/);
+      assert.match(script,/survived rollback/);
+      for(const block of script.match(/\$\$[\s\S]*?\$\$/g)||[])assert.doesNotMatch(block,/:'/);
+      pass('hosted-authentication-path-is-guarded-and-honest',t);
+     }
     t=start();{
      // The service levels and the incident record. The system measures a
      // great deal, but nothing answered the question an operator asks at

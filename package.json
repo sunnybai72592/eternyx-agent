@@ -64,6 +64,7 @@
     "accept:business": "node src/business-acceptance-cli.mjs run",
     "hosted:apply:rehearsal": "node scripts/apply-hosted-migration.mjs --target=rehearsal",
     "hosted:apply:supabase": "node scripts/apply-hosted-migration.mjs --target=supabase",
-    "hosted:rehearse:managed": "node scripts/apply-hosted-migration.mjs --target=rehearsal --reset"
+    "hosted:rehearse:managed": "node scripts/apply-hosted-migration.mjs --target=rehearsal --reset",
+    "hosted:authenticate:supabase": "node src/hosted-authentication-cli.mjs"
   }
 }
