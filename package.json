@@ -71,6 +71,10 @@
     "hosted:supervised:supabase": "node src/hosted-supervised-cli.mjs --target=supabase",
     "hosted:supervised:rehearsal": "node src/hosted-supervised-cli.mjs --target=rehearsal",
     "hosted:client:supabase": "node src/postgres-client-cli.mjs --target=supabase",
-    "hosted:client:rehearsal": "node src/postgres-client-cli.mjs --target=rehearsal"
+    "hosted:client:rehearsal": "node src/postgres-client-cli.mjs --target=rehearsal",
+    "hosted:lease:supabase": "node src/hosted-lease-runtime-cli.mjs --target=supabase",
+    "hosted:lease:rehearsal": "node src/hosted-lease-runtime-cli.mjs --target=rehearsal",
+    "hosted:business:supabase": "node src/hosted-business-acceptance-cli.mjs --target=supabase",
+    "hosted:business:rehearsal": "node src/hosted-business-acceptance-cli.mjs --target=rehearsal"
   }
 }

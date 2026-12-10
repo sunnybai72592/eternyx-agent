@@ -30,77 +30,14 @@ import {randomUUID} from 'node:crypto';
 import {resolveHostedEnvironment} from './hosted-connection.mjs';
 import {connectPostgres, redactPostgresUrl} from './postgres-client.mjs';
 import {HostedRefusal, createHostedSupervisedStore} from './hosted-supervised.mjs';
+import {provisionOwner, removeOwner} from './hosted-identity.mjs';
 
 export const HOSTED_SUPERVISED_OWNERS = Object.freeze([
   {id: '10000000-0000-0000-0000-000000000001', label: 'owner-a'},
   {id: '10000000-0000-0000-0000-000000000002', label: 'owner-b'}
 ]);
 
-// The columns the platform's own user table is given by this drill. The
-// token columns are written as empty strings rather than left null, because
-// the platform's authentication service scans them into plain strings and a
-// null in any of them fails the scan of the whole row.
-const IDENTITY_COLUMNS = Object.freeze({
-  instance_id: "'00000000-0000-0000-0000-000000000000'::uuid",
-  aud: "'authenticated'",
-  role: "'authenticated'",
-  email_confirmed_at: 'now()',
-  created_at: 'now()',
-  updated_at: 'now()',
-  confirmation_token: "''",
-  recovery_token: "''",
-  email_change_token_new: "''",
-  email_change: "''",
-  phone_change: "''",
-  phone_change_token: "''",
-  reauthentication_token: "''"
-});
-
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-
-// The columns the target's user table actually has. The platform's table and
-// the rehearsal stand-in are not the same shape, so the fixture is built from
-// what is really there rather than from an assumption.
-async function identityColumns(client) {
-  const found = await client.query(
-    "select column_name from information_schema.columns where table_schema='auth' and table_name='users'"
-  );
-  return new Set(found.rows.map(row => row.column_name));
-}
-
-async function provisionOwner(client, {id, label, suffix}) {
-  const columns = await identityColumns(client);
-  if (!columns.has('id')) throw Error('IDENTITY_TABLE_MISSING');
-  const wanted = ['id'];
-  const values = ['$1::uuid'];
-  for (const [name, expression] of Object.entries(IDENTITY_COLUMNS)) {
-    if (!columns.has(name)) continue;
-    wanted.push(name);
-    values.push(expression);
-  }
-  if (columns.has('email')) {
-    wanted.push('email');
-    values.push("'agent-supervised-" + label + "-" + suffix + "@eternyx-agent.test'");
-  }
-  if (columns.has('raw_app_meta_data')) {
-    wanted.push('raw_app_meta_data');
-    values.push("'{}'::jsonb");
-  }
-  if (columns.has('raw_user_meta_data')) {
-    wanted.push('raw_user_meta_data');
-    values.push("'{}'::jsonb");
-  }
-  const statement = 'insert into auth.users (' + wanted.join(',') + ') values (' +
-    values.join(',') + ') on conflict (id) do nothing';
-  const before = await client.query('select id from auth.users where id=$1::uuid', [id]);
-  await client.query(statement, [id]);
-  // An identity that was already there is not this run's to remove.
-  return {created: before.rows.length === 0};
-}
-
-async function removeOwner(client, id) {
-  await client.query('delete from auth.users where id=$1::uuid', [id]);
-}
 
 // The reason a refusal carries, so a report can name it without guessing.
 function refusalCode(error) {

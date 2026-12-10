@@ -32,6 +32,9 @@ export function rehearse({keep=false}={}){
     // The cross-host lease contract must hold on the generated migration,
     // not only on the candidate file it was generated from.
     psqlRun(join(root,'db','hosted-lease-acceptance.sql'));
+    // The supervised runtime contract must hold on the generated migration
+    // too, including the tool recomputation the business acceptance needs.
+    psqlRun(join(root,'db','supervised-acceptance.sql'));
     const applied=query("SELECT count(*) FROM pg_namespace WHERE nspname IN ('eternyx_agent_supervised','eternyx_agent_account','eternyx_agent_lease','eternyx_agent_tenant')");
     if(applied!=='4')throw Error('PREFLIGHT_SCHEMA_COUNT_'+applied);
     const slots=query('SELECT count(*) FROM eternyx_agent_supervised.slots');

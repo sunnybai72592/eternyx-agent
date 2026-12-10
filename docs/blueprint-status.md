@@ -1173,3 +1173,60 @@ pool, so the two fixed slots were not tested against two live claimants; and
 the drill connects as the schema owner, which bypasses row level security,
 so a refusal by policy rather than by the function's own logic is still
 unproven.
+
+## Thirty-eighth gap addressed after this review
+
+The Phase Z and Phase AB suites were proved on one machine. Phase Z proved
+that two hosts cannot both run the same work, against one SQLite file on one
+filesystem; a file lock cannot arbitrate between two machines, so the proof
+did not transfer. Phase AB proved that the Agent can reconcile an invoice
+register through eight reviewed steps with an independent adjudicator,
+against a local queue. The gap map for Phase AD recorded both of them as
+local-only, and the same schema on a hosted database was reached by
+acceptance scripts and never by the Agent's own runtime.
+
+`src/hosted-lease-runtime.mjs` and `src/hosted-lease-runtime-drill.mjs` close
+the first half. The lease contract is now the schema's contract on foreign
+infrastructure: two separate connections contend for one tenant-scoped lease,
+the contended acquisition is refused `LEASE_HELD`, a renewal of a lease that
+has run out is refused `LEASE_EXPIRED`, the takeover raises the fence, the
+replaced host is fenced out of the lease it once owned with
+`LEASE_FENCE_LOST`, and the whole event history recomputes through
+`verify_chain()`. The tenant binding is derived from the lease name, because
+the lease schema carries no tenant column, and the drill proves that two
+tenants name two different leases.
+
+`src/hosted-business-acceptance.mjs` closes the second half. It runs the
+Phase AB graph — the same eight reviewed steps, the same tools, the same
+dependencies — and the Phase AB adjudicator, against the hosted supervised
+schema, with the database recomputing every receipt from the reviewed graph
+with its own independent implementation. This needed one change in the
+reviewed SQL: `expected_task_output` and `validate_graph` now also implement
+`math.summary` and `text.find`, so the Phase AB graph can be recomputed by
+the hosted database at all, and `db/supervised-acceptance.sql` proves the
+recomputation. The verdict on the canonical project and on the managed
+rehearsal database was `verified` with all four business criteria met, the
+hosted negative control was refused with `INVALID_CHECKPOINT`, the drift
+control was `not_verified` with `CRITERION_NOT_MET`, and the
+missing-evidence control was `insufficient_evidence`. `modelCalls` was 0 and
+`externalActions` was false.
+
+The release gate records the offline half as
+`hosted-phase-z-and-ab-suites-run-against-the-hosted-database`, and
+`test/hosted-lease-runtime.test.mjs` and
+`test/hosted-business-acceptance.test.mjs` hold the store's mapping, the
+tenant derivation, the graph parity and the drills' assertions in place. The
+evidence that a hosted database was exercised is in
+`docs/release-evidence.md` and in `docs/hosted-suite-parity.md`, not in the
+gate, because the gate runs offline and never reaches a hosted database.
+
+What this does not close: the lease drill's two hosts are two connections on
+one machine, so a network partition between them is not exercised; the lease
+schema carries no tenant column and no row level security policy, so the
+tenant binding is by name and not by policy, and the connection role
+bypasses row level security; the lease event log is append-only, so the
+drill's history is permanent; the adjudicator is local code running on the
+machine that made the claim, so hosting the evidence does not change who
+owns the verdict; the tools are deterministic local functions, so the
+database verifies a computation rather than a capability it granted; and no
+model was consulted.

@@ -1,5 +1,47 @@
 \set ON_ERROR_STOP on
 BEGIN;
+-- The owners this acceptance runs as have to exist, because a reviewed
+-- objective is bound to a row in the platform's own user table. The platform
+-- table and the rehearsal stand-in are not the same shape, so the fixture is
+-- built from the columns that are really there. The rows are created inside
+-- this transaction, so the acceptance leaves no identity behind.
+DO $$
+DECLARE
+ owner uuid; c text; cols text; vals text; present text[];
+BEGIN
+ SELECT coalesce(array_agg(column_name),ARRAY[]::text[]) INTO present
+  FROM information_schema.columns WHERE table_schema='auth' AND table_name='users';
+ FOR owner IN SELECT unnest(ARRAY['10000000-0000-0000-0000-000000000001'::uuid,'10000000-0000-0000-0000-000000000002'::uuid]) LOOP
+  cols:='id'; vals:=quote_literal(owner::text)||'::uuid';
+  FOR c IN SELECT unnest(ARRAY['instance_id','aud','role','email_confirmed_at','created_at','updated_at','confirmation_token','recovery_token','email_change_token_new','email_change','phone_change','phone_change_token','reauthentication_token','raw_app_meta_data','raw_user_meta_data']) LOOP
+   IF c=ANY(present) THEN
+    cols:=cols||','||quote_ident(c);
+    vals:=vals||','||CASE c
+     WHEN 'instance_id' THEN '''00000000-0000-0000-0000-000000000000''::uuid'
+     WHEN 'aud' THEN '''authenticated'''
+     WHEN 'role' THEN '''authenticated'''
+     WHEN 'email_confirmed_at' THEN 'now()'
+     WHEN 'created_at' THEN 'now()'
+     WHEN 'updated_at' THEN 'now()'
+     WHEN 'confirmation_token' THEN ''''''
+     WHEN 'recovery_token' THEN ''''''
+     WHEN 'email_change_token_new' THEN ''''''
+     WHEN 'email_change' THEN ''''''
+     WHEN 'phone_change' THEN ''''''
+     WHEN 'phone_change_token' THEN ''''''
+     WHEN 'reauthentication_token' THEN ''''''
+     WHEN 'raw_app_meta_data' THEN '''{}''::jsonb'
+     WHEN 'raw_user_meta_data' THEN '''{}''::jsonb'
+    END;
+   END IF;
+  END LOOP;
+  IF 'email'=ANY(present) THEN
+   cols:=cols||',email';
+   vals:=vals||','||quote_literal('agent-acceptance-'||owner::text||'@eternyx-agent.test');
+  END IF;
+  EXECUTE 'insert into auth.users ('||cols||') values ('||vals||') on conflict (id) do nothing';
+ END LOOP;
+END $$;
 DO $$
 DECLARE a uuid:='10000000-0000-0000-0000-000000000001'; b uuid:='10000000-0000-0000-0000-000000000002';
  mid uuid; h text; r text; n integer; s integer; s2 integer;
@@ -27,6 +69,15 @@ BEGIN
  IF eternyx_agent_supervised.validate_graph('{"objective":"x","tasks":[{"id":"a","tool":"math.sum","input":{"values":[1]},"dependsOn":["missing"]}]}') THEN RAISE EXCEPTION 'unknown dependency accepted'; END IF;
  IF eternyx_agent_supervised.validate_graph('{"objective":"x","tasks":[{"id":"a","tool":"math.sum","input":{"values":[1]},"dependsOn":["b"]},{"id":"b","tool":"math.sum","input":{"values":[1]},"dependsOn":["a"]}]}') THEN RAISE EXCEPTION 'dependency cycle accepted'; END IF;
  IF NOT eternyx_agent_supervised.validate_graph(g) THEN RAISE EXCEPTION 'valid graph rejected'; END IF;
+ -- The tools the business acceptance uses are recomputed by the database, and
+ -- a graph that names them is accepted; a graph that misuses them is not.
+ IF eternyx_agent_supervised.expected_task_output('{"tool":"text.find","input":{"text":"INVOICE INV-1001 EMEA 1200","query":"INVOICE"}}') IS DISTINCT FROM jsonb_build_object('count',1) THEN RAISE EXCEPTION 'text.find recomputation wrong'; END IF;
+ IF eternyx_agent_supervised.expected_task_output('{"tool":"text.find","input":{"text":"INVOICE INV-1001","query":"INVOICE"}}') IS DISTINCT FROM jsonb_build_object('count',1) THEN RAISE EXCEPTION 'text.find recount wrong'; END IF;
+ IF eternyx_agent_supervised.expected_task_output('{"tool":"math.summary","input":{"values":[1200,900]}}') IS DISTINCT FROM jsonb_build_object('count',2,'sum',2100,'min',900,'max',1200) THEN RAISE EXCEPTION 'math.summary recomputation wrong'; END IF;
+ IF NOT eternyx_agent_supervised.validate_graph('{"objective":"x","tasks":[{"id":"a","tool":"text.find","input":{"text":"abc","query":"b"},"dependsOn":[]}]}') THEN RAISE EXCEPTION 'text.find graph rejected'; END IF;
+ IF eternyx_agent_supervised.validate_graph('{"objective":"x","tasks":[{"id":"a","tool":"text.find","input":{"text":"abc","query":""},"dependsOn":[]}]}') THEN RAISE EXCEPTION 'empty text.find query accepted'; END IF;
+ IF NOT eternyx_agent_supervised.validate_graph('{"objective":"x","tasks":[{"id":"a","tool":"math.summary","input":{"values":[1,2]},"dependsOn":[]}]}') THEN RAISE EXCEPTION 'math.summary graph rejected'; END IF;
+ IF eternyx_agent_supervised.validate_graph('{"objective":"x","tasks":[{"id":"a","tool":"math.summary","input":{"values":[]},"dependsOn":[]}]}') THEN RAISE EXCEPTION 'empty math.summary accepted'; END IF;
  -- A review is not an approval, and nothing runs without one.
  mid:=eternyx_agent_supervised.create_review(a,'ev1',1,g);
  h:=(SELECT review_hash FROM eternyx_agent_supervised.objectives WHERE id=mid);
