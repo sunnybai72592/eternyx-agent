@@ -106,7 +106,7 @@ export function createOllamaTransport({ enabled = false, model, port = 11434, ti
             try {
               parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(parts)));
             } catch { finish('INVALID_MODEL_RESPONSE'); return; }
-            if (parsed.done !== true || parsed.error || parsed.done_reason === 'length' ||
+            if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed.done !== true || parsed.error || parsed.done_reason === 'length' ||
                 parsed.model !== model || parsed.message?.role !== 'assistant') {
               finish('INVALID_MODEL_RESPONSE');
               return;
