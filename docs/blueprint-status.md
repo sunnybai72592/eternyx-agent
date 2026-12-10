@@ -565,3 +565,65 @@ hand; the cost ledger's own integrity is still not measured, because it has
 no hash-chained log to recompute; and every store behind the numbers is
 still a local rehearsal, so nothing here proves a hosted lease, gateway,
 ledger or audit chain report the same numbers.
+
+## Twenty-eighth gap addressed after this review
+
+The subsystems in this repository were each proved on their own and could not
+be joined back to the same mission. Four planes named the same work in four
+ways. Identity was derived from a verified principal in the governed runtime
+and written out again by hand in two other modules, while every remaining
+subsystem took a caller-supplied `{actor,tenant}` label that nobody checked.
+The mission was an objective id in the durable queue, a contract id in the
+governed runtime, a mission id in the cost ledger, no id at all in the
+gateway, and a convention inside a free-form payload in the audit chain. The
+audit chain itself was schema 1 and had no mission column, so "which events
+belong to this mission" was a question about naming discipline rather than a
+question about the data. And the cost consequence was real: the gateway knew
+the tenant's daily ceiling but had no notion of which mission a call
+belonged to, so a model call could spend money that appeared in no mission's
+books at all.
+
+`src/mission-identity.mjs` is now the join. `scopeFromPrincipal` is the only
+place a scope is derived from a principal, and `createMissionIdentity` binds
+a mission id to an identity while ignoring the caller's scope whenever a
+principal is supplied. The durable queue's objective id is the canonical
+mission id, stated once in `canonicalMissionIdFor` and carried by the queue's
+own view. The audit chain is schema 2 with a first-class `mission_id` column,
+an index, a `missionEntries` query and the mission id inside the committed
+digest, and a chain written under schema 1 still verifies because the digest
+of a row with no mission id is unchanged. The gateway can now be given the
+cost ledger: a call that names a mission is charged to that mission when it
+settles, and a mission that cannot pay is refused with
+`MISSION_LEDGER_DENIED` rather than spent, with the provider's money still
+visible in the call record and in the tenant's daily spend.
+`reconcileMissionCost` compares the two books in integer micro-USD and
+reports a mission as reconciled only when they are exactly equal, and never
+reports a mission that was never opened as reconciled. The mission
+acceptance now derives its scope from a verified principal, opens one
+mission in the ledger under the canonical id before any billable work, gives
+the planner that id, appends every audit event with it, and settles the
+ledger through the gateway; its new stage proves the join by making it
+falsifiable, because a call that belongs to another mission is money the
+tenant spent and this mission did not.
+
+The documented detail is in `docs/mission-identity.md`. The release gate
+records the check as `one-mission-one-identity-one-ledger`, and it proves
+the claim against real stores: a scope derived from a verified principal, a
+mission id carried by the queue, the audit chain and the gateway, a ledger
+that the gateway settles itself, a mission that cannot pay being refused, and
+the two books agreeing to the micro-dollar while another mission's call stays
+out of them.
+
+What this does not close: a canonical id is a naming convention enforced by
+code, not a distributed transaction, so two subsystems on two hosts can still
+disagree about whether a mission id exists until they are joined; the
+mission id is a label and grants nothing, and what stops a caller spending
+another mission's money is the scope and the ceiling rather than the name; a
+gateway opened without a ledger still records calls that belong to no
+mission; the signing key is still distributed by hand with no rotation, and
+the stores are still plaintext SQLite with no independent trust anchor; the
+reconciliation compares two numbers the same process produced, so it detects
+a disagreement but not a shared error, and it sees no money spent outside the
+gateway; and nothing here changes what a mission may do, so the
+unification makes the governance easier to audit rather than easier to
+bypass.
