@@ -616,7 +616,13 @@ export async function acceptLocalRelease(){
     // and keep the declared security and origin isolation boundary.
     const boundary=await acceptWebBoundary();
     assert.equal(boundary.state,'passed');
-    pass('browser-accessibility-and-security-boundary',t);
+    pass('local-http-security-boundary',t);
+    if(boundary.browser.state==='passed')pass('browser-accessibility-and-security-boundary',t);
+    else{
+     assert.equal(boundary.browser.state,'skipped');
+     assert.ok(boundary.browser.reason);
+     checks.push({id:'browser-accessibility-and-security-boundary',state:'skipped',reason:boundary.browser.reason});
+    }
    }
    t=start();{
     // The local model acceptance runs only when an operator has installed a

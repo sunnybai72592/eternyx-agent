@@ -40,20 +40,35 @@ const percentile=(values,p)=>{
 };
 const rssMb=()=>process.memoryUsage().rss/1048576;
 const heapMb=()=>process.memoryUsage().heapUsed/1048576;
-export async function measureReleasePerformance({iterations=5,ceilings=PERFORMANCE_CEILINGS,dir=mkdtempSync(join(tmpdir(),'eternyx-performance-'))}={}){
+// Require all limits: an omitted, NaN or infinite limit must never disable a gate.
+export function validatePerformanceCeilings(ceilings){
+ const keys=Object.keys(PERFORMANCE_CEILINGS);
+ if(!ceilings||typeof ceilings!=='object'||Array.isArray(ceilings)||
+    Object.keys(ceilings).length!==keys.length||
+    !keys.every(k=>Object.hasOwn(ceilings,k)&&Number.isFinite(ceilings[k])&&ceilings[k]>=0))
+  throw Error('INVALID_PERFORMANCE_CEILINGS');
+ return Object.freeze(Object.fromEntries(keys.map(k=>[k,ceilings[k]])));
+}
+export async function measureReleasePerformance({iterations=5,ceilings=PERFORMANCE_CEILINGS,dir=tmpdir()}={}){
  if(!Number.isSafeInteger(iterations)||iterations<1||iterations>50)throw Error('INVALID_PERFORMANCE_ITERATIONS');
- const samples=new Map(),queue=openObjectiveQueue(join(dir,'queue.sqlite'),{mode:'local-rehearsal'});
- let server=null,peakRss=0,peakHeap=0;
- const track=name=>{
+ const limits=validatePerformanceCeilings(ceilings);
+ // The optional directory is a parent, never a disposable directory itself.
+ // Only remove a newly created scratch child, even on failure.
+ const scratch=mkdtempSync(join(dir,'eternyx-performance-'));
+ const samples=new Map();
+ let queue=null,server=null,peakRss=0,peakHeap=0;
+ const track=()=>{
   peakRss=Math.max(peakRss,rssMb());
   peakHeap=Math.max(peakHeap,heapMb());
  };
  const record=(name,ms)=>{
   if(!samples.has(name))samples.set(name,[]);
   samples.get(name).push(ms);
-  track(name);
+  track();
  };
  try{
+  queue=openObjectiveQueue(join(scratch,'queue.sqlite'),{mode:'local-rehearsal'});
+  track();
   server=await startLocalWeb({port:0,queueStore:queue});
   const token=(await(await fetch(server.origin+'/api/session')).json()).token;
   const post=async(route,body)=>{
@@ -64,10 +79,12 @@ export async function measureReleasePerformance({iterations=5,ceilings=PERFORMAN
   const catalog=await post('catalog',{});
   const mission=catalog.examples['compute.mission'];
   assert.ok(mission,'the catalog must expose the compute mission example');
-  const memory=openMemoryStore(join(dir,'memory.sqlite'));
-  const audit=openAuditChain(join(dir,'audit.sqlite'),{key:randomBytes(48)});
+  let memory=null,audit=null;
   const scope={actor:'performance-operator',tenant:'local'};
   try{
+   memory=openMemoryStore(join(scratch,'memory.sqlite'));
+   audit=openAuditChain(join(scratch,'audit.sqlite'),{key:randomBytes(48)});
+   track();
    for(let i=0;i<iterations;i++){
     let t=performance.now();
     await post('catalog',{});
@@ -94,22 +111,26 @@ export async function measureReleasePerformance({iterations=5,ceilings=PERFORMAN
     assert.ok(entry.entryHash);
     record('audit.append-and-verify',performance.now()-t);
    }
-  }finally{memory.close();audit.close();}
-  const measurements=[...samples.entries()].map(([id,values])=>({id,iterations:values.length,p50Ms:Math.round(percentile(values,50)),p95Ms:Math.round(percentile(values,95)),maxMs:Math.round(Math.max(...values))})).sort((a,b)=>a.id.localeCompare(b.id));
-  const violations=[];
-  for(const row of measurements){
-   const limit=ceilings[row.id];
-   if(limit===undefined)continue;
-   if(row.p95Ms>limit)violations.push({id:row.id,kind:'p95',measuredMs:row.p95Ms,limitMs:limit});
-   if(row.maxMs>ceilings.maxSingleOperationMs)violations.push({id:row.id,kind:'max',measuredMs:row.maxMs,limitMs:ceilings.maxSingleOperationMs});
+  }finally{try{memory?.close();}finally{audit?.close();}}
+  // Compare unrounded values. Display rounding cannot turn a breach into a pass.
+  const measurements=[],violations=[];
+  const workloads=Object.keys(PERFORMANCE_CEILINGS).filter(k=>k.includes('.'));
+  assert.equal(samples.size,workloads.length,'every workload must be measured');
+  for(const id of workloads){
+   const values=samples.get(id);
+   assert.ok(values?.length===iterations&&values.every(v=>Number.isFinite(v)&&v>=0),'invalid samples: '+id);
+   const p95=percentile(values,95),max=Math.max(...values);
+   measurements.push({id,iterations:values.length,p50Ms:Math.round(percentile(values,50)),p95Ms:Math.round(p95),maxMs:Math.round(max)});
+   if(p95>limits[id])violations.push({id,kind:'p95',measuredMs:p95,limitMs:limits[id]});
+   if(max>limits.maxSingleOperationMs)violations.push({id,kind:'max',measuredMs:max,limitMs:limits.maxSingleOperationMs});
   }
+  measurements.sort((a,b)=>a.id.localeCompare(b.id));
   const peakRssMbValue=Math.round(peakRss*10)/10,peakHeapMbValue=Math.round(peakHeap*10)/10;
-  if(peakRssMbValue>ceilings.peakRssMb)violations.push({id:'process',kind:'peak-rss',measuredMb:peakRssMbValue,limitMb:ceilings.peakRssMb});
-  if(peakHeapMbValue>ceilings.peakHeapMb)violations.push({id:'process',kind:'peak-heap',measuredMb:peakHeapMbValue,limitMb:ceilings.peakHeapMb});
+  if(peakRss>limits.peakRssMb)violations.push({id:'process',kind:'peak-rss',measuredMb:peakRss,limitMb:limits.peakRssMb});
+  if(peakHeap>limits.peakHeapMb)violations.push({id:'process',kind:'peak-heap',measuredMb:peakHeap,limitMb:limits.peakHeapMb});
   return {schema:'eternyx-release-performance-v1',state:violations.length?'failed':'passed',iterations,measurements,peakRssMb:peakRssMbValue,peakHeapMb:peakHeapMbValue,violations};
  }finally{
   try{await server?.close();}catch{}
-  queue.close();
-  rmSync(dir,{recursive:true,force:true});
+  try{queue?.close();}finally{rmSync(scratch,{recursive:true,force:true});}
  }
 }

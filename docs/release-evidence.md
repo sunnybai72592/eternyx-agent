@@ -305,3 +305,10 @@ filesystem. It proves the contract, not the distribution.
   no project was configured, and the API roles have no privilege on it. The
   local store is a rehearsal on one filesystem and cannot arbitrate between
   real hosts.
+
+
+## Performance evidence integrity
+
+The performance runner requires every declared ceiling to be a finite nonnegative number. It rejects omitted or unexpected ceilings rather than silently disabling checks, checks exact unrounded latency and memory values, and requires the expected sample count for each workload. Display rounding does not affect gate decisions. Memory figures are sampled in the measuring process, not continuous or aggregate worker-process maxima. The optional `dir` argument is a parent for a newly created scratch directory; only that child is removed. No caller-owned files or databases are used by the benchmark.
+
+The local HTTP security boundary and actual browser accessibility evidence are recorded separately. Missing Chrome or ChromeDriver leaves browser accessibility skipped, not passed. The aggregate local gate remains a local rehearsal and cannot establish production readiness.
