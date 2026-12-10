@@ -99,3 +99,35 @@ test('an oversized tool result is refused', () => {
   const call = { id: 'call_1', name: 'math.sum', arguments: { values: [1] } };
   assert.throws(() => toolResultMessage(call, 'x'.repeat(70000)), /TOOL_RESULT_TOO_LARGE/);
 });
+
+test('tool definitions own an immutable snapshot of nested schemas',()=>{
+ const schema={type:'object',properties:{values:{type:'array',items:{type:'integer'}}}};
+ const defs=toolDefinitions([{name:'math.sum',description:'Sum',inputSchema:schema}]);
+ schema.properties.values.items.type='string';
+ assert.equal(defs[0].parameters.properties.values.items.type,'integer');
+ assert.throws(()=>{defs[0].parameters.properties.values.items.type='number';},TypeError);
+});
+test('outbound request history is detached, deeply frozen, and leaves caller inputs mutable',()=>{
+ const args={values:[1,2]};
+ const messages=[{role:'user',content:'go'},{role:'assistant',content:null,toolCalls:[{id:'c',name:'math.sum',arguments:args}]},{role:'tool',content:'3',toolCallId:'c',name:'math.sum'}];
+ const tools=[{name:'math.sum',description:'Sum',parameters:{type:'object'}}];
+ const req=buildRequest({system:'sys',messages,tools,maxTokens:256});
+ args.values.push(4);
+ tools[0].parameters.type='string';
+ assert.deepEqual(req.messages[1].toolCalls[0].arguments.values,[1,2]);
+ assert.equal(req.tools[0].parameters.type,'object');
+ assert.throws(()=>req.messages[1].toolCalls[0].arguments.values.push(5),TypeError);
+ assert.equal(Object.isFrozen(messages[0]),false);
+});
+test('request snapshots refuse sparse, cyclic, accessor and nonfinite data',()=>{
+ const req=parameters=>buildRequest({system:'sys',messages:[],tools:[{name:'math.sum',description:'Sum',parameters}],maxTokens:256});
+ const cyclic={};cyclic.self=cyclic;
+ let reads=0;
+ const accessor={get value(){reads++;return 1;}};
+ for(const value of [Array(2),cyclic,accessor,{value:Infinity}])assert.throws(()=>req(value),/INVALID_REQUEST_DATA|REQUEST_DATA_LIMIT/);
+ assert.equal(reads,0);
+});
+test('request limit rejects oversized aggregate history and tool count',()=>{
+ assert.throws(()=>buildRequest({system:'sys',messages:Array.from({length:40},()=>({role:'user',content:'x'.repeat(65536)})),tools:[],maxTokens:256}),/REQUEST_DATA_LIMIT/);
+ assert.throws(()=>buildRequest({system:'sys',messages:[],tools:Array(33).fill({}),maxTokens:256}),/INVALID_TOOLS/);
+});
