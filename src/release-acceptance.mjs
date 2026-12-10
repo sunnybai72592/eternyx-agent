@@ -34,6 +34,7 @@ import {createReflectionLoop} from './reflection-loop.mjs';
 import {openAutonomySupervisor} from './autonomy-supervisor.mjs';
 import {openHostedLease} from './hosted-lease.mjs';
 import {openInferenceGateway} from './inference-gateway.mjs';
+import {openCapabilityRegistry} from './capability-registry.mjs';
 import {createPrincipalAuthority} from './principal.mjs';
 import {randomBytes as randomBytesSecret} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
@@ -475,6 +476,50 @@ export async function acceptLocalRelease(){
     }finally{gateway.close();}
    }
    pass('real-model-inference-under-governed-quota',t);
+   t=start();{
+    // The capability promotion registry. `locked` is a state, not an
+    // absence. The gate proves that a locked capability stays locked until a
+    // reviewed promotion is activated, that a review whose own checks failed
+    // cannot be activated even with a correct hash, that a remote promotion
+    // without an egress review and a bounded budget is refused, that a local
+    // promotion carrying remote bounds is refused, and that a demotion
+    // returns the capability to locked.
+    const registry=openCapabilityRegistry(join(dir,'capability.sqlite'),{mode:'offline-review',scope:{actor:'release-operator',tenant:'local'}});
+    try{
+     const evidence={reviewId:'review-1',reviewDigest:'b'.repeat(64),checks:[{id:'offline-rehearsal',passed:true}]};
+     const payload={egressAllowed:false,egressReviewId:null,dailyBudgetMicroUsd:0,allowedOperations:['read'],maxOperationsPerCycle:10};
+     // A capability outside the fixed catalogue cannot be promoted at all.
+     assert.throws(()=>registry.propose({capability:'totally.new',level:'local-reviewed',payload,evidence}),/UNKNOWN_CAPABILITY/);
+     assert.equal(registry.active('perception.semantic'),null);
+     assert.equal(registry.currentLevels()['perception.semantic'],'locked');
+     // A candidate that is not activated changes nothing.
+     const candidate=registry.propose({capability:'perception.semantic',level:'local-reviewed',payload,evidence});
+     assert.equal(candidate.gatePassed,true);
+     assert.equal(registry.currentLevels()['perception.semantic'],'locked');
+     // A review whose own check failed is refused by the system itself.
+     const failed=registry.propose({capability:'perception.semantic',level:'local-reviewed',payload,evidence:{...evidence,checks:[{id:'offline-rehearsal',passed:false}]}});
+     assert.equal(failed.gatePassed,false);
+     assert.equal(failed.gateReason,'REVIEW_CHECK_FAILED');
+     assert.throws(()=>registry.activate({id:failed.id,reviewHash:failed.reviewHash,confirmation:'APPROVE '+failed.reviewHash}),/CAPABILITY_GATE_REFUSED/);
+     // A remote promotion needs an egress review and a bounded budget.
+     const noEgress=registry.propose({capability:'connect.remote',level:'remote-reviewed',payload:{...payload,egressAllowed:true,dailyBudgetMicroUsd:1000},evidence});
+     assert.equal(noEgress.gatePassed,false);
+     assert.equal(noEgress.gateReason,'EGRESS_REVIEW_MISSING');
+     // A local promotion may not carry remote bounds.
+     const localEgress=registry.propose({capability:'connect.remote',level:'local-reviewed',payload:{...payload,egressAllowed:true,dailyBudgetMicroUsd:1000},evidence});
+     assert.equal(localEgress.gatePassed,false);
+     assert.equal(localEgress.gateReason,'REMOTE_BOUND_ON_LOCAL_PROMOTION');
+     // The exact typed review activates, and only then does the level move.
+     assert.throws(()=>registry.activate({id:candidate.id,reviewHash:candidate.reviewHash,confirmation:'APPROVE'}),/CAPABILITY_APPROVAL_REQUIRED/);
+     registry.activate({id:candidate.id,reviewHash:candidate.reviewHash,confirmation:'APPROVE '+candidate.reviewHash});
+     assert.equal(registry.currentLevels()['perception.semantic'],'local-reviewed');
+     // A demotion returns it to locked and is on the record.
+     registry.demote({capability:'perception.semantic',reviewHash:candidate.reviewHash,confirmation:'DEMOTE '+candidate.reviewHash});
+     assert.equal(registry.currentLevels()['perception.semantic'],'locked');
+     assert.equal(registry.verify().valid,true);
+    }finally{registry.close();}
+   }
+   pass('locked-capability-promotion-with-approval-record',t);
    t=start();{
     // The supervised runtime runs the reviewed graph in a separate OS worker
     // process. A crash is ambiguous, so it interrupts, keeps the durable

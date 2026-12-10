@@ -178,3 +178,19 @@ The evidence is in `docs/release-evidence.md`.
 ## Subsequent milestones
 
 PR #42 adds a desktop/narrow Chrome acceptance journey, owning-store running cancellation and PID-aware recovery. The cross-store cancellation candidate builds on that implementation: it persists an owner-scoped request, retains the running slot until cleanup, and preserves the PID guard and interruption semantics. Its new regression tests must pass before crediting the candidate as verified. Hosted execution and authenticated remote cancellation remain locked.
+
+## Twelfth gap addressed after this review
+
+The model layer could not ask a real model for anything. Every path to inference was a mock, and a mock has no cost, no quota, no locality and no failure mode. That is correct while nothing is dispatched and a lie the moment a hosted model is registered.
+
+The governed inference gateway is now the control point a real provider has to pass through. A transport is registered once with its locality, its pinned model digest and its cost. A request declares its own sensitivity and sensitive work never reaches a remote transport. The stated cost must match the registered cost, and the daily ceiling stops a call before the transport is reached. Every call lands in a hash-chained log as digests, never as content.
+
+The documented detail is in `docs/inference-gateway.md`. The release gate records the check as `real-model-inference-under-governed-quota`, and `src/inference-gateway-cli.mjs` lets an operator read the transports, routes, spend and chain. The gate runs entirely offline and does not claim a hosted model was exercised.
+
+## Thirteenth gap addressed after this review
+
+The six locked capabilities in the intelligence kernel could only be unlocked by editing the source, because `locked` was an absence rather than a state. Nothing recorded the review that would justify opening one.
+
+The capability promotion registry makes `locked` a state. A promotion is evidence-bound, gated on its own review, and refused by the system itself when a review check failed, when a remote promotion has no egress review or budget, or when a local promotion carries remote bounds. Activation needs the exact typed review and a demotion back to locked is itself a reviewed, recorded event.
+
+The documented detail is in `docs/capability-promotion.md`. The release gate records the check as `locked-capability-promotion-with-approval-record`, and `src/capability-registry-cli.mjs` lets an operator read the levels, the promotions and the chain. The gate runs entirely offline and does not unlock a capability in the kernel.
