@@ -1,3 +1,4 @@
+import {createGuardedContext,createContextScreener} from './guarded-context.mjs';
 import { createHash } from 'node:crypto';
 import { toolCatalog, toolInputValid, runVerifiedTool } from './core.mjs';
 import { buildRequest, toolDefinitions, toolResultMessage, snapshotTurn, assistantCallMessage } from './model-protocol.mjs';
@@ -40,7 +41,7 @@ const DEFAULT_SYSTEM = [
   'Be concise. Do not claim an action was performed unless a tool result says so.'
 ].join(' ');
 
-export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens = 1024, maxCalls = 32, allowedTools = null, system = DEFAULT_SYSTEM, ledger = null, runId = null, callGuard = null, verifier = null, criteria = null, trajectory = null, reflection = null, context = null } = {}) {
+export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens = 1024, maxCalls = 32, allowedTools = null, system = DEFAULT_SYSTEM, ledger = null, runId = null, callGuard = null, verifier = null, criteria = null, trajectory = null, reflection = null, context = null, tools = null, toolRunner = null } = {}) {
   if (callGuard !== null && typeof callGuard !== 'function') deny('INVALID_CALL_GUARD');
   if (!transport || typeof transport.complete !== 'function') deny('INVALID_TRANSPORT');
   if (!authorizer || typeof authorizer.authorize !== 'function') deny('INVALID_AUTHORIZER');
@@ -50,23 +51,38 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
   if (verifier !== null && !Array.isArray(criteria)) deny('INVALID_VERIFIER');
   if (trajectory !== null && typeof trajectory.recordTrajectory !== 'function') deny('INVALID_TRAJECTORY');
   if (reflection !== null && typeof reflection.reflect !== 'function') deny('INVALID_REFLECTION');
-  // The governed context is optional, and it is the thing that makes outside
-  // content safe to show a model. When it is present, every tool result is
-  // screened before it is placed in the model's context: a result that fails
-  // inspection is withheld and replaced by a fixed marker, so an instruction
-  // hidden in a tool result can never become something the model reads as an
-  // instruction. When it is absent the loop keeps its historical behaviour.
-  if (context !== null && typeof context.screen !== 'function') deny('INVALID_CONTEXT');
+  // The governed context is the thing that makes outside content safe to
+  // show a model, so it is not optional. Every tool result is screened before
+  // it is placed in the model's context: a result that fails inspection is
+  // withheld and replaced by a fixed marker, so an instruction hidden in a
+  // tool result can never become something the model reads as an instruction.
+  // A caller may supply a context to share one across a run; a caller that
+  // supplies none gets the guard rather than the old behaviour, because a
+  // module that forgets to pass a context must not be the reason an
+  // instruction reaches a model.
+  if (context === null) context = createContextScreener(createGuardedContext());
+  if (typeof context.screen !== 'function') deny('INVALID_CONTEXT');
   if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 32) deny('INVALID_MAX_STEPS');
   if (!Number.isInteger(maxTokens) || maxTokens < 16 || maxTokens > 8192) deny('INVALID_MAX_TOKENS');
   if (!bounded(system, 10000)) deny('INVALID_SYSTEM_PROMPT');
 
-  const catalog=toolCatalog();
+  // The tool surface is the core registry by default. An operator may supply
+  // a different surface, such as the sandboxed tools, and then it must supply
+  // the runner that executes it: a catalogue with no runner would offer the
+  // model a tool that cannot be run, and a runner with no catalogue would
+  // execute something the model was never offered. Both are refused.
+  const catalog=tools===null?toolCatalog():tools;
+  if (tools!==null&&(!Array.isArray(catalog)||catalog.length<1||catalog.length>32||!catalog.every(t=>t&&typeof t.name==='string'&&typeof t.description==='string'&&t.inputSchema&&typeof t.inputSchema==='object'&&typeof t.validate==='function')||new Set(catalog.map(t=>t.name)).size!==catalog.length)) deny('INVALID_TOOL_CATALOG');
+  const toolEntries=new Map(catalog.map(t=>[t.name,t]));
+  if (toolRunner!==null&&typeof toolRunner!=='function') deny('INVALID_TOOL_RUNNER');
+  if (tools!==null&&toolRunner===null) deny('INVALID_TOOL_RUNNER');
+  if (toolRunner!==null&&tools===null) deny('INVALID_TOOL_CATALOG');
   if (!Number.isInteger(maxCalls)||maxCalls<1||maxCalls>64) deny('INVALID_MAX_CALLS');
   const names=allowedTools===null?catalog.map(t=>t.name):allowedTools;
   if (!Array.isArray(names)||names.length>catalog.length||new Set(names).size!==names.length||names.some(n=>!catalog.some(t=>t.name===n))) deny('INVALID_ALLOWED_TOOLS');
   const permitted=new Set(names);
-  const tools=toolDefinitions(catalog.filter(t=>permitted.has(t.name)));
+  const definitions=toolDefinitions(catalog.filter(t=>permitted.has(t.name)));
+  const runTool=toolRunner===null?((name,args,id)=>runVerifiedTool(name,args,id)):toolRunner;
 
   async function run(objective) {
     if (!bounded(objective, 2000) || !objective.trim()) deny('INVALID_OBJECTIVE');
@@ -121,7 +137,7 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
     for (let step = 0; step < maxSteps; step++) {
       let turn;
       try {
-        const request = buildRequest({ system, messages, tools, maxTokens });
+        const request = buildRequest({ system, messages, tools: definitions, maxTokens });
         turn = snapshotTurn(await transport.complete(request));
       } catch (e) {
         return await result('failed',e instanceof Error ? e.message : 'TRANSPORT_FAILED');
@@ -157,7 +173,9 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
       const priorReceipts = callGuard ? Object.freeze(structuredClone(receipts)) : null;
       for (const call of turn.toolCalls) {
         let decision;
-        if(!permitted.has(call.name)||!toolInputValid(call.name,call.arguments)) decision={decision:'denied',reason:'INVALID_TOOL_INPUT'};
+        const entry=toolEntries.get(call.name);
+        const validInput=entry===undefined?false:tools===null?toolInputValid(call.name,call.arguments):entry.validate(call.arguments)===true;
+        if(!permitted.has(call.name)||!validInput) decision={decision:'denied',reason:'INVALID_TOOL_INPUT'};
         else {
           let guardAllowed=true;
           if(callGuard){
@@ -199,7 +217,8 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
           }
         }
         try {
-          receipt = runVerifiedTool(call.name, call.arguments, call.id);
+          receipt = await runTool(call.name, call.arguments, call.id);
+          if (!receipt||typeof receipt!=='object'||receipt.status!=='verified'||receipt.output===undefined||typeof receipt.outputHash!=='string') deny('TOOL_FAILED');
         } catch (e) {
           const reason = e instanceof Error ? e.message : 'TOOL_FAILED';
           if (claim) {
@@ -228,12 +247,10 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
         // is inside the trust root.
         let shown = receipt.output;
         let withheld = null;
-        if (context !== null) {
-          const screened = context.screen({ source: 'tool', id: call.id, content: typeof receipt.output === 'string' ? receipt.output : JSON.stringify(receipt.output) });
-          if (!screened.shown) {
-            shown = screened.text;
-            withheld = { reason: screened.reason, digest: screened.digest };
-          }
+        const screened = context.screen({ source: 'tool', id: call.id, content: typeof receipt.output === 'string' ? receipt.output : JSON.stringify(receipt.output) });
+        if (!screened.shown) {
+          shown = screened.text;
+          withheld = { reason: screened.reason, digest: screened.digest };
         }
         record.calls.push(Object.freeze({
           callId: call.id, tool: call.name, outcome: withheld ? 'quarantined' : 'executed',
@@ -252,7 +269,7 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
     return await result('incomplete','STEP_LIMIT_REACHED');
   }
 
-  return Object.freeze({ run, tools, maxSteps, maxCalls });
+  return Object.freeze({ run, tools: definitions, maxSteps, maxCalls });
 }
 
 // A stable digest of a completed run, so an operator can tell two runs apart

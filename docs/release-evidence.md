@@ -388,3 +388,15 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   subsystems are covered, or that a chain which verifies is complete or was
   written by an authorised writer. The gate ran entirely offline against
   local rehearsal stores.
+- The model boundary acceptance proves that every registered boundary, the
+  agent loop's tool results, the research channel's excerpts, a selected
+  memory record and a connector response, withholds a hostile record while
+  still admitting an ordinary one, that the agent loop builds its own guard
+  when the caller supplies none, that a context which cannot screen is
+  refused, that a catalogue with no runner and a runner with no catalogue are
+  both refused, and that an unverified tool receipt is not shown to the model.
+  It does not prove that the registry lists every boundary that exists, that
+  the guard catches an adaptive, encoded or multi-record attack, that
+  ordinary-looking content cannot mislead a model, or that the screening
+  itself cannot be bypassed by a caller that owns the context. The gate ran
+  entirely offline against local rehearsal surfaces.

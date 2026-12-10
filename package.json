@@ -45,6 +45,7 @@
     "benchmark": "node src/evolution-benchmark-cli.mjs",
     "adversarial": "node src/adversarial-cli.mjs",
     "context": "node src/guarded-context-cli.mjs",
-    "eternyx": "node src/eternyx-cli.mjs"
+    "eternyx": "node src/eternyx-cli.mjs",
+    "boundaries": "node src/model-boundary-cli.mjs"
   }
 }
