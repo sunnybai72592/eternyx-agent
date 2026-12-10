@@ -50,12 +50,17 @@ test('ordinary provider failures and successful inference clear their deadline',
  assert.equal(bad.status().timeouts,0);
  bad.close();
 });
-test('closing the router before dispatch prevents a queued provider call',async()=>{
- let calls=0;
- const router=make(async()=>{calls++;return 'unexpected';});
- const promise=router.adapter('planning').generate(request);
+test('immediate dispatch supports cancellation; closing denies new calls and discards in-flight success',async()=>{
+ let calls=0,finish;
+ const router=make(()=>{calls++;return new Promise(resolve=>{finish=resolve;});});
+ const adapter=router.adapter('planning');
+ const promise=adapter.generate(request);
+ assert.equal(calls,1);
+ assert.equal(typeof finish,'function');
  router.close();
+ await assert.rejects(adapter.generate(request),/MODEL_ROUTER_CLOSED/);
+ finish('late');
  await assert.rejects(promise,/ROUTED_MODEL_FAILED/);
- assert.equal(calls,0);
+ assert.equal(calls,1);
  assert.equal(router.status().active,0);
 });
