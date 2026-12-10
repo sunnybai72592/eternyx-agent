@@ -38,6 +38,7 @@
     "migrate:hosted": "node scripts/build-hosted-migration.mjs",
     "rehearse:hosted": "node scripts/rehearse-hosted-migration.mjs",
     "gateway": "node src/inference-gateway-cli.mjs",
-    "capability": "node src/capability-registry-cli.mjs"
+    "capability": "node src/capability-registry-cli.mjs",
+    "sandbox": "node src/sandbox-tools-cli.mjs"
   }
 }

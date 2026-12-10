@@ -323,3 +323,11 @@ filesystem. It proves the contract, not the distribution.
   right review, that the gates are the right gates, or that a promoted
   capability behaves correctly in the kernel. No capability was unlocked and
   the kernel catalogue was not changed.
+- The sandboxed tool surface acceptance proves that a file can be written
+  and read back with both results verified against the bytes, that a path
+  outside the root is refused, that a symlink out of the root is refused even
+  though its path is inside, and that only an allowlisted program with
+  allowlisted arguments may run. It does not prove the sandbox is a boundary
+  against a hostile program, that the allowlists are the right allowlists, or
+  that the surface is safe to expose to a model. The tools are not yet wired
+  into the agent loop and the gate never exposed one to a model.
