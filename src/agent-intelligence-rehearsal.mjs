@@ -5,8 +5,14 @@ import {createHash} from 'node:crypto';
 import {createAgentLoop,runDigest} from './agent-loop.mjs';
 import {createAgentAuthorizer} from './agent-authorization.mjs';
 import {openIntelligenceGovernanceRehearsal} from './intelligence-governance-rehearsal.mjs';
+import {createObjectiveVerifier,createToolEvidenceAdjudicator} from './objective-verifier.mjs';
 
 const OBJECTIVE='Synthetic fixture: add 2, 3 and 5; then add 4 to the verified sum.';
+// The reviewed acceptance criteria for the fixture. They are declared here,
+// outside the model's reach, and they name the receipt output that satisfies
+// the objective. The second step depends on the first, so the criterion is
+// the final verified sum.
+const CRITERIA=Object.freeze([Object.freeze({id:'fixture-final-sum',statement:'tool:math.sum.sum == 14'})]);
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v)&&v!=='00000000-0000-0000-0000-000000000000';
 const deny=code=>{throw Error(code)};
@@ -57,11 +63,12 @@ export function openAgentIntelligenceRehearsal(config){
     if(receipt.status!=='synthetic-complete')deny('AGENT_INTELLIGENCE_UNCERTAIN');
     return scriptedTurn(step,request);
    }});
-   const loop=createAgentLoop({transport,authorizer:createAgentAuthorizer({clock:config.clock}),maxSteps:3,maxCalls:2,maxTokens:128,allowedTools:['math.sum']});
-   const result=await loop.run(OBJECTIVE);
-   const unknown=accounting.some(a=>a.receipt.costMicroUsd===null);
-   return Object.freeze({schema:'eternyx-agent-intelligence-rehearsal-v2',mode:'offline-rehearsal',runKey,result,runDigest:runDigest(result),accounting:Object.freeze(accounting),
-    simulatedAttempts:accounting.length,simulatedCostMicroUsd:unknown||result.status!=='completed'?null:0,externalDispatch:false,automaticFallback:false,retryAllowed:false,objectiveVerified:false});
+    const verifier=createObjectiveVerifier({mode:'offline-rehearsal',scope:{actor:'local-operator',tenant:'local'},clock:config.clock,adjudicator:createToolEvidenceAdjudicator()});
+    const loop=createAgentLoop({transport,authorizer:createAgentAuthorizer({clock:config.clock}),maxSteps:3,maxCalls:2,maxTokens:128,allowedTools:['math.sum'],verifier,criteria:CRITERIA});
+    const result=await loop.run(OBJECTIVE);
+    const unknown=accounting.some(a=>a.receipt.costMicroUsd===null);
+    return Object.freeze({schema:'eternyx-agent-intelligence-rehearsal-v2',mode:'offline-rehearsal',runKey,result,runDigest:runDigest(result),accounting:Object.freeze(accounting),
+     simulatedAttempts:accounting.length,simulatedCostMicroUsd:unknown||result.status!=='completed'?null:0,externalDispatch:false,automaticFallback:false,retryAllowed:false,objectiveVerified:result.objectiveVerified===true});
   }finally{busy=false}
  }
  function inspectTurn(token,input){

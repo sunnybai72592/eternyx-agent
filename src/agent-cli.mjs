@@ -4,6 +4,9 @@ import { createOpenAICompatibleTransport } from './openai-compatible-transport.m
 import { createAgentAuthorizer } from './agent-authorization.mjs';
 import { createAgentLoop, runDigest } from './agent-loop.mjs';
 import { openAgentMissionLedger } from './agent-mission-ledger.mjs';
+import { createObjectiveVerifier, createToolEvidenceAdjudicator } from './objective-verifier.mjs';
+import { readFileSync } from 'node:fs';
+import { isAbsolute } from 'node:path';
 
 // Local agent CLI.
 //
@@ -83,6 +86,28 @@ async function main() {
     ledger
   };
 
+  // Whole-objective verification is opt-in. Without a reviewed criteria file
+  // the run never claims the objective was fulfilled: receipts prove
+  // individual actions, not the objective. With one, the criteria are
+  // adjudicated against the recorded receipts after the conversation ends.
+  const criteriaPath = process.env.ETERNYX_AGENT_CRITERIA;
+  let verifier = null;
+  let criteria = null;
+  if (criteriaPath) {
+    if (!isAbsolute(criteriaPath) || criteriaPath.includes('\0')) deny('INVALID_AGENT_CRITERIA');
+    let parsed;
+    try { parsed = JSON.parse(readFileSync(criteriaPath, 'utf8')); } catch { deny('INVALID_AGENT_CRITERIA'); }
+    if (!Array.isArray(parsed)) deny('INVALID_AGENT_CRITERIA');
+    criteria = parsed;
+    verifier = createObjectiveVerifier({
+      mode: 'offline-rehearsal',
+      scope: { actor: 'local-operator', tenant: 'local' },
+      adjudicator: createToolEvidenceAdjudicator()
+    });
+    options.verifier = verifier;
+    options.criteria = criteria;
+  }
+
   try {
     const result = verify
       ? await runVerifiedObjective(objective, options)
@@ -105,6 +130,9 @@ async function main() {
       }
       if (result.final) console.log(`\nfinal: ${result.final}`);
       console.log(`objective verified: ${result.objectiveVerified} (${result.evidence})`);
+      if (result.verification) {
+        console.log(`verification: ${result.verification.state} (${result.verification.reason})`);
+      }
       console.log(`\nreceipts: ${result.receipts.length}  refusals: ${result.refusals.length}  grants: ${authorizer.stats().grants}`);
       console.log(`digest: ${payload.digest}`);
     }

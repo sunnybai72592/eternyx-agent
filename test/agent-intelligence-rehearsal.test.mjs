@@ -45,14 +45,18 @@ test('three model turns consume three distinct reservations including final answ
  assert.equal(r.simulatedCostMicroUsd,0);
  assert.equal(f.ledger().status().day,3);
  assert.equal(r.externalDispatch,false);
- assert.equal(r.objectiveVerified,false);
+ // The fixture objective is verified against its reviewed criteria from the
+ // recorded receipts, so this is now a real verdict rather than a flat flag.
+ assert.equal(r.objectiveVerified,true);
+ assert.equal(r.result.verification.state,'verified');
 });
 test('real local tool execution feeds the next dependent scripted model turn',async t=>{
  const f=fixture(t),r=await f.open().run(f.token(),input(1));
  assert.deepEqual(r.result.receipts.map(x=>x.output.sum),[10,14]);
  assert.deepEqual(r.result.turns[1].proposed[0].arguments.values,[10,4]);
  assert.equal(r.result.final,'Synthetic verified tool result: 14');
- assert.equal(r.result.objectiveVerified,false);
+ assert.equal(r.result.objectiveVerified,true);
+ assert.equal(r.result.verification.met,1);
  assert.match(r.runDigest,/^[a-f0-9]{64}$/);
 });
 test('same run key cannot replay after reopening or across products sharing ledger',async t=>{
