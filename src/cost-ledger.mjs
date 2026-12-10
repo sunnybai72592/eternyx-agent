@@ -147,12 +147,24 @@ export function openCostLedger(path,{clock=Date.now}={}){
   if(!scopeOK(scope))deny('INVALID_LEDGER_SCOPE');
   return db.prepare('SELECT * FROM charges WHERE actor=? AND tenant=? AND mission_id=? ORDER BY id').all(scope.actor,scope.tenant,missionId).map(c=>({amountMicro:c.amount_micro,kind:c.kind,at:c.at}));
  }
- function totals(scope){
-  if(!scopeOK(scope))deny('INVALID_LEDGER_SCOPE');
-  const r=db.prepare('SELECT coalesce(sum(settled_micro),0) AS spent, coalesce(sum(reserved_micro),0) AS reserved, count(*) AS n FROM missions WHERE actor=? AND tenant=?').get(scope.actor,scope.tenant);
-  return {spentMicro:r.spent,reservedMicro:r.reserved,missions:r.n};
- }
- function close(){if(closed)return;db.close();closed=true;}
-  return Object.freeze({openMission,reserve,settle,charge,closeMission,release,state,charges,totals,close});
+  function totals(scope){
+   if(!scopeOK(scope))deny('INVALID_LEDGER_SCOPE');
+   const r=db.prepare('SELECT coalesce(sum(settled_micro),0) AS spent, coalesce(sum(reserved_micro),0) AS reserved, count(*) AS n FROM missions WHERE actor=? AND tenant=?').get(scope.actor,scope.tenant);
+   return {spentMicro:r.spent,reservedMicro:r.reserved,missions:r.n};
+  }
+  // Every mission in the scope, with its own ceiling beside what it spent.
+  //
+  // The ledger enforces a mission's ceiling when the money is reserved and
+  // when it is settled, so a mission that is over its ceiling should not
+  // exist. Reading the ceiling beside the spend is what lets an operator
+  // check that claim instead of taking it on trust, and it is what the
+  // telemetry reports when it measures the budget objective.
+  function missions(scope){
+   if(!scopeOK(scope))deny('INVALID_LEDGER_SCOPE');
+   return db.prepare('SELECT mission_id,ceiling_micro,reserved_micro,settled_micro,state FROM missions WHERE actor=? AND tenant=? ORDER BY created_at,mission_id').all(scope.actor,scope.tenant)
+    .map(r=>({missionId:r.mission_id,ceilingMicro:r.ceiling_micro,reservedMicro:r.reserved_micro,settledMicro:r.settled_micro,spentMicro:r.settled_micro,state:r.state,withinCeiling:r.reserved_micro+r.settled_micro<=r.ceiling_micro}));
+  }
+  function close(){if(closed)return;db.close();closed=true;}
+   return Object.freeze({openMission,reserve,settle,charge,closeMission,release,state,charges,totals,missions,close});
 }
 export {MICRO};

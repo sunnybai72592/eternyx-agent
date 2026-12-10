@@ -13,6 +13,7 @@ import { openHostedLease } from '../src/hosted-lease.mjs';
 import { openInferenceGateway } from '../src/inference-gateway.mjs';
 import { openObjectiveQueue } from '../src/objective-queue.mjs';
 import { openObjectiveRuntime } from '../src/objective-runtime.mjs';
+import { openObservability } from '../src/observability.mjs';
 import { openPolicyArtifacts } from '../src/policy-artifacts.mjs';
 import { openSemanticMemory } from '../src/semantic-memory.mjs';
 
@@ -33,7 +34,8 @@ function workspace() {
       'ETERNYX_MISSION_SCHEDULER_PATH': join(dir, 'scheduler.sqlite'),
       'ETERNYX_QUEUE_PATH': join(dir, 'queue.sqlite'),
       'ETERNYX_COST_LEDGER_PATH': join(dir, 'ledger.sqlite'),
-      'ETERNYX_AUDIT_CHAIN_PATH': join(dir, 'audit.sqlite')
+      'ETERNYX_AUDIT_CHAIN_PATH': join(dir, 'audit.sqlite'),
+      'ETERNYX_OBSERVABILITY_PATH': join(dir, 'observability.sqlite')
     }
   };
 }
@@ -60,6 +62,9 @@ function seed(paths) {
   const audit = openAuditChain(paths.ETERNYX_AUDIT_CHAIN_PATH, { key: KEY });
   audit.append(SCOPE, 'control-plane.probe', { probe: true });
   audit.close();
+  const observability = openObservability(paths.ETERNYX_OBSERVABILITY_PATH, { mode: 'offline-rehearsal', scope: SCOPE });
+  observability.record('mission.success-rate', 1);
+  observability.close();
 }
 
 test('one status reports every governed subsystem that keeps durable state', () => {

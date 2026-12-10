@@ -51,6 +51,7 @@ import {openAuditChain} from './audit-chain.mjs';
 import {openObservability,SLOS} from './observability.mjs';
 import {acceptMissionEndToEnd} from './mission-acceptance.mjs';
 import {measureSystem,recordSystemMeasurements} from './system-telemetry.mjs';
+import {createMeasurementLoop,openMeasurementLoop} from './measurement-loop.mjs';
 import {openHostedKeyRing,parseHostedConnection,planTenantIsolation,resolveHostedConfiguration,hostedReadinessReport} from './hosted-topology.mjs';
 import {rehearseTopology} from '../scripts/rehearse-hosted-topology.mjs';
 import {openCostLedger} from './cost-ledger.mjs';
@@ -772,7 +773,8 @@ export async function acceptLocalRelease(){
      ETERNYX_MISSION_SCHEDULER_PATH:join(planeDir,'scheduler.sqlite'),
      ETERNYX_QUEUE_PATH:join(planeDir,'queue.sqlite'),
      ETERNYX_COST_LEDGER_PATH:join(planeDir,'ledger.sqlite'),
-     ETERNYX_AUDIT_CHAIN_PATH:join(planeDir,'audit.sqlite')
+     ETERNYX_AUDIT_CHAIN_PATH:join(planeDir,'audit.sqlite'),
+     ETERNYX_OBSERVABILITY_PATH:join(planeDir,'observability.sqlite')
     };
     const planeKey=randomBytesSecret(32);
     const gateway=openInferenceGateway(paths.ETERNYX_INFERENCE_GATEWAY_PATH,{mode:'offline-review',scope:{actor:'release-operator',tenant:'local'}});gateway.close();
@@ -785,6 +787,7 @@ export async function acceptLocalRelease(){
     const queue=openObjectiveQueue(paths.ETERNYX_QUEUE_PATH,{mode:'local-rehearsal'});queue.close();
     const ledger=openCostLedger(paths.ETERNYX_COST_LEDGER_PATH);ledger.close();
     const audit=openAuditChain(paths.ETERNYX_AUDIT_CHAIN_PATH,{key:planeKey});audit.append({actor:'release-operator',tenant:'local'},'control-plane.probe',{probe:true});audit.close();
+    const observability=openObservability(paths.ETERNYX_OBSERVABILITY_PATH,{mode:'offline-rehearsal',scope:{actor:'release-operator',tenant:'local'}});observability.record('mission.success-rate',1);observability.close();
     const plane=openControlPlane({env:paths,key:planeKey,scope:{actor:'release-operator',tenant:'local'}});
     try{
      const status=plane.status();
@@ -1260,6 +1263,85 @@ export async function acceptLocalRelease(){
      }finally{obs.close();}
     }
     pass('subsystems-report-their-own-measurements',t);
+   t=start();{
+     // The objectives are current, not stale.
+     //
+     // A store that holds one measurement from yesterday and a store that
+     // holds a measurement from a second ago used to be indistinguishable:
+     // both said "within objective". A system that had stopped reporting
+     // looked exactly like a system that was reporting perfectly. This
+     // block proves that an objective that has aged out of its window is
+     // reported as stale, that it is on the operator's screen, that it is
+     // not an alert, that an incident cannot be closed against it, and that
+     // the measurement loop is what keeps it current.
+     const vdir=join(dir,'freshness');
+     mkdirSync(vdir,{recursive:true});
+     const vscope={actor:'release-operator',tenant:'local'};
+     const vkey=randomBytes(48);
+     const vq=join(vdir,'queue.sqlite'),vg=join(vdir,'gateway.sqlite'),vl=join(vdir,'lease.sqlite'),vled=join(vdir,'ledger.sqlite'),vo=join(vdir,'observability.sqlite');
+     const vstore=openObjectiveQueue(vq,{mode:'local-rehearsal'});
+     const vq2=vstore.scope(vscope);
+     const vsubmitted=vq2.submit({eventId:'freshness-objective',priority:1,graph:{objective:'Freshness total',tasks:[{id:'a',tool:'math.sum',input:{values:[2,3]},dependsOn:[]}]}});
+     vq2.approve({id:vsubmitted.id,reviewHash:vsubmitted.reviewHash,confirmation:'APPROVE '+vsubmitted.reviewHash});
+     assert.equal((await vq2.dispatchNext()).state,'completed');
+     vstore.close();
+     const vgateway=openInferenceGateway(vg,{mode:'offline-review',scope:vscope});
+     vgateway.registerTransport({id:'freshness-fixture',provider:'fixture',model:'freshness-fixture-v1',digest:'c'.repeat(64),locality:'local',costMicroUsd:0,adapter:{complete:async()=>({text:'ok',toolCalls:[]})}});
+     vgateway.route('chat','freshness-fixture');
+     await vgateway.complete({purpose:'chat',sensitivity:'public',payload:{a:1},maxTokens:64,callCostMicroUsd:0});
+     vgateway.close();
+     const vlease=openHostedLease(vl,{mode:'local-rehearsal'});
+     vlease.acquire('freshness','host-a',60000);
+     vlease.close();
+     const vledger=openCostLedger(vled);
+     vledger.openMission(vscope,'freshness-mission',1000);
+     vledger.close();
+     const venv={ETERNYX_QUEUE_PATH:vq,ETERNYX_INFERENCE_GATEWAY_PATH:vg,ETERNYX_HOSTED_LEASE_PATH:vl,ETERNYX_COST_LEDGER_PATH:vled,ETERNYX_OBSERVABILITY_PATH:vo};
+     // The loop refreshes the objectives and records what it derived.
+     const loop=openMeasurementLoop({env:venv,scope:vscope,key:vkey,intervalMs:1000,sleep:async()=>{}});
+     const run=await loop.run({count:1});
+     assert.equal(run.results[0].state,'swept');
+     assert.equal(run.results[0].recorded,5);
+     assert.equal(run.results[0].unmeasured,1);
+     const fresh=openObservability(vo,{mode:'offline-rehearsal',scope:vscope});
+     try{
+      assert.equal(fresh.budget('mission.success-rate').state,'within-objective');
+      assert.equal(fresh.budget('mission.success-rate').stale,false);
+      assert.equal(fresh.budget('mission.success-rate').ageMs>=0,true);
+      assert.deepEqual(fresh.report().stale,[]);
+      assert.deepEqual(fresh.alerts(),[]);
+      // The budget objective reads the cost ledger's own missions as well as
+      // the tenant's daily ceiling.
+      const budget=fresh.measurements('budget.daily-ceiling',{windowMs:86400000,limit:10});
+      assert.equal(budget.length,1);
+      assert.equal(budget[0].ok,true);
+     }finally{fresh.close();}
+     // A day later the same measurement is old evidence, not a pass.
+     const aged=openObservability(vo,{mode:'offline-rehearsal',scope:vscope,clock:()=>Date.now()+2*86400000});
+     try{
+      const stale=aged.budget('mission.success-rate');
+      assert.equal(stale.state,'stale');
+      assert.equal(stale.stale,true);
+      assert.equal(stale.met,false);
+      assert.equal(aged.report().stale.some(item=>item.sloId==='mission.success-rate'),true);
+      // A stale objective is not an alert: nothing is burning, the signal
+      // has simply gone quiet.
+      assert.equal(aged.alerts().some(alert=>alert.sloId==='mission.success-rate'),false);
+      // And an incident cannot be closed against a signal that went quiet.
+      const incident=aged.declare({title:'The signal went quiet',severity:'sev3',sloId:'mission.success-rate'});
+      aged.acknowledge(incident.id);
+      aged.mitigate(incident.id);
+      assert.throws(()=>aged.resolve(incident.id),/INCIDENT_RESOLUTION_STALE/);
+     }finally{aged.close();}
+     // A sweep that fails is counted and the loop keeps going, so a single
+     // bad read never takes the measurements down.
+     let calls=0;
+     const failing=createMeasurementLoop({measure:()=>{calls+=1;if(calls===1)throw Error('the store could not be read');return {measurements:[]};},record:()=>({recorded:[],unmeasured:[]})});
+     assert.equal((await failing.sweep()).state,'failed');
+     assert.equal((await failing.sweep()).state,'swept');
+     assert.equal(failing.status().failures,1);
+    }
+    pass('objectives-are-current-not-stale',t);
    t=start();{
      const restore=await rehearseMissionBackup();
     assert.equal(restore.state,'passed');

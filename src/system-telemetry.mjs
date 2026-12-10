@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { openAuditChain } from './audit-chain.mjs';
+import { openCostLedger } from './cost-ledger.mjs';
 import { openHostedLease } from './hosted-lease.mjs';
 import { openInferenceGateway } from './inference-gateway.mjs';
 import { openObjectiveQueue } from './objective-queue.mjs';
@@ -52,6 +53,7 @@ const ENV = Object.freeze({
   gateway: 'ETERNYX_INFERENCE_GATEWAY_PATH',
   lease: 'ETERNYX_HOSTED_LEASE_PATH',
   audit: 'ETERNYX_AUDIT_CHAIN_PATH',
+  ledger: 'ETERNYX_COST_LEDGER_PATH',
   observability: 'ETERNYX_OBSERVABILITY_PATH'
 });
 
@@ -196,6 +198,9 @@ export function measureSystem({ env = process.env, scope = { actor: 'local-opera
       return openAuditChain(path, { key, clock });
     },
     store => store.verify());
+  const ledger = withStore(env, 'ledger', scope, key, clock,
+    path => openCostLedger(path, { clock }),
+    store => store.missions(scope));
 
   const measurements = [];
 
@@ -220,9 +225,26 @@ export function measureSystem({ env = process.env, scope = { actor: 'local-opera
     ? measured('audit.integrity', audit.value.valid ? 1 : 0, { entries: audit.value.entries, reason: audit.value.reason, brokenAt: audit.value.brokenAt })
     : unmeasured('audit.integrity', audit.reason));
 
-  measurements.push(gateway.available
-    ? measured('budget.daily-ceiling', gateway.value.withinDailyCeiling ? 1 : 0, { spentMicro: gateway.value.spentMicro, dailyCeilingMicro: gateway.value.dailyCeilingMicro })
-    : unmeasured('budget.daily-ceiling', gateway.reason));
+  // The budget objective has two owners, and both are read. The gateway
+  // holds the tenant's daily ceiling; the cost ledger holds each mission's
+  // own ceiling. The objective is one only when every source that could be
+  // read is inside its ceiling, and a source that could not be read is
+  // named in the detail rather than assumed.
+  const overCeiling = ledger.available ? ledger.value.filter(mission => !mission.withinCeiling) : [];
+  if (!gateway.available && !ledger.available) {
+    measurements.push(unmeasured('budget.daily-ceiling', gateway.reason));
+  } else {
+    const dailyOk = gateway.available ? gateway.value.withinDailyCeiling : true;
+    measurements.push(measured('budget.daily-ceiling', dailyOk && overCeiling.length === 0 ? 1 : 0, {
+      spentMicro: gateway.available ? gateway.value.spentMicro : null,
+      dailyCeilingMicro: gateway.available ? gateway.value.dailyCeilingMicro : null,
+      withinDailyCeiling: gateway.available ? gateway.value.withinDailyCeiling : null,
+      gatewayReason: gateway.available ? null : gateway.reason,
+      missions: ledger.available ? ledger.value.length : null,
+      overCeiling: overCeiling.map(mission => mission.missionId),
+      ledgerReason: ledger.available ? null : ledger.reason
+    }));
+  }
 
   return {
     schema: SYSTEM_TELEMETRY_SCHEMA,
@@ -271,14 +293,40 @@ export function openSystemTelemetry({ env = process.env, scope = { actor: 'local
     return measureSystem({ env, scope, key, clock });
   }
 
-  function record() {
-    const measurements = measure();
+  // Record the measurements into the observability store.
+  //
+  // The caller may hand in a measurement set it already has, which is what
+  // the measurement loop does: it measures once and records that same set,
+  // so the numbers in the store are the numbers that were measured. Without
+  // a set, the telemetry measures for itself.
+  function record(measurementSet = null) {
+    const measurements = measurementSet === null
+      ? measure()
+      : (Array.isArray(measurementSet) ? { measurements: measurementSet } : measurementSet);
     const path = env?.[ENV.observability];
     if (typeof path !== 'string' || path.length === 0) {
       return { schema: SYSTEM_TELEMETRY_SCHEMA, at: clock(), scope: { actor: scope.actor, tenant: scope.tenant }, recorded: [], unmeasured: measurements.measurements.filter(m => m.state === 'unmeasured').map(m => ({ sloId: m.sloId, reason: m.reason })), reason: 'the observability store is not configured' };
     }
     if (!existsSync(path)) {
-      return { schema: SYSTEM_TELEMETRY_SCHEMA, at: clock(), scope: { actor: scope.actor, tenant: scope.tenant }, recorded: [], unmeasured: measurements.measurements.filter(m => m.state === 'unmeasured').map(m => ({ sloId: m.sloId, reason: m.reason })), reason: 'the configured observability store is not present on disk' };
+      // The observability store is the sink the telemetry writes into, not
+      // one of the subsystems it measures, so it is created when it is
+      // configured and missing. The measured stores are never created: a
+      // telemetry layer that made a subsystem appear would be measuring a
+      // store it had just invented.
+      const created = openObservability(path, { mode: 'offline-rehearsal', scope, clock });
+      try {
+        const result = recordSystemMeasurements(created, measurements.measurements);
+        return {
+          schema: SYSTEM_TELEMETRY_SCHEMA,
+          at: clock(),
+          scope: { actor: scope.actor, tenant: scope.tenant },
+          recorded: result.recorded,
+          unmeasured: result.unmeasured,
+          alerts: created.alerts()
+        };
+      } finally {
+        try { created.close(); } catch { /* already closed */ }
+      }
     }
     const observability = openObservability(path, { mode: 'offline-rehearsal', scope, clock });
     try {
