@@ -57,6 +57,8 @@
     "telemetry": "node src/system-telemetry-cli.mjs measure",
     "measure:loop": "node src/measurement-loop-cli.mjs sweep",
     "identity": "node src/mission-identity-cli.mjs",
-    "real-model": "node src/real-model-planner-cli.mjs run"
+    "real-model": "node src/real-model-planner-cli.mjs run",
+    "hosted:execution": "node src/hosted-execution-cli.mjs",
+    "hosted:rehearse": "node src/hosted-execution-cli.mjs rehearse"
   }
 }

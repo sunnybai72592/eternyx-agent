@@ -47,6 +47,7 @@ import {createDiscovery,RESEARCH_CONSENT} from './discovery.mjs';
 import {openControlPlane,SUBSYSTEMS} from './control-plane.mjs';
 import {probeModelBoundaries,MODEL_BOUNDARIES} from './model-boundary.mjs';
 import {auditRepositoryBoundaries} from './boundary-registry.mjs';
+import {rehearseHostedExecution} from './hosted-execution-rehearsal.mjs';
 import {createGovernedPlanner,createJsonTransportAdapter} from './governed-planner.mjs';
 import {runAdaptiveSuite,carrierFor} from './adaptive-adversary.mjs';
 import {openAuditChain} from './audit-chain.mjs';
@@ -65,7 +66,7 @@ import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url));
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
- let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false;
+ let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false,hostedExecutionRehearsed=false;
  const pass=(id,start)=>checks.push({id,state:'passed',durationMs:Math.round(performance.now()-start)});
  const start=()=>performance.now();
  try{
@@ -859,6 +860,28 @@ export async function acceptLocalRelease(){
    }
    pass('every-model-facing-path-is-registered',t);
    t=start();{
+    // The hosted execution path, exercised by two host processes.
+    //
+    // The hosted subsystem had a contract for cross-host takeover and no
+    // code that performed it: the tenant was a plan, the scheduler ledger
+    // had no tenant column and nothing acquired a cross-host lease. This
+    // leg runs two real operating system processes against one store: the
+    // first claims the work and dies, the second takes it over with a
+    // higher fence and settles it, the dead host's fence is refused, and a
+    // principal of another tenant sees nothing at all.
+    //
+    // It does not claim that a hosted platform was exercised. The report
+    // stays at hostedExecutionVerified:false.
+    const hosted=await rehearseHostedExecution();
+    hostedExecutionRehearsed=true;
+    assert.equal(hosted.passed,true,JSON.stringify(hosted.checks.filter(check=>!check.ok)));
+    assert.equal(hosted.observed.hosts.length,2);
+    assert.ok(hosted.observed.fences.hostB>hosted.observed.fences.hostA);
+    assert.equal(hosted.observed.chainValid,true);
+    assert.equal(hosted.hostedExecutionVerified,false);
+   }
+   pass('hosted-execution-cross-host-takeover',t);
+   t=start();{
     // The planner has to be a model that passes the same gates as every
     // other model call: a routed transport, a recorded cost, a hash-chained
     // entry. It has to refuse a tool the operator did not allow, it has to
@@ -1511,6 +1534,6 @@ export async function acceptLocalRelease(){
      pass('governed-planner-runs-a-real-local-model',t);
     }
    }
-   return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,productionReady:false,externalActions:false};
+   return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedExecutionRehearsed:hostedExecutionRehearsed,productionReady:false,externalActions:false};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}
 }

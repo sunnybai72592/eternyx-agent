@@ -607,3 +607,27 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   check as `every-model-facing-path-is-registered`. The audit reads source
   text rather than the running program, so it proves the declaration is
   present and honest rather than that the screening inside it is complete.
+
+- **The hosted execution path runs cross-host takeover with a verified
+  tenant.** The hosted subsystem had a contract for takeover and no code
+  that performed it: the tenant plan never became a verified principal,
+  the durable scheduler's ledger had no tenant column, and the cross-host
+  lease was a local rehearsal that nothing acquired.
+  `src/hosted-execution.mjs` binds every work item to a tenant derived
+  from a verified principal — there is no parameter through which a caller
+  can name a tenant — keeps the work durable in a SQLite file written with
+  `synchronous=FULL`, and makes the lease fenced with a monotonic fence: a
+  live lease is refused, an expired lease is a takeover that records who
+  replaced whom, the replaced host cannot settle the work afterwards, and
+  an expired lease cannot be settled at all. The event log is a hash chain
+  that verifies across processes.
+  `src/hosted-execution-rehearsal.mjs` runs the protocol with two real
+  operating system processes: host A claims the work and dies, the work
+  survives it, a principal of another tenant sees nothing and cannot reach
+  it, host B takes it over with a higher fence and settles it, and the dead
+  host's fence is refused. The release gate records the check as
+  `hosted-execution-cross-host-takeover` and reports
+  `hostedExecutionRehearsed` separately from `hostedExecutionVerified`,
+  which stays false: two processes on one filesystem are not a hosted
+  platform, and no network partition, clock skew, database failover or
+  PostgreSQL row-level security was exercised.
