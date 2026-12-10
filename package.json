@@ -16,6 +16,7 @@
     "agent": "node src/agent-cli.mjs",
     "mission": "node src/mission-cli.mjs",
     "runtime": "node src/runtime-cli.mjs",
+    "objective-runtime": "node src/objective-runtime-cli.mjs",
     "web": "node src/web-cli.mjs",
     "build:edge-preview": "node scripts/build-edge-preview.mjs",
     "accept:local-model": "node src/local-model-acceptance-cli.mjs",
