@@ -1,0 +1,387 @@
+import { DatabaseSync } from 'node:sqlite';
+import { createHash, randomUUID } from 'node:crypto';
+import { isAbsolute } from 'node:path';
+import { lstatSync } from 'node:fs';
+import { LEVEL_LIMITS } from './principal.mjs';
+
+// Continuous autonomy: L4 and L5 as behaviour, on the durable scheduler.
+//
+// L3 delegation exists. It submits a reviewed plan, waits for a human to
+// approve that exact plan, and then runs it. The human is in the loop once
+// per delegation, which is what makes L3 defensible and also what stops it
+// from being continuous.
+//
+// L4 and L5 are different in kind, not in degree. They describe a system that
+// acts without a human present: L4 a manager coordinating operations inside
+// delegated limits, L5 an executive managing continuously under an approved
+// mandate. The levels existed in src/principal.mjs as limits and gates, and
+// the blueprint status said plainly that they were not implemented as
+// behaviour. This module is that behaviour.
+//
+// The safety argument does not come from a human watching. It comes from
+// three properties:
+//
+//   1. A mandate is installed once, reviewed once, and then runs unattended
+//      inside fixed bounds: a level, a list of authorized tools, a number of
+//      cycles, a number of executions and a wall-clock duration. Every bound
+//      is checked before work is claimed, not after.
+//
+//   2. The mandate is bound to the principal that installed it and may never
+//      exceed that principal's level or limits. A mandate cannot claim
+//      production access at L4 or external transactions below L5, and the
+//      principal's own limits decide that, not the mandate.
+//
+//   3. Ambiguity is never resolved by the supervisor. An interrupted run, a
+//      lost claim or a dead-lettered item suspends the mandate and waits for
+//      a human. Continuous autonomy is allowed to keep going; it is not
+//      allowed to guess.
+//
+// The work itself is not invented here. The supervisor drives the durable
+// scheduler, which already owns the fenced lease, the classified failure,
+// the retry budget and the dead-letter ledger. The supervisor decides *when*
+// to run and *within what bounds*; the scheduler owns *what happens to each
+// item*.
+const APP = 1163152766, SCHEMA = 1, MAX_MANDATES = 32;
+const deny = code => { throw Error(code); };
+const exact = (v, keys) => v !== null && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
+const label = v => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v);
+const integer = (v, min, max) => Number.isSafeInteger(v) && v >= min && v <= max;
+const hash = v => createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const sha = v => createHash('sha256').update(v).digest('hex');
+const GENESIS = '0'.repeat(64);
+
+// The autonomy levels this supervisor can act at. L3 is delegation and lives
+// in src/autonomy-runtime.mjs; below L3 an operator is in the loop for every
+// action by definition.
+export const CONTINUOUS_LEVELS = Object.freeze([4, 5]);
+
+// The bounds a mandate may carry. Every one of them is checked before any
+// work is claimed.
+export const MANDATE_BOUNDS = Object.freeze({
+  maxCycles: 1000,
+  maxExecutions: 10000,
+  maxDurationMs: 86400000,
+  maxTools: 64
+});
+
+// The mandate states exactly what the supervisor may do unattended.
+function normalizeMandate(mandate) {
+  if (!exact(mandate, ['mandateId', 'objective', 'level', 'authorizedTools', 'maxCycles', 'maxExecutions', 'maxDurationMs', 'productionAccess', 'externalTransactions'])) deny('INVALID_MANDATE');
+  if (!label(mandate.mandateId)) deny('INVALID_MANDATE');
+  if (typeof mandate.objective !== 'string' || !mandate.objective.isWellFormed() || mandate.objective.includes('\0') || mandate.objective.length < 1 || mandate.objective.length > 2000) deny('INVALID_MANDATE');
+  if (!CONTINUOUS_LEVELS.includes(mandate.level)) deny('INVALID_MANDATE_LEVEL');
+  if (!Array.isArray(mandate.authorizedTools) || mandate.authorizedTools.length < 1 || mandate.authorizedTools.length > MANDATE_BOUNDS.maxTools) deny('INVALID_MANDATE');
+  if (!mandate.authorizedTools.every(t => typeof t === 'string' && t.length > 0 && t.length <= 100 && t.isWellFormed())) deny('INVALID_MANDATE');
+  if (new Set(mandate.authorizedTools).size !== mandate.authorizedTools.length) deny('INVALID_MANDATE');
+  if (!integer(mandate.maxCycles, 1, MANDATE_BOUNDS.maxCycles)) deny('INVALID_MANDATE');
+  if (!integer(mandate.maxExecutions, 1, MANDATE_BOUNDS.maxExecutions)) deny('INVALID_MANDATE');
+  if (!integer(mandate.maxDurationMs, 1000, MANDATE_BOUNDS.maxDurationMs)) deny('INVALID_MANDATE');
+  if (typeof mandate.productionAccess !== 'boolean' || typeof mandate.externalTransactions !== 'boolean') deny('INVALID_MANDATE');
+  // A mandate may never claim more than its level permits. These are the same
+  // two rules the mission contract already enforces.
+  if (mandate.productionAccess && mandate.level < 4) deny('PRODUCTION_ACCESS_DENIED');
+  if (mandate.externalTransactions && mandate.level < 5) deny('EXTERNAL_TRANSACTION_DENIED');
+  return {
+    mandateId: mandate.mandateId,
+    objective: mandate.objective,
+    level: mandate.level,
+    authorizedTools: [...mandate.authorizedTools].sort(),
+    maxCycles: mandate.maxCycles,
+    maxExecutions: mandate.maxExecutions,
+    maxDurationMs: mandate.maxDurationMs,
+    productionAccess: mandate.productionAccess,
+    externalTransactions: mandate.externalTransactions
+  };
+}
+
+// The mandate may not exceed the principal that installed it. The mandate
+// does not decide what the principal may do.
+function checkAgainstPrincipal(mandate, principal) {
+  if (!principal || typeof principal !== 'object') deny('INVALID_MANDATE_PRINCIPAL');
+  if (!Number.isSafeInteger(principal.level)) deny('INVALID_MANDATE_PRINCIPAL');
+  if (mandate.level > principal.level) deny('AUTONOMY_DENIED');
+  const limits = principal.limits ?? LEVEL_LIMITS[mandate.level];
+  if (!limits || typeof limits !== 'object') deny('INVALID_MANDATE_PRINCIPAL');
+  if (mandate.productionAccess && !limits.productionAccess) deny('PRODUCTION_ACCESS_DENIED');
+  if (mandate.externalTransactions && !limits.externalTransactions) deny('EXTERNAL_TRANSACTION_DENIED');
+  if (mandate.maxExecutions > limits.maxParallelWorkers * mandate.maxCycles) {
+    // The executions a mandate may perform are bounded by the parallelism
+    // its level permits across the cycles it may run. A mandate that claims
+    // more executions than its level could ever dispatch is a mandate that
+    // was written to exceed its own authority.
+    deny('PARALLEL_LIMIT_DENIED');
+  }
+  return true;
+}
+
+export function openAutonomySupervisor(path, { mode = 'locked', scope, clock = Date.now } = {}) {
+  if (mode !== 'local-rehearsal') deny('SUPERVISOR_LOCKED');
+  if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) deny('INVALID_SUPERVISOR_CONFIG');
+  if (!exact(scope, ['actor', 'tenant']) || !Object.values(scope).every(label)) deny('INVALID_SUPERVISOR_SCOPE');
+  if (typeof clock !== 'function') deny('INVALID_SUPERVISOR_CLOCK');
+  const owner = { actor: scope.actor, tenant: scope.tenant };
+  try { if (!lstatSync(path).isFile()) deny('INVALID_SUPERVISOR_PATH'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
+  const db = new DatabaseSync(path, { allowExtension: false, enableDoubleQuotedStringLiterals: false });
+  let closed = false;
+  const open = () => { if (closed) deny('SUPERVISOR_CLOSED'); };
+  function tx(fn) { open(); db.exec('BEGIN IMMEDIATE'); try { const r = fn(); db.exec('COMMIT'); return r; } catch (e) { db.exec('ROLLBACK'); throw e; } }
+  try {
+    db.exec('PRAGMA busy_timeout=2000; PRAGMA trusted_schema=OFF; PRAGMA secure_delete=ON; PRAGMA synchronous=FULL;');
+    tx(() => {
+      const app = db.prepare('PRAGMA application_id').get().application_id, version = db.prepare('PRAGMA user_version').get().user_version;
+      if (app === 0 && version === 0) {
+        if (db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get().n !== 0) deny('FOREIGN_SUPERVISOR_DATABASE');
+        db.exec("CREATE TABLE supervisor_meta(id INTEGER PRIMARY KEY CHECK(id=1),scope TEXT NOT NULL,last_ms INTEGER NOT NULL,head_hash TEXT NOT NULL) STRICT; INSERT INTO supervisor_meta VALUES(1,'" + JSON.stringify(owner) + "',0,'" + GENESIS + "');" +
+          "CREATE TABLE mandates(id TEXT PRIMARY KEY,actor TEXT NOT NULL,tenant TEXT NOT NULL,manifest TEXT NOT NULL,review_hash TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('awaiting_review','active','suspended','completed','expired')),installed_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,cycles_run INTEGER NOT NULL DEFAULT 0,executions INTEGER NOT NULL DEFAULT 0,consecutive_failures INTEGER NOT NULL DEFAULT 0,last_hash TEXT) STRICT;" +
+          "CREATE TABLE supervisor_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,mandate_id TEXT NOT NULL,kind TEXT NOT NULL,detail TEXT NOT NULL,payload_hash TEXT NOT NULL,prev_hash TEXT NOT NULL,entry_hash TEXT NOT NULL) STRICT;" +
+          "CREATE TRIGGER supervisor_event_no_update BEFORE UPDATE ON supervisor_events BEGIN SELECT RAISE(ABORT,'SUPERVISOR_APPEND_ONLY'); END;" +
+          "CREATE TRIGGER supervisor_event_no_delete BEFORE DELETE ON supervisor_events BEGIN SELECT RAISE(ABORT,'SUPERVISOR_APPEND_ONLY'); END;" +
+          'PRAGMA application_id=' + APP + '; PRAGMA user_version=' + SCHEMA + ';');
+      } else if (app !== APP || version !== SCHEMA) deny('UNSUPPORTED_SUPERVISOR_SCHEMA');
+      const m = db.prepare('SELECT scope FROM supervisor_meta WHERE id=1').get();
+      if (!m || m.scope !== JSON.stringify(owner)) deny('SUPERVISOR_SCOPE_DENIED');
+      if (db.prepare('PRAGMA quick_check').get().quick_check !== 'ok') deny('SUPERVISOR_INTEGRITY');
+    });
+  } catch (e) { db.close(); throw e; }
+
+  function now() {
+    const t = clock(), prev = db.prepare('SELECT last_ms FROM supervisor_meta WHERE id=1').get().last_ms;
+    if (!integer(t, 0, Number.MAX_SAFE_INTEGER - 3600000) || t < prev) deny('INVALID_SUPERVISOR_CLOCK');
+    db.prepare('UPDATE supervisor_meta SET last_ms=? WHERE id=1').run(t);
+    return t;
+  }
+  function appendEvent(mandateId, kind, detail) {
+    const serialized = JSON.stringify(detail ?? null);
+    const payloadHash = sha(serialized);
+    const t = now();
+    const meta = db.prepare('SELECT head_hash FROM supervisor_meta WHERE id=1').get();
+    const seq = (db.prepare('SELECT coalesce(max(seq),0) AS s FROM supervisor_events').get().s) + 1;
+    const entryHash = sha(['supervisor-v1', seq, t, mandateId, kind, payloadHash, meta.head_hash].join('\u0000'));
+    db.prepare('INSERT INTO supervisor_events(seq,at,mandate_id,kind,detail,payload_hash,prev_hash,entry_hash) VALUES(?,?,?,?,?,?,?,?)').run(seq, t, mandateId, kind, serialized, payloadHash, meta.head_hash, entryHash);
+    db.prepare('UPDATE supervisor_meta SET head_hash=? WHERE id=1').run(entryHash);
+    return { seq, at: t, kind, entryHash };
+  }
+  function view(row) {
+    const manifest = JSON.parse(row.manifest);
+    return {
+      id: row.id,
+      mandate: manifest.mandate,
+      state: row.state,
+      reviewHash: row.review_hash,
+      installedAt: row.installed_at,
+      expiresAt: row.expires_at,
+      cyclesRun: row.cycles_run,
+      executions: row.executions,
+      consecutiveFailures: row.consecutive_failures,
+      lastHash: row.last_hash
+    };
+  }
+
+  // Install a mandate. The mandate is a proposal until a human approves the
+  // exact manifest with the typed confirmation.
+  function install(request) {
+    if (!exact(request, ['mandate', 'principal'])) deny('INVALID_MANDATE_REQUEST');
+    const mandate = normalizeMandate(request.mandate);
+    checkAgainstPrincipal(mandate, request.principal);
+    return tx(() => {
+      const t = now();
+      const count = db.prepare('SELECT count(*) AS n FROM mandates').get().n;
+      if (count >= MAX_MANDATES) deny('SUPERVISOR_CAPACITY');
+      const id = randomUUID();
+      const body = {
+        schema: 'eternyx-autonomy-mandate-v1',
+        scope: owner,
+        mandate,
+        principal: { level: request.principal.level, subject: request.principal.subject ?? null },
+        installedAt: t,
+        externalActions: false
+      };
+      const reviewHash = hash(body);
+      db.prepare('INSERT INTO mandates(id,actor,tenant,manifest,review_hash,state,installed_at,expires_at,cycles_run,executions,consecutive_failures,last_hash) VALUES(?,?,?,?,?,?,?,?,0,0,0,NULL)')
+        .run(id, owner.actor, owner.tenant, JSON.stringify(body), reviewHash, 'awaiting_review', t, t + mandate.maxDurationMs);
+      appendEvent(id, 'installed', { mandateId: mandate.mandateId, level: mandate.level, reviewHash });
+      return view(db.prepare('SELECT * FROM mandates WHERE id=?').get(id));
+    });
+  }
+
+  // Approve a mandate. This is the one human decision in the whole loop, and
+  // it happens once.
+  function approve(request) {
+    if (!exact(request, ['id', 'reviewHash', 'confirmation'])) deny('INVALID_MANDATE_APPROVAL');
+    return tx(() => {
+      const t = now();
+      const row = db.prepare('SELECT * FROM mandates WHERE id=?').get(request.id);
+      if (!row) deny('SUPERVISOR_UNKNOWN_MANDATE');
+      if (row.state !== 'awaiting_review') deny('SUPERVISOR_MANDATE_INACTIVE');
+      if (request.reviewHash !== row.review_hash || request.confirmation !== 'APPROVE ' + row.review_hash) deny('SUPERVISOR_APPROVAL_REQUIRED');
+      const body = JSON.parse(row.manifest);
+      if (hash(body) !== row.review_hash) deny('SUPERVISOR_INTEGRITY');
+      // Only one mandate may run unattended at a time. Two concurrent
+      // mandates would make the bounds meaningless, because each would be
+      // counted against its own budget while the host carried the load of
+      // both.
+      if (db.prepare("SELECT count(*) AS n FROM mandates WHERE state='active'").get().n > 0) deny('SUPERVISOR_MANDATE_ALREADY_ACTIVE');
+      db.prepare("UPDATE mandates SET state='active',expires_at=? WHERE id=?").run(t + body.mandate.maxDurationMs, row.id);
+      appendEvent(row.id, 'approved', { reviewHash: row.review_hash, expiresAt: t + body.mandate.maxDurationMs });
+      return view(db.prepare('SELECT * FROM mandates WHERE id=?').get(row.id));
+    });
+  }
+
+  // Suspend a mandate. A supervisor that hits ambiguity suspends itself; an
+  // operator may also suspend one by hand.
+  function suspend(id, reason) {
+    return tx(() => {
+      const row = db.prepare('SELECT * FROM mandates WHERE id=?').get(id);
+      if (!row) deny('SUPERVISOR_UNKNOWN_MANDATE');
+      if (row.state !== 'active') return view(row);
+      db.prepare("UPDATE mandates SET state='suspended' WHERE id=?").run(id);
+      appendEvent(id, 'suspended', { reason: typeof reason === 'string' ? reason : 'MANUAL_SUSPENSION' });
+      return view(db.prepare('SELECT * FROM mandates WHERE id=?').get(id));
+    });
+  }
+
+  // The active mandate, or null. Only one mandate may be active at a time:
+  // two concurrent unattended mandates would make the bounds meaningless.
+  function active() {
+    const row = db.prepare("SELECT * FROM mandates WHERE state='active' ORDER BY installed_at DESC LIMIT 1").get();
+    return row ? view(row) : null;
+  }
+  function list() { return db.prepare('SELECT * FROM mandates ORDER BY installed_at').all().map(view); }
+  function inspect(id) {
+    const row = db.prepare('SELECT * FROM mandates WHERE id=?').get(id);
+    if (!row) deny('SUPERVISOR_UNKNOWN_MANDATE');
+    return view(row);
+  }
+  function events(limit = 200) {
+    if (!integer(limit, 1, 1000)) deny('INVALID_SUPERVISOR_LIMIT');
+    return db.prepare('SELECT seq,at,mandate_id,kind,detail,entry_hash,prev_hash FROM supervisor_events ORDER BY seq DESC LIMIT ?').all(limit).map(r => ({ ...r, detail: JSON.parse(r.detail) }));
+  }
+
+  // Run one unattended cycle.
+  //
+  // The cycle claims at most `maxParallelWorkers` items, executes them, and
+  // settles them through the durable scheduler. It stops the moment anything
+  // is ambiguous: an interrupted item, a lost claim, a dead letter or a tool
+  // the mandate does not authorize.
+  async function cycle(request) {
+    if (!exact(request, ['scheduler', 'source', 'executor'])) deny('INVALID_CYCLE_REQUEST');
+    const { scheduler, source, executor } = request;
+    if (!scheduler || typeof scheduler.claim !== 'function' || typeof scheduler.settle !== 'function') deny('INVALID_CYCLE_REQUEST');
+    if (!source || typeof source.ready !== 'function') deny('INVALID_CYCLE_REQUEST');
+    if (!executor || typeof executor.execute !== 'function') deny('INVALID_CYCLE_REQUEST');
+    const current = active();
+    if (!current) deny('SUPERVISOR_NO_ACTIVE_MANDATE');
+    const mandate = current.mandate;
+    const limits = LEVEL_LIMITS[mandate.level];
+    const t = now();
+    if (current.expiresAt <= t) {
+      tx(() => { db.prepare("UPDATE mandates SET state='expired' WHERE id=?").run(current.id); appendEvent(current.id, 'expired', { reason: 'MANDATE_EXPIRED' }); });
+      deny('MANDATE_EXPIRED');
+    }
+    if (current.cyclesRun >= mandate.maxCycles) {
+      tx(() => { db.prepare("UPDATE mandates SET state='completed' WHERE id=?").run(current.id); appendEvent(current.id, 'completed', { reason: 'CYCLE_BUDGET_EXHAUSTED' }); });
+      deny('MANDATE_CYCLE_BUDGET_EXHAUSTED');
+    }
+    if (current.executions >= mandate.maxExecutions) {
+      tx(() => { db.prepare("UPDATE mandates SET state='completed' WHERE id=?").run(current.id); appendEvent(current.id, 'completed', { reason: 'EXECUTION_BUDGET_EXHAUSTED' }); });
+      deny('MANDATE_EXECUTION_BUDGET_EXHAUSTED');
+    }
+    const ready = source.ready(t);
+    if (!Array.isArray(ready) || ready.length === 0) {
+      tx(() => { db.prepare('UPDATE mandates SET cycles_run=cycles_run+1 WHERE id=?').run(current.id); appendEvent(current.id, 'idle', { reason: 'NO_WORK_READY' }); });
+      return { mandateId: current.id, cycle: current.cyclesRun + 1, claimed: 0, settled: 0, suspended: false, outcome: 'idle' };
+    }
+    const budget = Math.min(limits.maxParallelWorkers, mandate.maxExecutions - current.executions);
+    const claimed = [];
+    const settled = [];
+    let suspended = false;
+    let reason = null;
+    for (const item of ready) {
+      if (claimed.length >= budget) break;
+      if (!item || typeof item.id !== 'string' || typeof item.reviewHash !== 'string') deny('INVALID_CYCLE_WORK');
+      if (!mandate.authorizedTools.includes(item.tool)) {
+        suspended = true;
+        reason = 'TOOL_NOT_AUTHORIZED';
+        break;
+      }
+      let claim;
+      try {
+        claim = scheduler.claim(item.store, item.id, item.reviewHash);
+      } catch (e) {
+        // A claim that could not be taken is not ambiguity: it means the item
+        // is busy, dead or already settled. The cycle moves on.
+        continue;
+      }
+      claimed.push(claim);
+      let outcome;
+      try {
+        outcome = await executor.execute(claim, item);
+      } catch (e) {
+        outcome = { outcome: 'interrupted', error: e instanceof Error ? e.message : 'EXECUTOR_FAILED' };
+      }
+      const result = scheduler.settle(claim, outcome.outcome, outcome.detail ?? {});
+      settled.push({ id: item.id, tool: item.tool, state: result.state, reason: result.reason ?? null });
+      if (result.state === 'dead') {
+        // A dead letter is a real failure. It is not ambiguity, but it is
+        // also not something a supervisor should power through.
+        suspended = true;
+        reason = result.reason === 'AMBIGUOUS_INTERRUPTION' ? 'AMBIGUOUS_INTERRUPTION' : 'WORK_DEAD_LETTERED';
+        break;
+      }
+      if (result.state !== 'settled') {
+        suspended = true;
+        reason = result.reason ?? 'WORK_NOT_SETTLED';
+        break;
+      }
+    }
+    const state = suspended ? 'suspended' : 'active';
+    tx(() => {
+      const row = db.prepare('SELECT * FROM mandates WHERE id=?').get(current.id);
+      const failures = settled.filter(s => s.state !== 'settled').length;
+      db.prepare('UPDATE mandates SET cycles_run=cycles_run+1,executions=executions+?,consecutive_failures=?,last_hash=?,state=? WHERE id=?')
+        .run(settled.length, row.consecutive_failures + failures, hash(settled), state, current.id);
+      appendEvent(current.id, 'cycle', { cycle: row.cycles_run + 1, claimed: claimed.length, settled: settled.length, suspended, reason, results: settled });
+      if (suspended) appendEvent(current.id, 'suspended', { reason });
+    });
+    return { mandateId: current.id, cycle: current.cyclesRun + 1, claimed: claimed.length, settled: settled.length, suspended, reason, outcome: suspended ? 'suspended' : 'completed' };
+  }
+
+  // Run cycles until the mandate stops: it runs out of work, exhausts a
+  // bound, expires, or suspends. The number of cycles is itself bounded, so
+  // an unattended loop cannot run forever.
+  async function pump(request) {
+    if (!exact(request, ['scheduler', 'source', 'executor', 'maxCycles'])) deny('INVALID_CYCLE_REQUEST');
+    if (!integer(request.maxCycles, 1, MANDATE_BOUNDS.maxCycles)) deny('INVALID_CYCLE_REQUEST');
+    const cycles = [];
+    for (let i = 0; i < request.maxCycles; i++) {
+      let result;
+      try {
+        result = await cycle({ scheduler: request.scheduler, source: request.source, executor: request.executor });
+      } catch (e) {
+        cycles.push({ outcome: 'refused', reason: e instanceof Error ? e.message : 'CYCLE_FAILED' });
+        break;
+      }
+      cycles.push(result);
+      if (result.suspended || result.outcome === 'idle') break;
+    }
+    return { cycles, mandate: active() };
+  }
+
+  function verify() {
+    const rows = db.prepare('SELECT * FROM supervisor_events ORDER BY seq').all();
+    let prev = GENESIS;
+    for (const r of rows) {
+      if (sha(r.detail) !== r.payload_hash) return { valid: false, brokenAt: r.seq, reason: 'PAYLOAD_HASH_MISMATCH', entries: rows.length };
+      if (r.prev_hash !== prev) return { valid: false, brokenAt: r.seq, reason: 'PREV_HASH_MISMATCH', entries: rows.length };
+      const expected = sha(['supervisor-v1', r.seq, r.at, r.mandate_id, r.kind, r.payload_hash, r.prev_hash].join('\u0000'));
+      if (expected !== r.entry_hash) return { valid: false, brokenAt: r.seq, reason: 'ENTRY_HASH_MISMATCH', entries: rows.length };
+      prev = r.entry_hash;
+    }
+    const head = db.prepare('SELECT head_hash FROM supervisor_meta WHERE id=1').get().head_hash;
+    if (head !== prev) return { valid: false, brokenAt: rows.length + 1, reason: 'HEAD_HASH_MISMATCH', entries: rows.length };
+    return { valid: true, brokenAt: null, reason: null, entries: rows.length, headHash: prev };
+  }
+
+  function close() { if (!closed) { db.close(); closed = true; } }
+  return Object.freeze({ install, approve, suspend, active, list, inspect, cycle, pump, events, verify, close, levels: CONTINUOUS_LEVELS });
+}
