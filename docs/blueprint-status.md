@@ -149,6 +149,20 @@ The documented detail is in `docs/continuous-autonomy.md`. The release gate reco
 
 What this does not close: the work is still local, single-host and deterministic, so a mandate is not a distributed workforce; the supervisor bounds executions rather than money; there is no anomaly or drift detection and the only escalation is "suspend and wait"; a suspended mandate cannot yet be resumed through this API, deliberately, because that resume should be a reviewed decision whose path is not written; and the whole surface runs against local SQLite with the same durability and trust-anchor limits as the rest of the local runtime.
 
+## Eleventh gap addressed after this review
+
+The durable mission scheduler is a good ledger, but it can only see the process it runs in. Two hosts on two machines, both talking to one shared store, both believing they own the same queue, is the classic double-execution bug, and the release evidence said so in as many words: the scheduler acceptance "does not prove cross-host leases, distributed locking, or a hosted PostgreSQL deployment". A local file lock cannot close that gap, because each host has its own filesystem.
+
+`db/hosted-lease-candidate.sql` is the cross-host lease, as a review candidate for the dedicated Agent project. It is a named, fenced, expiring right to be the one host that runs a shared resource, and three rules do the work. Acquisition is exclusive: the acquirer serializes on a transaction-scoped advisory lock derived from the lease name, then takes the row lock, and only then reads the current holder, so two hosts cannot both observe a free lease and the second is told `LEASE_HELD` instead of silently taking it. Every acquisition is fenced: the fence is monotonic per lease name, and a holder whose lease expired and was taken over can neither renew nor release, because its fence is no longer the current one. Expiry is explicit: a lease that runs out is reaped by a recorded function, and the reaping is an event in a hash-chained log, so expiry is never silent. The schema is dormant, exactly like the other candidates: no policies, no API grants, no workers, no credentials.
+
+`src/hosted-lease.mjs` is the same contract made executable offline, so the hosted candidate and the local runtime are held to one contract instead of two drifting ones. It is a rehearsal and it says so: a SQLite file on one filesystem cannot arbitrate between real hosts. What it can do is be tested, and the rules above are asserted in both stores.
+
+The candidate is generated into the hosted migration set rather than hand-written there, so `supabase/migrations/20260106000300_cross_host_lease.sql` and its rollback come from `scripts/build-hosted-migration.mjs`, and `scripts/rehearse-hosted-migration.mjs` applies, rolls back and reapplies it on a disposable local PostgreSQL while running the lease acceptance against the generated migration rather than only against the candidate it came from. CI runs the candidate and the acceptance against PostgreSQL 17.
+
+The documented detail is in `docs/cross-host-lease.md`. The release gate records the check as `cross-host-lease-and-distributed-lock`, and `src/hosted-lease-cli.mjs` lets an operator read the leases, read the event chain, verify it and reap what expired.
+
+What this does not close: nothing is deployed and no hosted database was touched; one shared database is still one failure domain; the lease survives neither a network partition between two hosts nor clock skew between them; and the continuous autonomy supervisor from the tenth gap still claims work through the durable scheduler rather than through the cross-host lease, because nothing in this phase acquires a lease on its own.
+
 ## Order of the next acceptance work
 
 1. Run the existing inference acceptance on an approved local model. Record model digest, held-out task quality, elapsed time and failures alongside the deterministic replay baseline.

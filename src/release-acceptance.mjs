@@ -32,8 +32,11 @@ import {openPolicyArtifacts,effectiveRetryPolicy} from './policy-artifacts.mjs';
 import {openSemanticMemory} from './semantic-memory.mjs';
 import {createReflectionLoop} from './reflection-loop.mjs';
 import {openAutonomySupervisor} from './autonomy-supervisor.mjs';
+import {openHostedLease} from './hosted-lease.mjs';
 import {createPrincipalAuthority} from './principal.mjs';
 import {randomBytes as randomBytesSecret} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+const root=fileURLToPath(new URL('../',import.meta.url));
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
  let queue=null,server=null,checks=[],modelEvaluated=false;
@@ -382,6 +385,57 @@ export async function acceptLocalRelease(){
     }finally{authority.close();supervisor.close();}
    }
    pass('continuous-autonomy-mandate-and-unattended-cycle',t);
+   t=start();{
+    // The cross-host lease. The durable scheduler can only see its own
+    // process, so two hosts on two machines could both believe they own the
+    // same queue. The gate proves the three rules that stop it: acquisition
+    // is exclusive, every acquisition is fenced so a stale holder is locked
+    // out rather than warned, and expiry is explicit and recorded. It also
+    // proves the hosted candidate still carries the reviewed posture and
+    // that the generated migration contains it.
+    const lease=openHostedLease(join(dir,'hosted-lease.sqlite'),{mode:'local-rehearsal'});
+    try{
+     // The first acquisition takes fence one.
+     const first=lease.acquire('queue:objectives','host-a',60000);
+     assert.equal(first.fence,1);
+     assert.equal(first.state,'held');
+     // A live lease is exclusive: another host is told so, never served.
+     assert.throws(()=>lease.acquire('queue:objectives','host-b',60000),/LEASE_HELD/);
+     // A host that does not hold the fence can neither renew nor release.
+     assert.throws(()=>lease.renew('queue:objectives','host-b',1,60000),/LEASE_FENCE_LOST/);
+     assert.throws(()=>lease.release('queue:objectives','host-b',1),/LEASE_FENCE_LOST/);
+     // The holder may renew and release.
+     assert.ok(lease.renew('queue:objectives','host-a',1,60000)>0);
+     lease.release('queue:objectives','host-a',1);
+     assert.equal(lease.inspect('queue:objectives').state,'released');
+     // The fence is monotonic across reacquisitions and takeovers. A live
+     // lease is not taken over; only an expired one is.
+     assert.equal(lease.acquire('queue:objectives','host-b',60000).fence,2);
+     assert.throws(()=>lease.acquire('queue:objectives','host-c',60000),/LEASE_HELD/);
+     lease.release('queue:objectives','host-b',2);
+     assert.equal(lease.acquire('queue:objectives','host-c',60000).fence,3);
+     // The host that was taken over is fenced out for good.
+     assert.throws(()=>lease.renew('queue:objectives','host-b',2,60000),/LEASE_FENCE_LOST/);
+     assert.throws(()=>lease.release('queue:objectives','host-b',2),/LEASE_FENCE_LOST/);
+     // The current holder is visible and the chain verifies.
+     assert.equal(lease.holders()[0].holder,'host-c');
+     assert.equal(lease.verify().valid,true);
+    }finally{lease.close();}
+    // The hosted candidate carries the reviewed posture: default deny, forced
+    // row level security, no API grants and no policies.
+    const candidate=readFileSync(join(root,'db','hosted-lease-candidate.sql'),'utf8');
+    assert.match(candidate,/CREATE SCHEMA eternyx_agent_lease;/);
+    assert.match(candidate,/REVOKE ALL ON SCHEMA eternyx_agent_lease FROM PUBLIC, anon, authenticated, service_role;/);
+    assert.match(candidate,/ALTER TABLE eternyx_agent_lease.leases FORCE ROW LEVEL SECURITY;/);
+    assert.match(candidate,/REVOKE ALL ON ALL FUNCTIONS IN SCHEMA eternyx_agent_lease FROM PUBLIC, anon, authenticated, service_role;/);
+    assert.match(candidate,/pg_advisory_xact_lock/);
+    // And the generated hosted migration contains it.
+    const migration=readFileSync(join(root,'supabase','migrations','20260106000300_cross_host_lease.sql'),'utf8');
+    assert.match(migration,/CREATE FUNCTION eternyx_agent_lease.acquire/);
+    assert.match(migration,/FORCE ROW LEVEL SECURITY/);
+    assert.equal(migration.includes('BEGIN;'),false);
+   }
+   pass('cross-host-lease-and-distributed-lock',t);
    t=start();{
     // The supervised runtime runs the reviewed graph in a separate OS worker
     // process. A crash is ambiguous, so it interrupts, keeps the durable

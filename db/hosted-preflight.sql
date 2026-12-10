@@ -34,16 +34,32 @@ BEGIN
  IF (SELECT count(*) FROM eternyx_agent_supervised.slots)<>2 THEN
   RAISE EXCEPTION 'slot count is not two';
  END IF;
- -- The account schema exists only when it has been deployed.
- IF EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='eternyx_agent_account') THEN
-  IF NOT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace s ON s.oid=c.relnamespace
-      WHERE s.nspname='eternyx_agent_account' AND c.relname='profiles'
-        AND c.relrowsecurity AND c.relforcerowsecurity) THEN
-   RAISE EXCEPTION 'account RLS not enabled and forced';
+  -- The account schema exists only when it has been deployed.
+  IF EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='eternyx_agent_account') THEN
+   IF NOT EXISTS(SELECT 1 FROM pg_class c JOIN pg_namespace s ON s.oid=c.relnamespace
+       WHERE s.nspname='eternyx_agent_account' AND c.relname='profiles'
+         AND c.relrowsecurity AND c.relforcerowsecurity) THEN
+    RAISE EXCEPTION 'account RLS not enabled and forced';
+   END IF;
+   n:=(SELECT count(*) FROM pg_policies WHERE schemaname='eternyx_agent_account');
+   IF n>3 THEN RAISE EXCEPTION 'unexpected account policies: %',n; END IF;
   END IF;
-  n:=(SELECT count(*) FROM pg_policies WHERE schemaname='eternyx_agent_account');
-  IF n>3 THEN RAISE EXCEPTION 'unexpected account policies: %',n; END IF;
- END IF;
+  -- The cross-host lease schema exists only when it has been deployed.
+  IF EXISTS(SELECT 1 FROM pg_namespace WHERE nspname='eternyx_agent_lease') THEN
+   IF (SELECT count(*) FROM pg_class c JOIN pg_namespace s ON s.oid=c.relnamespace
+       WHERE s.nspname='eternyx_agent_lease' AND c.relkind='r'
+         AND c.relrowsecurity AND c.relforcerowsecurity)<>3 THEN
+    RAISE EXCEPTION 'lease RLS not enabled and forced';
+   END IF;
+   IF EXISTS(SELECT 1 FROM pg_policies WHERE schemaname='eternyx_agent_lease') THEN
+    RAISE EXCEPTION 'unexpected lease policy';
+   END IF;
+   FOREACH r IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+    IF has_schema_privilege(r,'eternyx_agent_lease','USAGE') OR has_schema_privilege(r,'eternyx_agent_lease','CREATE') THEN
+     RAISE EXCEPTION 'lease schema leaked to %',r;
+    END IF;
+   END LOOP;
+  END IF;
  RAISE NOTICE 'hosted preflight passed';
 END $$;
 SELECT 'Hosted preflight passed' AS result;
