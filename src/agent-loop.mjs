@@ -40,7 +40,7 @@ const DEFAULT_SYSTEM = [
   'Be concise. Do not claim an action was performed unless a tool result says so.'
 ].join(' ');
 
-export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens = 1024, maxCalls = 32, allowedTools = null, system = DEFAULT_SYSTEM, ledger = null, runId = null, callGuard = null, verifier = null, criteria = null, trajectory = null } = {}) {
+export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens = 1024, maxCalls = 32, allowedTools = null, system = DEFAULT_SYSTEM, ledger = null, runId = null, callGuard = null, verifier = null, criteria = null, trajectory = null, reflection = null } = {}) {
   if (callGuard !== null && typeof callGuard !== 'function') deny('INVALID_CALL_GUARD');
   if (!transport || typeof transport.complete !== 'function') deny('INVALID_TRANSPORT');
   if (!authorizer || typeof authorizer.authorize !== 'function') deny('INVALID_AUTHORIZER');
@@ -49,6 +49,7 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
   if (verifier === null && criteria !== null) deny('INVALID_VERIFIER');
   if (verifier !== null && !Array.isArray(criteria)) deny('INVALID_VERIFIER');
   if (trajectory !== null && typeof trajectory.recordTrajectory !== 'function') deny('INVALID_TRAJECTORY');
+  if (reflection !== null && typeof reflection.reflect !== 'function') deny('INVALID_REFLECTION');
   if (!Number.isInteger(maxSteps) || maxSteps < 1 || maxSteps > 32) deny('INVALID_MAX_STEPS');
   if (!Number.isInteger(maxTokens) || maxTokens < 16 || maxTokens > 8192) deny('INVALID_MAX_TOKENS');
   if (!bounded(system, 10000)) deny('INVALID_SYSTEM_PROMPT');
@@ -95,7 +96,15 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
         const outcome=status==='completed'?'completed':status==='failed'?'failed':status==='incomplete'?'incomplete':(refusals.length?'refused':'failed');
         try{trajectory.recordTrajectory({objective,steps,outcome});}catch{}
       }
-      return Object.freeze({status,...(reason?{reason}:{}),objective,turns:Object.freeze(turns),receipts:Object.freeze(receipts),refusals:Object.freeze(refusals),final,stepCount:turns.length,conversationComplete:status==='completed',objectiveVerified,evidence,...(verification?{verification:Object.freeze(verification)}:{}),...(runHandle?{ledger:Object.freeze(ledgerOutcomes.slice())}:{})});
+      const record=Object.freeze({status,...(reason?{reason}:{}),objective,turns:Object.freeze(turns),receipts:Object.freeze(receipts),refusals:Object.freeze(refusals),final,stepCount:turns.length,conversationComplete:status==='completed',objectiveVerified,evidence,...(verification?{verification:Object.freeze(verification)}:{}),...(runHandle?{ledger:Object.freeze(ledgerOutcomes.slice())}:{})});
+      // The reflection is optional. It is a critique of the finished run, so
+      // it is produced after the record exists and is attached to it. A
+      // reflection may only draw a lesson from a run whose objective was
+      // verified, so an unverified run yields a critique and no claim.
+      if(reflection!==null){
+        try{return Object.freeze({...record,reflection:reflection.reflect({run:record})});}catch{}
+      }
+      return record;
     }
 
     for (let step = 0; step < maxSteps; step++) {

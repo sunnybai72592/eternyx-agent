@@ -190,6 +190,20 @@ The check runs entirely offline against local SQLite. It is evidence about the
 projection's own behaviour, not about whether a concept lexicon is the right
 one.
 
+## Reflection loop acceptance
+
+The local release gate records a `reflection-loop-claims-only-what-was-verified`
+check. It proves that a run whose objective was verified against reviewed
+criteria yields a claimable reflection with a lesson, that a run whose criteria
+were not met yields a critique and no lesson at all, that a run with no
+verifier is never treated as verified, that a reflection body is hashed and a
+tampered one no longer verifies, that a reflection may propose a policy
+candidate, and that the candidate is still refused by the gate when the paired
+evidence says it lost.
+
+The check runs entirely offline against local in-process code. It is evidence
+about the reflection's own behaviour, not about the quality of any critique.
+
 ## What this does not establish
 
 - The scheduler acceptance proves fencing, classification and hash-chained
@@ -224,3 +238,10 @@ one.
   prove that the fifteen-concept lexicon is a good one, that bag-of-concepts
   matching handles negation, scope or word order, or that anything here
   constitutes semantic understanding. `perception.semantic` stays locked.
+- The reflection loop acceptance proves that a lesson is drawn only from a
+  verified run, that failures are separated by why they happened, and that a
+  reflection can propose but never activate a candidate. It does not prove
+  that the finding rules cover the failure modes that matter, that a lesson
+  generalises beyond the run it came from, or that a critique is useful to a
+  human. No model was consulted, so no rationale was generated and nothing
+  here demonstrates reasoning.

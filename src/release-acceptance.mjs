@@ -30,6 +30,7 @@ import {createAgentLoop} from './agent-loop.mjs';
 import {createAgentAuthorizer} from './agent-authorization.mjs';
 import {openPolicyArtifacts,effectiveRetryPolicy} from './policy-artifacts.mjs';
 import {openSemanticMemory} from './semantic-memory.mjs';
+import {createReflectionLoop} from './reflection-loop.mjs';
 import {randomBytes as randomBytesSecret} from 'node:crypto';
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
@@ -279,6 +280,55 @@ export async function acceptLocalRelease(){
     }finally{trajectoryStore.close();}
    }
    pass('semantic-memory-and-trajectory-recall',t);
+   t=start();{
+    // The reflection loop. A finished run used to be the end of the story:
+    // the status was reported and nothing was learned from it. The gate
+    // proves the three things a reflection has to get right. A verified run
+    // yields a claimable lesson; an unverified run yields a critique and no
+    // lesson at all, because "it finished" is not "it worked"; and a
+    // reflection can propose a governed candidate but can never activate one.
+    const reflector=createReflectionLoop({mode:'offline-rehearsal',scope:{actor:'release-operator',tenant:'local'}});
+    const script=turns=>{const calls=[];return{async complete(request){calls.push(request);return turns[Math.min(calls.length-1,turns.length-1)];}};};
+    const verifier=createObjectiveVerifier({mode:'offline-rehearsal',scope:{actor:'release-operator',tenant:'local'},adjudicator:createToolEvidenceAdjudicator()});
+    const verified=await createAgentLoop({
+     transport:script([{text:null,toolCalls:[{id:'call_1',name:'math.sum',arguments:{values:[2,3,5]}}]},{text:'The sum is 10.',toolCalls:[]}]),
+     authorizer:createAgentAuthorizer(),verifier,reflection:reflector,
+     criteria:[{id:'sum',statement:'tool:math.sum.sum == 10'}]
+    }).run('add 2, 3 and 5');
+    assert.equal(verified.objectiveVerified,true);
+    assert.equal(verified.reflection.outcome,'verified');
+    assert.equal(verified.reflection.claimable,true);
+    assert.ok(verified.reflection.lessons.length>=1);
+    assert.equal(verified.reflection.lessons.every(l=>l.basis.startsWith('verified')||l.basis==='objective-verified'),true);
+    // A run that finished without proving the objective claims nothing.
+    const unverified=await createAgentLoop({
+     transport:script([{text:null,toolCalls:[{id:'call_1',name:'math.sum',arguments:{values:[1,1]}}]},{text:'done',toolCalls:[]}]),
+     authorizer:createAgentAuthorizer(),verifier,reflection:reflector,
+     criteria:[{id:'sum',statement:'tool:math.sum.sum == 10'}]
+    }).run('add 1 and 1');
+    assert.equal(unverified.objectiveVerified,false);
+    assert.equal(unverified.reflection.outcome,'not_verified');
+    assert.equal(unverified.reflection.claimable,false);
+    assert.deepEqual(unverified.reflection.lessons,[]);
+    assert.ok(unverified.reflection.findings.length>=1);
+    // A reflection is hashed and a tampered one no longer verifies.
+    assert.equal(reflector.verifyReflection(verified.reflection).valid,true);
+    assert.equal(reflector.verifyReflection({...verified.reflection,claimable:false}).valid,false);
+    // A reflection may propose a candidate; the gate decides, and the
+    // reflection itself activates nothing.
+    const artifacts=openPolicyArtifacts(join(dir,'reflection-policy.sqlite'),{mode:'offline-review',scope:{actor:'release-operator',tenant:'local'}});
+    try{
+     const governed=createReflectionLoop({mode:'offline-rehearsal',scope:{actor:'release-operator',tenant:'local'},policyArtifacts:artifacts});
+     const summary={paired:10,candidateWins:8,candidateLosses:2,baselineErrorPaired:100,candidateErrorPaired:40,summaryHash:'c'.repeat(64)};
+     const proposal=governed.proposePolicy({run:verified,summary,payload:{rule:'mean3'}});
+     assert.equal(proposal.gatePassed,true);
+     assert.equal(artifacts.active('hypothesis.rule'),null);
+     const losing=governed.proposePolicy({run:verified,summary:{...summary,candidateWins:1,candidateLosses:9},payload:{rule:'mean3'}});
+     assert.equal(losing.gatePassed,false);
+     assert.equal(losing.gateReason,'CANDIDATE_DID_NOT_IMPROVE');
+    }finally{artifacts.close();}
+   }
+   pass('reflection-loop-claims-only-what-was-verified',t);
    t=start();{
     // The supervised runtime runs the reviewed graph in a separate OS worker
     // process. A crash is ambiguous, so it interrupts, keeps the durable
