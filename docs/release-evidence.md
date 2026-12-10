@@ -657,3 +657,22 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   installed as a service, nothing restarts it, it is not deployed on more
   than one host, and the audit is read on demand rather than watched
   continuously.
+- **A real business mission, verified independently of its tools.** The
+  mission acceptance proved the path a mission takes; its mission was
+  `math.sum` over two arrays with one criterion, so it could not tell a
+  business outcome from a coincidence. The business acceptance reconciles a
+  reviewed EMEA/AMER invoice register in eight reviewed steps with real
+  dependencies, under the real supervisor in a separate process, with a
+  durable claim, a durable checkpoint per verified step and a durable
+  settlement; the dependency order is proved from the order the graph
+  session reports its verified steps in. The adjudicator carries its own
+  reading of the reviewed register and does its own arithmetic on it, so the
+  verdict does not come from the tools that produced the evidence: a drift
+  control whose register disagrees with the reviewed register by one unit
+  runs all eight steps, verifies every tool receipt, and is still
+  `not_verified` with the reason `CRITERION_NOT_MET`, while adjudicating
+  with no receipts at all is `insufficient_evidence` with the reason
+  `NO_VERIFIED_RECEIPTS`. The release gate records the check as
+  `a-real-business-mission-is-verified-end-to-end`. No model was consulted,
+  no network was used, no hosted platform was exercised and no external
+  action was taken.
