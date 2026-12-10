@@ -60,6 +60,7 @@
     "real-model": "node src/real-model-planner-cli.mjs run",
     "hosted:execution": "node src/hosted-execution-cli.mjs",
     "hosted:rehearse": "node src/hosted-execution-cli.mjs rehearse",
-    "collector": "node src/observability-collector-cli.mjs run"
+    "collector": "node src/observability-collector-cli.mjs run",
+    "accept:business": "node src/business-acceptance-cli.mjs run"
   }
 }

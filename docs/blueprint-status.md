@@ -879,3 +879,70 @@ the store continuously. The collector writes only to a local SQLite
 observability store; no network partition, clock skew between hosts,
 replicated store or database failover was exercised, no hosted platform
 was exercised, and no external action of any kind was taken.
+
+## Thirty-third gap addressed after this review
+
+The acceptance that existed before this one proved that the machinery works.
+A mission was reviewed, ran under supervision in a separate process, was
+adjudicated against criteria, was costed and was audited, and every one of
+those subsystems was proved. What none of that proved is that the machinery
+can carry a piece of business, because the mission the acceptance ran was
+`math.sum` over two hand-picked arrays and its only criterion was "the sum
+is 40". A verifier that can only say "40" cannot tell a business outcome
+from a coincidence: it cannot notice a total that is wrong, a line that was
+never read, or a regional split that does not add up, because it has no
+idea what the right answer looks like.
+
+`src/business-acceptance.mjs` is a real piece of accounting work whose
+outcomes are verified independently of the tools that produced them. The
+mission reconciles the EMEA/AMER invoice register: eight reviewed steps with
+real dependencies, where the register is read once, the invoice count, the
+overdue count and the two regional counts are taken from that reading, the
+two regional totals are computed from the regional counts, and the overall
+summary is computed from the two regional totals. It runs through the real
+supervisor, in a separate OS process, with a durable claim, a durable
+checkpoint per verified step and a durable settlement, and it is reviewed
+before it runs: an approval with the wrong confirmation is refused and an
+unreviewed mission cannot be claimed. The dependency order is proved rather
+than asserted, because the graph session reports every verified step as it
+happens and the order of those reports is checked against the reviewed
+dependency graph.
+
+The adjudicator never asks a tool what the right answer is. It carries its
+own reading of the reviewed register and does its own arithmetic on it, in
+plain JavaScript, and compares what the receipts say with what the register
+says. The tool layer and the business layer are different claims:
+`math.summary` verifies that the summary of a list of integers is the
+summary of that list, and says nothing about whether that list is the
+register. The business truth lives in one place, and the mission and the
+adjudicator are measured against it separately.
+
+Two controls prove that the verdict is earned rather than assumed. The drift
+control runs a second mission through the same supervisor with a register
+that disagrees with the reviewed register by one unit: every one of its eight
+steps ran and every tool verified its own output, because the tools are
+right about the data they were given, and the business verdict is still
+`not_verified` with the reason `CRITERION_NOT_MET`, because the business
+truth did not move. The missing-evidence control adjudicates with no
+receipts at all and is `insufficient_evidence` with the reason
+`NO_VERIFIED_RECEIPTS`: absent evidence is never rounded up to a pass, and
+a criterion whose evidence is missing is `unknown` rather than `met`.
+
+The release gate records the check as
+`a-real-business-mission-is-verified-end-to-end` and
+`npm run accept:business` runs the same acceptance from a shell.
+
+What this does not close: no model decided the steps and no model was
+consulted, so the report says `modelCalls: 0` rather than implying
+otherwise; the steps are the reviewed steps of the acceptance module, and a
+mission whose steps were chosen by a model is a different exercise. The
+mission ran entirely on local deterministic tools against one local
+filesystem: no hosted platform, no network, no public provider and no
+external action of any kind was exercised, and `externalActions` is false
+because nothing outside this machine was touched. The acceptance proves that
+this business outcome, on this register, is verified by this adjudicator; it
+does not prove that an arbitrary business mission is, because the criteria,
+the register and the adjudicator's rules are reviewed input for this one
+mission, and a mission whose outcomes need a judgement a program cannot
+make is not covered here -- the honest answer to such a mission is a person
+looking at it, not a receipt.

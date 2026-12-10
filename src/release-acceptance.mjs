@@ -55,6 +55,7 @@ import {openObservability,SLOS} from './observability.mjs';
 import {openObservabilityCollector,auditCollectorContinuity,COLLECTOR_WORK_ID} from './observability-collector.mjs';
 import {openHostedExecution,issueHostedPrincipal} from './hosted-execution.mjs';
 import {acceptMissionEndToEnd} from './mission-acceptance.mjs';
+import {acceptBusinessMissionEndToEnd} from './business-acceptance.mjs';
 import {measureSystem,recordSystemMeasurements} from './system-telemetry.mjs';
 import {createMeasurementLoop,openMeasurementLoop} from './measurement-loop.mjs';
 import {openHostedKeyRing,parseHostedConnection,planTenantIsolation,resolveHostedConfiguration,hostedReadinessReport} from './hosted-topology.mjs';
@@ -1261,7 +1262,45 @@ export async function acceptLocalRelease(){
      // No hosted model and no network was exercised, so it is not claimed.
      assert.equal(mission.hostedVerified,false);
      assert.equal(mission.externalActions,false);
-     pass('end-to-end-mission-acceptance-and-recovery-drill',t);
+      pass('end-to-end-mission-acceptance-and-recovery-drill',t);
+     }
+    t=start();{
+     // A real piece of business, verified independently of its tools.
+     //
+     // The mission acceptance above proved that the path a mission takes
+     // works. Its mission was `math.sum` over two arrays and its only
+     // criterion was "the sum is 40", so it proved the machinery works and
+     // not that a business outcome can be told apart from a coincidence.
+     // This leg runs an actual reconciliation -- eight reviewed steps with
+     // real dependencies over a reviewed invoice register -- and judges it
+     // with an adjudicator that carries its own reading of that register and
+     // does its own arithmetic, so the verdict does not come from the tools
+     // that produced the evidence. The drift control proves the verdict is
+     // earned: a mission that disagrees with the reviewed register is
+     // refused even though every one of its tool receipts verified.
+     const business=await acceptBusinessMissionEndToEnd({});
+     assert.equal(business.state,'passed');
+     assert.equal(business.acceptance.passed,true);
+     assert.equal(business.acceptance.stages.length,8);
+     for(const stage of business.acceptance.stages)assert.equal(stage.state,'passed',JSON.stringify(stage));
+     // Every business outcome was met, and the mission was eight reviewed
+     // steps with dependencies.
+     assert.equal(business.acceptance.evidence.verifiedOutcomes.length,4);
+     for(const outcome of business.acceptance.evidence.verifiedOutcomes)assert.equal(outcome.verdict,'met');
+     assert.equal(business.acceptance.evidence.tasks,8);
+     assert.equal(business.acceptance.evidence.reviewedRegister.total,4250);
+     // The drift was refused by the business verdict although every tool
+     // verified its own output.
+     assert.equal(business.acceptance.evidence.driftControl.state,'not_verified');
+     assert.equal(business.acceptance.evidence.driftControl.reason,'CRITERION_NOT_MET');
+     // No external action, no hosted model and no model call were exercised,
+     // so none of them is claimed.
+     assert.equal(business.acceptance.evidence.externalActions,false);
+     assert.equal(business.acceptance.evidence.hostedVerified,false);
+     assert.equal(business.acceptance.evidence.modelCalls,0);
+     assert.equal(business.externalActions,false);
+     assert.equal(business.hostedVerified,false);
+     pass('a-real-business-mission-is-verified-end-to-end',t);
     }
    t=start();{
      // One mission, one identity, one ledger.
