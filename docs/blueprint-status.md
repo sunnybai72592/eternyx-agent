@@ -214,3 +214,15 @@ The long-horizon objective runtime is that missing piece. Progress is a durable 
 The documented detail is in `docs/long-horizon-objective.md`. The release gate records the check as `long-horizon-objective-completes-across-restarts`, and `src/objective-runtime-cli.mjs` lets an operator read the runs, the checkpoints and the chain.
 
 What this does not close: the planner is a supplied function rather than a model, so the runtime holds an objective open but does not yet decide what to do next; the run is local and single-host, so it inherits the single-host limits of the rest of the local runtime; and the runner drives the agent loop one turn per step rather than reasoning across the whole horizon.
+
+## Sixteenth gap addressed after this review
+
+The repository could already collect evidence that a candidate might be better and it already had a fixed regression suite, but the two never met. A promotion needed a measurement, and the only measurements available were either the planner's own public regression suite or a report that described a score without saying what the score meant. Nothing said what counted as an improvement, so nothing could say whether a candidate had improved.
+
+The held-out benchmark closes that gap with a rule rather than a scoreboard. The suite is fixed in source, separate from the planner's regression suite, and pinned by hash into every report so a report cannot be re-read against a different suite later. The comparison is paired: baseline and candidate see the same cases in the same order, and a win counts only where the baseline did not already succeed, so a candidate that ties everywhere has not improved. The no-regression rule is stricter than the Phase B hypothesis gate, which accepts a candidate that wins more cases than it loses; the benchmark treats any lost case as a refusal. A stricter local rule can only ever produce fewer promotions.
+
+The benchmark cannot promote anything. It has no activation path and `promote()` refuses. It produces evidence in exactly the shape the Phase B hypothesis gate expects, and the registry's own gate disposes of it, and a human then confirms with the exact manifest hash. The benchmark measures, the gate disposes, a human reviews.
+
+The documented detail is in `docs/measured-self-improvement.md`. The release gate records the check as `measured-self-improvement-with-no-regression`, and `src/evolution-benchmark-cli.mjs` lets an operator read the suite and verify a report.
+
+What this does not close: the suite is small, fixed and synthetic, so it measures agreement with eleven deterministic answers rather than reasoning quality; it is public in the source, so "held out" means held out from the planner's regression suite rather than secret; and it measures nothing about cost, latency or robustness, so a candidate that passes may still be worse at everything the suite does not ask.
