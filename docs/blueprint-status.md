@@ -627,3 +627,66 @@ a disagreement but not a shared error, and it sees no money spent outside the
 gateway; and nothing here changes what a mission may do, so the
 unification makes the governance easier to audit rather than easier to
 bypass.
+
+## Twenty-ninth gap addressed after this review
+
+The runtime could govern a planner, but the planner had never been asked
+anything. Every run of the governed planner was driven by a fixture: a
+scripted response that was already the answer. That proved the routing, the
+sensitivity check, the ceiling, the recorded cost and the chain, and it
+proved nothing about the model. The local model acceptance ran a real model
+but only compared its answer against a fixed list of arithmetic; it never
+drove the planner and never let the runtime's own gates rule on a proposal.
+
+Two real blockers appeared the first time a real model was put behind the
+planner, and both belonged to the runtime. The planner did not tell the model
+what the tools look like, so a model asked to name a tool and its arguments
+had to guess the argument names and was refused by the validator for a reason
+that had nothing to do with its reasoning; the planner payload now carries
+the registry's own `toolCatalog()` entries, filtered to the operator's
+allowlist, so the model is told the shape of the tools that already exist.
+And the planner refused a step that did not restate the objective, which a
+small model frequently omits when it has named the tool and its arguments; a
+step may now leave the objective out and inherit the one it was asked about,
+and the plan says which of the two happened so an operator can see that the
+wording was derived rather than proposed.
+
+`src/real-model-planner.mjs` now runs the governed planner against a real
+model on IPv4 loopback and lets the answer be wrong. The model is pinned by
+the digest the operator's own server reports, and the digest is read again
+after the call, so a model swapped mid-run fails the run rather than passing
+it. The model proposes; the registry validates the tool and its input, the
+tool runs behind the verifier, and the objective verifier owns the verdict.
+The mission is one mission: the canonical id, the mission's own ledger
+opened and reserved before the model is asked anything, the gateway settling
+that ledger, the two books joined by `reconcileMissionCost` in integer
+micro-USD, and every audit event carrying the mission id on the chain's
+first-class column. The mission is one arithmetic sum on purpose, because a
+bigger mission would show off the model rather than show that it can drive
+the runtime.
+
+The recorded run on the development host used `qwen2.5:1.5b` (digest
+`65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b`): the
+planner proposed `math.sum` with `{values: [12, 25, 8, -5]}`, the receipt
+verified with output `{sum: 40}`, the objective verifier returned
+`verified`, the books joined at 0 == 0 micro-USD because a local model costs
+compute rather than provider money, and the audit chain recomputed with two
+entries. The release gate records the check as
+`governed-planner-runs-a-real-local-model` and reports it as skipped unless
+the operator sets `ETERNYX_LOCAL_MODEL=1`,
+`ETERNYX_ACCEPT_REAL_MODEL=I_CONFIRM_OFFLINE_REAL_MODEL_RUN` and
+`ETERNYX_MODEL`.
+
+The documented detail is in `docs/real-model-planner.md`.
+
+What this does not close: a local model on loopback is not a hosted model, so
+no cloud provider, public network, quota, rate limit, provider failure mode
+or model drift is exercised here; the run does not prove the runtime
+survives a provider outage or a refusal instead of an answer; the mission is
+a single sum, so nothing shows that a real model can plan a multi-step
+graph, recover from a failed step or honour a stopping rule it did not
+invent; the digest pins the weights but does not verify their integrity or
+provenance; the tools are still the deterministic local tools, so no real
+side effect has been caused by anything a model said; and the gate leg is
+skipped by default, so CI never exercises a real model — the evidence is the
+recorded run, not a green pipeline.

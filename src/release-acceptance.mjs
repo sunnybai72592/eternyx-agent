@@ -23,6 +23,7 @@ import {rehearseMissionBackup} from './mission-backup-rehearsal.mjs';
 import {measureReleasePerformance} from './release-performance.mjs';
 import {acceptWebBoundary} from './web-acceptance.mjs';
 import {runLocalModelAcceptance} from './local-model-acceptance.mjs';
+import {runRealModelPlanner} from './real-model-planner.mjs';
 import {openDurableScheduler} from './durable-scheduler.mjs';
 import {openAgentMissionLedger} from './agent-mission-ledger.mjs';
 import {runMission} from './mission-runner.mjs';
@@ -63,7 +64,7 @@ import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url));
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
- let queue=null,server=null,checks=[],modelEvaluated=false;
+ let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false;
  const pass=(id,start)=>checks.push({id,state:'passed',durationMs:Math.round(performance.now()-start)});
  const start=()=>performance.now();
  try{
@@ -1462,6 +1463,35 @@ export async function acceptLocalRelease(){
      pass('local-model-synthetic-acceptance',t);
     }
    }
-   return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,hostedExecutionVerified:false,productionReady:false,externalActions:false};
+   t=start();{
+    // The governed planner, driven by a real model.
+    //
+    // Every run of the planner so far was driven by a fixture, so the gates
+    // around it were proved and the model behind it was never asked
+    // anything. This leg asks a real model a real question: a local model on
+    // IPv4 loopback, pinned by the digest the server itself reports, is
+    // allowed to propose a step, and that step is then run behind the
+    // registry and judged by the verifier. The model's proposal is not
+    // trusted; the registry and the verifier decide. Without an operator's
+    // confirmation the leg is reported as skipped, never as passed, and it
+    // never claims that a hosted model, a public network or an external
+    // action was exercised.
+    const enabled=process.env.ETERNYX_LOCAL_MODEL==='1';
+    const confirmed=process.env.ETERNYX_ACCEPT_REAL_MODEL==='I_CONFIRM_OFFLINE_REAL_MODEL_RUN';
+    if(!enabled||!confirmed||!process.env.ETERNYX_MODEL)checks.push({id:'governed-planner-runs-a-real-local-model',state:'skipped',reason:'An operator must confirm the offline real model run'});
+    else{
+     const report=await runRealModelPlanner({model:process.env.ETERNYX_MODEL,confirmed:true});
+     if(!report.passed)assert.fail('the real model planner run failed: '+JSON.stringify(report.stages));
+     // The model answered and the verifier agreed.
+     assert.equal(report.verification,'verified');
+     // A local model is not a hosted provider, and the report says so.
+     assert.equal(report.hostedModelUsed,false);
+     assert.equal(report.externalActions,false);
+     modelEvaluated=true;
+     realModelEvaluated=true;
+     pass('governed-planner-runs-a-real-local-model',t);
+    }
+   }
+   return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,productionReady:false,externalActions:false};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}
 }

@@ -557,3 +557,29 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   consensus for a mission id, does not make the id an authority, does not
   change what a mission may do, and does not detect a shared error in both
   books.
+
+- **The governed planner, driven by a real model.** The planner had only
+  ever been driven by a fixture, so the runtime could govern a model it had
+  never actually asked anything. Two real blockers were found by putting a
+  real model behind it — the planner did not tell the model the shape of the
+  tools it may use, and it refused a step that did not restate the objective
+  — and both belonged to the runtime rather than to the model. The planner
+  payload now carries the registry's own tool catalog, filtered to the
+  operator's allowlist, and a step may omit the objective and inherit the
+  one it was asked about, with the plan saying which happened.
+  `src/real-model-planner.mjs` runs the planner against a real model on IPv4
+  loopback, pinned by the digest the server reports before and after the
+  call, and lets the answer be wrong: the model proposes, the registry
+  validates, the verifier judges, and the mission's ledger, gateway spend and
+  audit entries are all joined under the canonical mission id. The recorded
+  run used `qwen2.5:1.5b` (digest `65ec06548149b04c096a120e4a6da9d4017ea809c91734ea5631e89f96ddc57b`):
+  the planner proposed `math.sum` with `{values: [12, 25, 8, -5]}`, the
+  receipt verified with output `{sum: 40}`, the objective verifier returned
+  `verified`, the books joined exactly at 0 == 0 micro-USD, and the audit
+  chain recomputed. The release gate records the check as
+  `governed-planner-runs-a-real-local-model` and skips it unless the
+  operator sets `ETERNYX_LOCAL_MODEL=1`,
+  `ETERNYX_ACCEPT_REAL_MODEL=I_CONFIRM_OFFLINE_REAL_MODEL_RUN` and
+  `ETERNYX_MODEL`. This was a loopback run against a local model server: no
+  hosted provider, no public network and no external action was exercised,
+  and the report says so.
