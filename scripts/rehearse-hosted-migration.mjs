@@ -32,19 +32,19 @@ export function rehearse({keep=false}={}){
     // The cross-host lease contract must hold on the generated migration,
     // not only on the candidate file it was generated from.
     psqlRun(join(root,'db','hosted-lease-acceptance.sql'));
-    const applied=query("SELECT count(*) FROM pg_namespace WHERE nspname IN ('eternyx_agent_supervised','eternyx_agent_account','eternyx_agent_lease')");
-    if(applied!=='3')throw Error('PREFLIGHT_SCHEMA_COUNT_'+applied);
+    const applied=query("SELECT count(*) FROM pg_namespace WHERE nspname IN ('eternyx_agent_supervised','eternyx_agent_account','eternyx_agent_lease','eternyx_agent_tenant')");
+    if(applied!=='4')throw Error('PREFLIGHT_SCHEMA_COUNT_'+applied);
     const slots=query('SELECT count(*) FROM eternyx_agent_supervised.slots');
     if(slots!=='2')throw Error('PREFLIGHT_SLOT_COUNT_'+slots);
     const rollbacks=readdirSync(join(root,'supabase','rollback')).filter(f=>f.endsWith('.sql')).sort().reverse();
     for(const file of rollbacks)psqlRun(join(root,'supabase','rollback',file));
-    const remaining=query("SELECT count(*) FROM pg_namespace WHERE nspname IN ('eternyx_agent_supervised','eternyx_agent_account','eternyx_agent_lease')");
+    const remaining=query("SELECT count(*) FROM pg_namespace WHERE nspname IN ('eternyx_agent_supervised','eternyx_agent_account','eternyx_agent_lease','eternyx_agent_tenant')");
     if(remaining!=='0')throw Error('ROLLBACK_LEFT_SCHEMA');
     for(const file of migrations)psqlRun(join(root,'supabase','migrations',file));
     psqlRun(join(root,'db','hosted-preflight.sql'));
-    const reapplied=query("SELECT count(*) FROM pg_namespace WHERE nspname IN ('eternyx_agent_supervised','eternyx_agent_account','eternyx_agent_lease')");
-    if(reapplied!=='3')throw Error('REAPPLY_SCHEMA_COUNT_'+reapplied);
-    const leaked=query("SELECT count(*) FROM pg_roles r WHERE r.rolname IN ('anon','authenticated','service_role') AND (has_schema_privilege(r.rolname,'eternyx_agent_supervised','USAGE') OR has_schema_privilege(r.rolname,'eternyx_agent_account','USAGE') OR has_schema_privilege(r.rolname,'eternyx_agent_lease','USAGE'))");
+    const reapplied=query("SELECT count(*) FROM pg_namespace WHERE nspname IN ('eternyx_agent_supervised','eternyx_agent_account','eternyx_agent_lease','eternyx_agent_tenant')");
+    if(reapplied!=='4')throw Error('REAPPLY_SCHEMA_COUNT_'+reapplied);
+    const leaked=query("SELECT count(*) FROM pg_roles r WHERE r.rolname IN ('anon','authenticated','service_role') AND (has_schema_privilege(r.rolname,'eternyx_agent_supervised','USAGE') OR has_schema_privilege(r.rolname,'eternyx_agent_account','USAGE') OR has_schema_privilege(r.rolname,'eternyx_agent_lease','USAGE') OR has_schema_privilege(r.rolname,'eternyx_agent_tenant','USAGE'))");
     if(leaked!=='0')throw Error('PREFLIGHT_LEAK');
     return {status:'passed',migrations:migrations.length,rollbacks:rollbacks.length};
   }catch(e){return {status:'failed',error:e.message,detail:String(e.stderr||'')};}

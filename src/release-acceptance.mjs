@@ -48,6 +48,8 @@ import {probeModelBoundaries,MODEL_BOUNDARIES} from './model-boundary.mjs';
 import {createGovernedPlanner,createJsonTransportAdapter} from './governed-planner.mjs';
 import {runAdaptiveSuite,carrierFor} from './adaptive-adversary.mjs';
 import {openAuditChain} from './audit-chain.mjs';
+import {openHostedKeyRing,parseHostedConnection,planTenantIsolation,resolveHostedConfiguration,hostedReadinessReport} from './hosted-topology.mjs';
+import {rehearseTopology} from '../scripts/rehearse-hosted-topology.mjs';
 import {openCostLedger} from './cost-ledger.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {createPrincipalAuthority} from './principal.mjs';
@@ -1063,8 +1065,54 @@ export async function acceptLocalRelease(){
     if(rehearsal.status==='skipped')checks.push({id:'hosted-migration-apply-rollback-reapply',state:'skipped',reason:rehearsal.reason});
     else pass('hosted-migration-apply-rollback-reapply',t);
    }
-   t=start();{
-    // A crash during a write must never leave a partial record behind. Every
+    t=start();{
+     // The production topology. The hosted story has to answer four
+     // operational questions: what the connection is, how tenants are
+     // separated, whether a credential can be taken back, and what was
+     // actually verified. The gate proves the first three are enforced and
+     // that the fourth is reported honestly: the hosted leg is never claimed
+     // as verified from a local rehearsal.
+     assert.throws(()=>parseHostedConnection('postgres://user:secret@db.example.test:5432/agent'),/HOSTED_CONNECTION_NO_TRANSPORT_SECURITY/);
+     assert.throws(()=>parseHostedConnection('postgres://user:secret@localhost:5432/agent?sslmode=require'),/HOSTED_CONNECTION_LOCAL/);
+     const connection=parseHostedConnection('postgres://agent:SI_SECRET_RELEASE_GATE_4ZQ8M2@db.example.test:5432/agent_db?sslmode=verify-full');
+     assert.equal(connection.tls,'verify-full');
+     assert.equal(JSON.stringify(connection).includes('SI_SECRET_RELEASE_GATE_4ZQ8M2'),false);
+     const configuration=resolveHostedConfiguration({ETERNYX_HOSTED_DATABASE_URL:'postgres://agent:SI_SECRET_RELEASE_GATE_4ZQ8M2@db.example.test:5432/agent_db?sslmode=require',ETERNYX_HOSTED_PROJECT_REF:'devnstkszrtftfvcunwo'});
+     assert.equal(configuration.projectRef,'devnstkszrtftfvcunwo');
+     // The tenant plan is the contract the candidate SQL has to satisfy.
+     const tenantPlan=planTenantIsolation([{tenantId:'11111111-1111-4111-8111-111111111111',slug:'acme'},{tenantId:'22222222-2222-4222-8222-222222222222',slug:'globex'}]);
+     assert.equal(tenantPlan.tenants.length,2);
+     assert.equal(tenantPlan.policy,'tenant_isolation');
+     assert.throws(()=>planTenantIsolation([{tenantId:'11111111-1111-4111-8111-111111111111',slug:'acme'},{tenantId:'11111111-1111-4111-8111-111111111111',slug:'other'}]),/TENANT_DUPLICATE/);
+     // A credential can be rotated and revoked, and both take effect at once.
+     const ring=openHostedKeyRing(join(dir,'key-ring.sqlite'),{mode:'offline-rehearsal',key:randomBytesSecret(48)});
+     try{
+      const issued=ring.issue('release-operator');
+      assert.equal(ring.verify(issued.token).valid,true);
+      const rotated=ring.rotate(issued.id);
+      assert.equal(rotated.version,2);
+      assert.throws(()=>ring.verify(issued.token),/CREDENTIAL_SUPERSEDED/);
+      ring.revoke(issued.id,'operator-revoked');
+      assert.throws(()=>ring.verify(rotated.token),/CREDENTIAL_REVOKED/);
+      assert.equal(ring.verifyChain().valid,true);
+     }finally{ring.close();}
+     // The readiness report says the hosted leg is unverified, because it was.
+     const readiness=hostedReadinessReport({configuration,tenantPlan,keyRing:null});
+     assert.equal(readiness.hostedVerified,false);
+     assert.equal(readiness.checks.find(c=>c.id==='hosted-deployment').state,'unverified');
+     // And the tenant separation is proved against a real PostgreSQL, on a
+     // disposable instance, never on a hosted project.
+     const topology=rehearseTopology();
+     if(topology.status==='failed')assert.fail('hosted topology rehearsal failed: '+topology.error+' '+(topology.detail||''));
+     if(topology.status==='skipped')checks.push({id:'hosted-topology-tenant-separation',state:'skipped',reason:topology.reason});
+     else{
+      assert.equal(topology.hostedVerified,false);
+      assert.equal(topology.separation,'row-level-security');
+      pass('hosted-topology-tenant-separation',t);
+     }
+    }
+    t=start();{
+     // A crash during a write must never leave a partial record behind. Every
     // durable store is killed mid transaction and must roll the torn change
     // back while keeping the committed state readable.
     const drill=await runRecoveryDrill();
