@@ -55,6 +55,7 @@ import {createMeasurementLoop,openMeasurementLoop} from './measurement-loop.mjs'
 import {openHostedKeyRing,parseHostedConnection,planTenantIsolation,resolveHostedConfiguration,hostedReadinessReport} from './hosted-topology.mjs';
 import {rehearseTopology} from '../scripts/rehearse-hosted-topology.mjs';
 import {openCostLedger} from './cost-ledger.mjs';
+import {scopeFromPrincipal,reconcileMissionCost} from './mission-identity.mjs';
 import {DatabaseSync} from 'node:sqlite';
 import {createPrincipalAuthority} from './principal.mjs';
 import {randomBytes as randomBytesSecret} from 'node:crypto';
@@ -1193,7 +1194,7 @@ export async function acceptLocalRelease(){
      assert.equal(mission.state,'passed');
      assert.equal(mission.acceptance.passed,true);
      assert.equal(mission.drill.passed,true);
-     assert.equal(mission.acceptance.stages.length,6);
+     assert.equal(mission.acceptance.stages.length,7);
      assert.equal(mission.drill.checks.length,5);
      for(const stage of mission.acceptance.stages)assert.equal(stage.state,'passed',JSON.stringify(stage));
      for(const check of mission.drill.checks)assert.equal(check.state,'passed',JSON.stringify(check));
@@ -1201,6 +1202,14 @@ export async function acceptLocalRelease(){
      // did, so the boundary is not deaf.
      assert.equal(mission.acceptance.evidence.modelSawHostile,false);
      assert.equal(mission.acceptance.evidence.modelSawOrdinary,true);
+     // One mission, one identity, one ledger: the gateway's money and the
+     // mission's books agree exactly, and another mission's call did not
+     // land in them.
+     const joined=mission.acceptance.stages[4].detail;
+     assert.equal(joined.missionId,mission.acceptance.evidence.missionId);
+     assert.equal(joined.ledgerSettledMicro,joined.gatewaySpentMicro);
+     assert.equal(joined.differenceMicro,0);
+     assert.equal(joined.otherMissionSpentMicro,250);
      // The killed mission kept its checkpoints and the rest ran exactly once.
      assert.deepEqual(mission.drill.checks[1].detail.checkpoints,['a']);
      assert.equal(mission.drill.checks[2].detail.repeatedThreadId,mission.drill.checks[2].detail.firstThreadId);
@@ -1208,6 +1217,76 @@ export async function acceptLocalRelease(){
      assert.equal(mission.hostedVerified,false);
      assert.equal(mission.externalActions,false);
      pass('end-to-end-mission-acceptance-and-recovery-drill',t);
+    }
+   t=start();{
+     // One mission, one identity, one ledger.
+     //
+     // Every subsystem below was correct on its own, and none of them could
+     // be joined back to the same mission: the scope was a caller-supplied
+     // label, the gateway's money had no mission, the ledger had one, and the
+     // audit chain carried a mission id only as a convention inside a
+     // free-form payload. This block proves the join itself.
+     const wdir=join(dir,'unification');
+     mkdirSync(wdir,{recursive:true});
+     const wscope={actor:'release-operator',tenant:'local'};
+     const wkey=randomBytes(48);
+     // The scope comes from a verified principal, never from a label.
+     const wauthority=createPrincipalAuthority({key:wkey});
+     const wtoken=wauthority.issue({sub:wscope.actor,tenant:wscope.tenant,role:'operator',ttlMs:600000});
+     const wprincipal=wauthority.verify(wtoken.token);
+     const wderived=scopeFromPrincipal(wprincipal);
+     assert.deepEqual(wderived,{actor:wscope.actor,tenant:wscope.tenant});
+     // The queue's objective id is the canonical mission id.
+     const wstore=openObjectiveQueue(join(wdir,'queue.sqlite'),{mode:'local-rehearsal'});
+     const wq=wstore.scope(wderived);
+     const wsubmitted=wq.submit({eventId:'unification-objective',priority:1,graph:{objective:'Unified total',tasks:[{id:'a',tool:'math.sum',input:{values:[2,3]},dependsOn:[]}]}});
+     assert.equal(wsubmitted.missionId,wsubmitted.id);
+     wq.approve({id:wsubmitted.id,reviewHash:wsubmitted.reviewHash,confirmation:'APPROVE '+wsubmitted.reviewHash});
+     assert.equal((await wq.dispatchNext()).state,'completed');
+     wstore.close();
+     // The mission's books are opened before any money is spent.
+     const wledger=openCostLedger(join(wdir,'ledger.sqlite'),{});
+     wledger.openMission(wderived,'mission-unification',10000);
+     wledger.reserve(wderived,'mission-unification',10000);
+     wledger.openMission(wderived,'other-mission',10000);
+     wledger.reserve(wderived,'other-mission',10000);
+     // The gateway settles the mission's ledger itself.
+     const wgateway=openInferenceGateway(join(wdir,'gateway.sqlite'),{mode:'offline-review',scope:wderived,ledger:wledger});
+     wgateway.registerTransport({id:'unification-fixture',provider:'fixture',model:'unification-fixture-v1',digest:'d'.repeat(64),locality:'local',costMicroUsd:250,adapter:{complete:async()=>({text:'ok',toolCalls:[],usage:{promptTokens:1,completionTokens:1,totalTokens:2}})}});
+     wgateway.route('planning','unification-fixture');
+     await wgateway.complete({purpose:'planning',sensitivity:'internal',payload:{a:1},maxTokens:64,callCostMicroUsd:250,missionId:'mission-unification'});
+     await wgateway.complete({purpose:'planning',sensitivity:'internal',payload:{a:2},maxTokens:64,callCostMicroUsd:250,missionId:'other-mission'});
+     const wreport=reconcileMissionCost({ledger:wledger,gateway:wgateway,scope:wderived,missionId:'mission-unification'});
+     assert.equal(wreport.reconciled,true);
+     assert.equal(wreport.ledgerSettledMicro,250);
+     assert.equal(wreport.gatewaySpentMicro,250);
+     assert.equal(wreport.differenceMicro,0);
+     // Another mission's money is in the tenant's total and not in this
+     // mission's books: the join is by mission, not by tenant.
+     assert.equal(wgateway.missionSpend('mission-unification'),250);
+     assert.equal(wgateway.missionSpend('other-mission'),250);
+     assert.equal(wgateway.status().spentMicro,500);
+     assert.equal(wledger.totals(wderived).spentMicro,500);
+     // A mission that cannot pay is refused rather than spent.
+     wledger.openMission(wderived,'unpaid-mission',1000);
+     wledger.reserve(wderived,'unpaid-mission',1000);
+     wledger.charge(wderived,'unpaid-mission',1000);
+     await assert.rejects(()=>wgateway.complete({purpose:'planning',sensitivity:'internal',payload:{a:3},maxTokens:64,callCostMicroUsd:250,missionId:'unpaid-mission'}),/MISSION_LEDGER_DENIED/);
+     // The audit chain carries the mission id on its own column, and the
+     // entries of a mission are a query rather than a convention.
+     const waudit=openAuditChain(join(wdir,'audit.sqlite'),{key:wkey});
+     waudit.append(wderived,'mission.accepted',{objectiveId:wsubmitted.id},{missionId:'mission-unification'});
+     waudit.append(wderived,'mission.finished',{objectiveId:wsubmitted.id});
+     const wentries=waudit.missionEntries('mission-unification');
+     assert.equal(wentries.length,1);
+     assert.equal(wentries[0].missionId,'mission-unification');
+     assert.equal(wentries[0].actor,wscope.actor);
+     assert.equal(waudit.verify().valid,true);
+     waudit.close();
+     wgateway.close();
+     wledger.close();
+     wauthority.close();
+     pass('one-mission-one-identity-one-ledger',t);
     }
    t=start();{
      // The subsystems report their own numbers.

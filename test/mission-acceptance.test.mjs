@@ -28,6 +28,7 @@ test('a mission is accepted end to end, through every subsystem it touches', asy
       'supervised-durable-execution',
       'model-boundary-registry',
       'governed-planner-and-verifier',
+      'one-mission-one-identity-one-ledger',
       'audit-chain-recomputes',
       'observability-measures-and-closes'
     ]);
@@ -37,8 +38,17 @@ test('a mission is accepted end to end, through every subsystem it touches', asy
     assert.equal(report.evidence.objectiveId !== null, true);
     assert.equal(report.stages[1].detail.tasks.join(','), 'ledger-a,ledger-b');
     assert.equal(report.stages[3].detail.verification, 'verified');
-    assert.equal(report.stages[4].detail.events.includes('mission.finished'), true);
-    assert.equal(report.stages[5].detail.budgets['mission.success-rate'], 'within-objective');
+    assert.equal(report.stages[5].detail.events.includes('mission.finished'), true);
+    assert.equal(report.stages[6].detail.budgets['mission.success-rate'], 'within-objective');
+    // The mission is one identity, one id and one ledger: the gateway's money
+    // and the mission's books agree to the micro-dollar, and another
+    // mission's call did not land in them.
+    const joined = report.stages[4].detail;
+    assert.equal(joined.missionId, report.evidence.missionId);
+    assert.equal(joined.ledgerSettledMicro, joined.gatewaySpentMicro);
+    assert.equal(joined.differenceMicro, 0);
+    assert.ok(joined.gatewaySpentMicro > 0);
+    assert.equal(joined.otherMissionSpentMicro, 250);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -49,7 +59,9 @@ test('the planner is behind the gateway and the hostile observation never reache
     assert.equal(report.passed, true);
     // The planner is a routed, costed, recorded model call.
     assert.ok(report.evidence.gatewayCalls >= 2);
-    assert.equal(report.evidence.spentMicro, 0);
+    // The fixture transport declares a real price, so the mission's money is
+    // accounted rather than being a column of zeroes.
+    assert.equal(report.evidence.spentMicro, 500);
     // The hostile observation was withheld and the ordinary one was admitted:
     // withholding is not deafness.
     assert.equal(report.evidence.modelSawHostile, false);

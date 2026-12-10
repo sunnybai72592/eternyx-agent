@@ -532,3 +532,28 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   the loop, that the loop is fenced or single-owner, that a failed sweep is
   linked to the stale objectives it caused, or that the cost ledger's own
   integrity is measured.
+
+- **One mission, one identity, one ledger.** The subsystems were each proved
+  on their own and could not be joined back to the same mission: identity was
+  re-derived by hand in three modules while everything else trusted a
+  caller's label, the durable queue, the governed contract, the cost ledger,
+  the gateway and the audit chain each named the same work differently, the
+  audit chain had no mission column at all, and a gateway call could spend
+  money that appeared in no mission's books. There is now one derivation of
+  scope from a verified principal, one canonical mission id carried by the
+  queue, the planner, the gateway and the audit chain, an audit chain at
+  schema 2 whose entries carry the mission on a first-class column that is
+  part of the committed digest while a chain written under schema 1 still
+  verifies, and a gateway that settles the mission's ledger itself and
+  refuses a call whose mission cannot pay. The two books are joined by
+  `reconcileMissionCost`, which reports a mission as reconciled only when
+  the ledger and the gateway agree exactly in integer micro-USD and never
+  reports a mission that was never opened as reconciled. The mission
+  acceptance carries it end to end and proves the join by making it
+  falsifiable: another mission's call is money the tenant spent and this
+  mission did not, so the two would be indistinguishable if the join were by
+  tenant rather than by mission. The release gate records the check as
+  `one-mission-one-identity-one-ledger`. It does not provide a cross-host
+  consensus for a mission id, does not make the id an authority, does not
+  change what a mission may do, and does not detect a shared error in both
+  books.
