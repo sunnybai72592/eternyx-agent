@@ -1,0 +1,61 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {setImmediate as tick} from 'node:timers/promises';
+import {createModelRouter} from '../src/model-router.mjs';
+const request={system:'Test only',objective:'Synthetic request'};
+const make=(generate,options={})=>createModelRouter({mode:'local-rehearsal',providers:[{id:'local',adapter:{generate},maxActive:1}],routes:{planning:'local'},maxActive:1,maxDurationMs:25,...options});
+test('router rejects invalid deadlines',()=>{
+ for(const maxDurationMs of [0,-1,NaN,Infinity,300001,1.5,'25'])assert.throws(()=>make(async()=>'ok',{maxDurationMs}),/INVALID_ROUTER_CONFIG/);
+});
+test('deadline is charged and both concurrency slots stay held until real settlement',async()=>{
+ let finish,calls=0;
+ const router=make(()=>{calls++;return calls===1?new Promise(resolve=>{finish=resolve;}):Promise.resolve('ok');});
+ const adapter=router.adapter('planning');
+ await assert.rejects(adapter.generate(request),/ROUTED_MODEL_TIMEOUT/);
+ assert.equal(router.status().active,1);
+ assert.equal(router.status().providers[0].active,1);
+ assert.equal(router.status().calls,1);
+ assert.equal(router.status().timeouts,1);
+ assert.equal(router.status().providers[0].failures,1);
+ await assert.rejects(adapter.generate(request),/MODEL_ROUTER_BUSY/);
+ assert.equal(calls,1);
+ finish('late answer');
+ await tick();
+ assert.equal(router.status().active,0);
+ assert.equal(await adapter.generate(request),'ok');
+ assert.equal(router.status().calls,2);
+ router.close();
+});
+test('a late adapter rejection cannot cause an unhandled rejection or a double charge',async()=>{
+ let fail;
+ const router=make(()=>new Promise((_,reject)=>{fail=reject;}));
+ await assert.rejects(router.adapter('planning').generate(request),/ROUTED_MODEL_TIMEOUT/);
+ fail(Error('late rejection'));
+ await tick();
+ const s=router.status();
+ assert.equal(s.active,0);
+ assert.equal(s.providers[0].failures,1);
+ assert.equal(s.calls,1);
+ router.close();
+});
+test('ordinary provider failures and successful inference clear their deadline',async()=>{
+ const ok=make(async()=>'valid');
+ assert.equal(await ok.adapter('planning').generate(request),'valid');
+ assert.equal(ok.status().active,0);
+ assert.equal(ok.status().timeouts,0);
+ ok.close();
+ const bad=make(()=>{throw Error('adapter failure');});
+ await assert.rejects(bad.adapter('planning').generate(request),/ROUTED_MODEL_FAILED/);
+ assert.equal(bad.status().active,0);
+ assert.equal(bad.status().timeouts,0);
+ bad.close();
+});
+test('closing the router before dispatch prevents a queued provider call',async()=>{
+ let calls=0;
+ const router=make(async()=>{calls++;return 'unexpected';});
+ const promise=router.adapter('planning').generate(request);
+ router.close();
+ await assert.rejects(promise,/ROUTED_MODEL_FAILED/);
+ assert.equal(calls,0);
+ assert.equal(router.status().active,0);
+});
