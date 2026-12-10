@@ -36,6 +36,7 @@
     "autonomy": "node src/autonomy-cli.mjs",
     "execution": "node src/execution-cli.mjs",
     "migrate:hosted": "node scripts/build-hosted-migration.mjs",
-    "rehearse:hosted": "node scripts/rehearse-hosted-migration.mjs"
+    "rehearse:hosted": "node scripts/rehearse-hosted-migration.mjs",
+    "gateway": "node src/inference-gateway-cli.mjs"
   }
 }
