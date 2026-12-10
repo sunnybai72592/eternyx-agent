@@ -102,6 +102,7 @@ export function createOpenAICompatibleTransport({
             } catch { finish('INVALID_MODEL_RESPONSE'); return; }
             if(parsed?.error || !Array.isArray(parsed?.choices) || parsed.choices.length!==1) { finish('INVALID_MODEL_RESPONSE'); return; }
             const choice = parsed.choices[0];
+            if(!choice || typeof choice!=='object' || Array.isArray(choice)) { finish('INVALID_MODEL_RESPONSE'); return; }
             if(choice.finish_reason!==undefined && !['stop','tool_calls'].includes(choice.finish_reason)) { finish('INVALID_MODEL_RESPONSE'); return; }
             const message = choice?.message;
             if (!message || message.role !== 'assistant') { finish('INVALID_MODEL_RESPONSE'); return; }
