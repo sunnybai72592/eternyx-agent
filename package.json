@@ -37,6 +37,7 @@
     "execution": "node src/execution-cli.mjs",
     "migrate:hosted": "node scripts/build-hosted-migration.mjs",
     "rehearse:hosted": "node scripts/rehearse-hosted-migration.mjs",
-    "gateway": "node src/inference-gateway-cli.mjs"
+    "gateway": "node src/inference-gateway-cli.mjs",
+    "capability": "node src/capability-registry-cli.mjs"
   }
 }
