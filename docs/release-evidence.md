@@ -631,3 +631,29 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   which stays false: two processes on one filesystem are not a hosted
   platform, and no network partition, clock skew, database failover or
   PostgreSQL row-level security was exercised.
+  The objectives were declared, derived from the subsystems that own their
+  facts and given a freshness rule, but nothing ever ran the measurement
+  loop on a schedule, so the objectives went stale the moment nobody was
+  watching.
+  `src/observability-collector.mjs` is a supervised, fenced writer: it
+  claims a collector work item in the hosted execution store under a
+  verified principal, so the tenant of the collector is the tenant the
+  principal signed; it renews the lease before every sweep, and a collector
+  whose renewal failed has been fenced out and stops writing rather than
+  writing one last measurement from the past; it measures through the
+  system telemetry and records exactly what was derived, never a
+  placeholder for an objective it could not measure; and every measurement
+  it writes is stamped with the host, the work item and the fence that
+  wrote it. A continuity audit reads those stamps back and reports a
+  measurement whose fence is lower than the fence already recorded at
+  that moment, and it never deletes the stale measurement, because that
+  write is evidence that the fencing failed.
+  `src/observability.mjs` gained an additive `includeDetail` option on
+  `measurements()` and an `objectives()` accessor, so the audit reads the
+  objectives from the store's own contract and asks for the detail
+  explicitly. The release gate records the check as
+  `a-supervised-collector-keeps-the-objectives-current`. The collector
+  runs as a process on one machine against one filesystem: it is not
+  installed as a service, nothing restarts it, it is not deployed on more
+  than one host, and the audit is read on demand rather than watched
+  continuously.

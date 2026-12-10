@@ -127,16 +127,29 @@ export function openObservability(path, { mode = 'offline-rehearsal', scope = { 
     });
   }
 
-  function measurements(sloId, { windowMs, limit = 1000 } = {}) {
+  // The measurements recorded against one objective.
+  //
+  // The detail is opt-in. It is a JSON document that may name the writer
+  // that produced the measurement, and a caller that wants to audit who
+  // wrote what asks for it explicitly rather than being handed a parsed
+  // object it never asked for.
+  function measurements(sloId, { windowMs, limit = 1000, includeDetail = false } = {}) {
     const slo = sloById(sloId);
     const win = windowMs ?? slo.windowMs;
     if (!integer(win, 1000, 604800000)) deny('INVALID_MEASUREMENT_WINDOW');
     if (!integer(limit, 1, 10000)) deny('INVALID_MEASUREMENT_LIMIT');
     return tx(() => {
-      const rows = db.prepare('SELECT seq,at,slo_id,value,ok FROM measurements WHERE slo_id=? AND at>=? ORDER BY at DESC LIMIT ?').all(slo.id, now() - win, limit);
-      return rows.map(r => ({ ...r, ok: r.ok === 1 }));
+      const rows = db.prepare('SELECT seq,at,slo_id,value,ok' + (includeDetail ? ',detail' : '') + ' FROM measurements WHERE slo_id=? AND at>=? ORDER BY at DESC LIMIT ?').all(slo.id, now() - win, limit);
+      return rows.map(r => ({ ...r, ok: r.ok === 1, ...(includeDetail ? { detail: parseDetail(r.detail) } : {}) }));
     });
   }
+
+  function parseDetail(serialized) {
+    try { return JSON.parse(serialized); } catch { return null; }
+  }
+
+  // The objectives this store measures against.
+  function objectives() { return SLOS; }
 
   // The error budget and the burn rate.
   //
@@ -368,5 +381,5 @@ export function openObservability(path, { mode = 'offline-rehearsal', scope = { 
   }
 
   function close() { if (closed) return; db.close(); closed = true; }
-  return Object.freeze({ record, measurements, budget, alerts, declare, acknowledge, note, mitigate, resolve, incident, incidents, timeline, verify, report, close });
+  return Object.freeze({ record, measurements, objectives, budget, alerts, declare, acknowledge, note, mitigate, resolve, incident, incidents, timeline, verify, report, close });
 }
