@@ -3,6 +3,20 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { lstatSync } from 'node:fs';
 
+// This module is a transport, not a content boundary.
+//
+// It carries no content of its own: it applies locality, sensitivity, cost,
+// ceiling and ledger policy to a request and records the call. The content
+// in a request was screened by the module that built it.
+export const MODEL_BOUNDARY = Object.freeze({
+  id: 'inference-gateway.transport',
+  kind: 'transport',
+  screening: 'transport-policy',
+  delegates: null,
+  note: 'The gateway carries no content of its own; it applies transport policy.'
+});
+
+
 // The governed inference gateway.
 //
 // Everything above this module can already reason, remember, reflect and act

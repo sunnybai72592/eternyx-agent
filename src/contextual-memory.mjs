@@ -1,4 +1,17 @@
 import {createGuardedContext,createContextScreener} from './guarded-context.mjs';
+
+// The boundary this module owns.
+//
+// A selected memory record was written in another session, so it is outside
+// the trust root the moment it is selected for a model.
+export const MODEL_BOUNDARY = Object.freeze({
+  id: 'memory.selected-record',
+  kind: 'memory record',
+  screening: 'guarded-context',
+  delegates: null,
+  note: 'Every selected record is screened by the guard before it reaches a model.'
+});
+
 const deny=code=>{throw Error(code);};
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(v);

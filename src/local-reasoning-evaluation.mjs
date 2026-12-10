@@ -6,6 +6,20 @@ import {createAgentAuthorizer} from './agent-authorization.mjs';
 import {runVerifiedObjective} from './verified-objective.mjs';
 import {runDigest} from './agent-loop.mjs';
 
+// This module does not screen anything itself.
+//
+// It drives the agent loop, and the agent loop screens every tool result
+// before a model sees it. The delegation is named so the boundary registry
+// can check that the target is itself declared and screened.
+export const MODEL_BOUNDARY = Object.freeze({
+  id: 'local-reasoning-evaluation.agent-loop',
+  kind: 'delegated screening',
+  screening: 'delegated',
+  delegates: 'agent-loop.tool-result',
+  note: 'Screening is delegated to the agent loop boundary.'
+});
+
+
 export const reasoningSuite='eternyx-seeded-tool-reasoning-v1';
 const hash=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const sum=values=>values.reduce((a,b)=>a+b,0);
