@@ -174,22 +174,41 @@ export function toolResultMessage(call, output) {
 
 // Bounded immutable JSON snapshot of untrusted model output.
 export function snapshotTurn(turn) {
-  validateTurn(turn);
-  let nodes=0;
+  let nodes=0,bytes=0;
+  function charge(v){
+    bytes+=Buffer.byteLength(JSON.stringify(v),'utf8');
+    if(bytes>262144)deny('TOOL_ARGUMENT_LIMIT');
+  }
   function copy(v, depth=0) {
     if (++nodes>16384 || depth>16) deny('TOOL_ARGUMENT_LIMIT');
-    if (v===null || typeof v==='boolean') return v;
-    if (typeof v==='number' && Number.isFinite(v)) return v;
-    if (typeof v==='string' && bounded(v,65536)) return v;
-    if (Array.isArray(v) && v.length<=4096) return Object.freeze(v.map(x=>copy(x,depth+1)));
+    if (v===null || typeof v==='boolean' || (typeof v==='number' && Number.isFinite(v)) || bounded(v,65536)) {
+      charge(v);return v;
+    }
+    if (Array.isArray(v)) {
+      if(v.length>4096)deny('TOOL_ARGUMENT_LIMIT');
+      if(Reflect.ownKeys(v).length!==v.length+1)deny('INVALID_TOOL_ARGUMENTS');
+      const out=[];
+      for(let i=0;i<v.length;i++){
+        const d=Object.getOwnPropertyDescriptor(v,String(i));
+        if(!d||!Object.hasOwn(d,'value')||!d.enumerable)deny('INVALID_TOOL_ARGUMENTS');
+        out.push(copy(d.value,depth+1));
+      }
+      return Object.freeze(out);
+    }
     if (record(v)) {
-      const entries=Object.entries(v);
-      if(entries.length>256 || entries.some(([k])=>!bounded(k,256))) deny('TOOL_ARGUMENT_LIMIT');
-      return Object.freeze(Object.fromEntries(entries.map(([k,x])=>[k,copy(x,depth+1)])));
+      const keys=Reflect.ownKeys(v);
+      if(keys.length>256 || keys.some(k=>!bounded(k,256))) deny('TOOL_ARGUMENT_LIMIT');
+      return Object.freeze(Object.fromEntries(keys.map(k=>{
+        const d=Object.getOwnPropertyDescriptor(v,k);
+        if(!d||!Object.hasOwn(d,'value')||!d.enumerable)deny('INVALID_TOOL_ARGUMENTS');
+        charge(k);
+        return [k,copy(d.value,depth+1)];
+      })));
     }
     deny('INVALID_TOOL_ARGUMENTS');
   }
   const out=copy(turn);
+  validateTurn(out);
   if (Buffer.byteLength(JSON.stringify(out),'utf8')>262144) deny('TOOL_ARGUMENT_LIMIT');
   return out;
 }
