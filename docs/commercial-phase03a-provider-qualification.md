@@ -68,11 +68,71 @@ With the staging OpenRouter credential supplied to the operator process as
 `ETERNYX_STAGING_OPENROUTER_KEY`, run `node scripts/basic-staging-probe.mjs --staging`.
 This is a standalone operator command. It checks the public catalog first, then
 requests at most two completions from the pinned free model and provider per invocation.
-The only objective is `Sum [17,-4,9]`. The only executable call is that exact input
-to the local sum tool. The provider receives the synthetic objective, tool schema
+Choose one fixed synthetic case with the optional argument after `--staging`:
+
+| Case | Objective | Expected local result |
+| --- | --- | --- |
+| `sum` (default) | Sum `[17,-4,9]` | 22 |
+| `summary` | Summarize `[8,-3,8,0]` | Count 4, sum 13, minimum -3, maximum 8 |
+| `columns` | Total columns of `[[7,-4],[0,9],[-2,1]]` | Three rows, totals 5 and 6 |
+
+For example, run `node scripts/basic-staging-probe.mjs --staging columns`.
+Each invocation permits only its case's tool and exact inputs. The provider receives the synthetic objective, tool schema
 and verified tool result. A second call asks for the final JSON answer. Both
 responses must report zero cost and match the pinned identities. Null cost means
 the upstream cost is unknown. The command never retries. Inspect the provider's
 activity before repeating an ambiguous attempt. The printed report covers this
 one invocation. Shared quotas, production activation and customer traffic remain
 separate deployment work.
+
+### Offline review of the three Basic probe reports
+
+Save the JSON output of each staging invocation as UTF-8. Run
+`node scripts/basic-staging-review.mjs sum.json summary.json columns.json` to
+review the set. File order is arbitrary. You can supply fewer files to see
+which cases are missing. Exit code 0 means all three saved reports agree with
+the expected answers, independently checked local receipts and two reported zero
+costs per case. Exit code 1 indicates incomplete or inconsistent evidence and
+2 indicates unreadable or invalid input. Older reports without the verified
+answer return ANSWER_UNCONFIRMED if the other checks pass. Provider origin and
+billing require corroboration from the provider's own activity records.
+
+### Corroborate provider activity
+
+New probe reports record one OpenRouter generation ID per completion attempt.
+A missing ID stays null. With the staging key available, run
+`node scripts/basic-staging-review.mjs --activity sum.json summary.json columns.json`.
+After local review, this checks all six IDs for uniqueness before issuing up to
+six authenticated GET requests to the fixed OpenRouter generation metadata endpoint.
+Each record must match its submitted ID, the pinned model and provider, a completed
+tool-call or final-answer turn as appropriate, and numeric zero total cost.
+An unavailable or mismatched record stops the check. The command never replays
+inference. Metadata corroborates the submitted IDs and their costs; it cannot
+establish which prompt or local receipt produced them. Old reports remain
+readable offline but need independently captured IDs for activity review.
+
+### Run all three cases and check provider activity
+
+With the staging key in the operator environment, run
+`node scripts/basic-qualification-run.mjs --staging basic-run-001`.
+Supply a new directory under an existing private parent. The command runs the
+three fixed cases sequentially (at most six completions), saves each report,
+then performs up to six read-only generation lookups. It exits 0 only when all
+cases and metadata match. Exit 1 indicates an unsuccessful assessment, and 2
+indicates an invocation error or interruption. The run never retries inference.
+
+Each case gets a started marker before the probe. A marker without a case report
+means its dispatch outcome is unknown. Keep that directory and inspect provider
+activity before starting another run. A reused directory is rejected. For a
+metadata-only failure, run the existing activity reviewer on the three saved
+reports to repeat the lookups without repeating inference.
+
+The qualification runner also publishes a started record immediately before each
+completion request and a response record after reading its JSON. For example,
+`sum-attempt-1-response.json` preserves the returned generation ID and reported
+cost even if the process exits during the second request. A response record can
+describe a rejected response. Only the case report records objective verification.
+Missing or invalid IDs and costs stay null. A started record without a response
+leaves the outcome uncertain. Inspect provider activity before issuing another
+completion. These records address process interruption; host storage loss is
+outside their guarantee.

@@ -61,13 +61,20 @@ The only reachable model is a **local Ollama server on IPv4 loopback**, sending 
 
 The model may **propose** a tool call; the runtime decides whether it happens. `src/model-protocol.mjs` defines a provider-neutral envelope, `src/ollama-transport.mjs` and `src/openai-compatible-transport.mjs` carry it, `src/agent-authorization.mjs` turns each proposal into a one-use sentinel grant, and `src/agent-loop.mjs` runs propose → validate → authorize → execute → verify. Model output is untrusted data: it can never define a tool, widen its scope or decide that a call succeeded. The five deterministic local tools are the only things it can reach. See [model protocol](docs/model-protocol.md).
 
-With an enabled local model configured, the agent CLI can check an exact numerical objective end to end:
+With an enabled local model configured, the agent CLI can check an exact numerical or text objective end to end:
 
 ```sh
 npm run agent -- --verify --json 'Total columns [[3,1],[2,6]]'
 ```
 
-The supported requests are `Sum [integers]`, `Summarize [integers]`, and `Total columns [[integers], ...]`. The local runtime parses the entire request before inference, restricts the model to one call of the matching tool, verifies its receipt against the operator's original input, and requires the final answer to reproduce the complete compact JSON output. A correct guess without matching execution evidence or a wrong answer after a correct call exits unsuccessfully. Ordinary free-form requests retain their existing conversation-only completion semantics.
+Numerical requests support sums, summaries, column totals, and a sum or summary of verified column totals. Text requests accept JSON literals:
+
+| Request | Verified output |
+| --- | --- |
+| `Measure text "red blue"` | `{"characters":8,"words":2,"lines":1}` |
+| `Count occurrences ["red","red redwood RED"]` | `{"count":2}` |
+
+For occurrence counts, the first string is the literal query and the second is the source text. Matches are case-sensitive and non-overlapping. The entire objective is limited to 2,000 UTF-16 code units. The agent checks the exact input before authorizing a tool and checks its receipt and final compact JSON answer before marking the objective verified.
 
 ### Intelligence OS, engineering, enterprise and commerce
 
