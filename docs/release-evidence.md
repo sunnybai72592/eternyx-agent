@@ -347,3 +347,13 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   a planner can find the right sequence, or that the wall-clock budget is the
   right one. The planner in the gate is a fixed function: no model was
   consulted and the runtime does not yet choose what to do next.
+- The held-out self-improvement benchmark acceptance proves that a candidate
+  which regresses a case is held regardless of how many cases it won, that a
+  candidate which merely ties the baseline is not an improvement, that an
+  eligible candidate produces evidence the Phase B hypothesis gate accepts,
+  that the benchmark itself has no promotion path, that activation still
+  requires the exact manifest hash confirmation, and that a tampered report
+  does not verify. It does not prove that the eleven-case suite measures
+  reasoning quality, that the suite is secret from the candidate, or that a
+  candidate passing it is better on cost, latency or robustness. The suite is
+  fixed in source and the providers in the gate are fixtures.

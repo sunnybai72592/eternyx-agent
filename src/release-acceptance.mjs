@@ -39,6 +39,7 @@ import {openCapabilityRegistry} from './capability-registry.mjs';
 import {createSandbox} from './sandbox-tools.mjs';
 import {openObjectiveRuntime} from './objective-runtime.mjs';
 import {runObjective} from './long-horizon-runner.mjs';
+import {createEvolutionBenchmark,benchmarkCatalog,toPolicyProposal,verifyReport,BENCHMARK_CONSENT} from './evolution-benchmark.mjs';
 import {createPrincipalAuthority} from './principal.mjs';
 import {randomBytes as randomBytesSecret} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
@@ -615,6 +616,52 @@ export async function acceptLocalRelease(){
     runnerRuntime.close();
    }
    pass('long-horizon-objective-completes-across-restarts',t);
+   t=start();{
+    // The held-out benchmark. The gate proves the three properties that make
+    // a self-improvement claim checkable: a candidate that regresses is held
+    // no matter how many cases it won, an eligible candidate produces evidence
+    // that the Phase B gate accepts, and the benchmark itself has no way to
+    // promote anything.
+    const catalog=benchmarkCatalog();
+    const baselineAnswers=new Map(catalog.cases.map(c=>[c.prompt,c.expected]));
+    const baseline={id:'baseline',answer:p=>baselineAnswers.get(p)??null};
+    const caseByPrompt=p=>catalog.cases.find(c=>c.prompt===p);
+    // A candidate that fixes one case and breaks another.
+    const regressing={id:'regressing',answer:p=>{const c=caseByPrompt(p);if(c.id==='heldout-product')return '41';return c.expected??null;}};
+    const regress=createEvolutionBenchmark({baseline,candidate:regressing});
+    const regressReport=regress.run({consent:BENCHMARK_CONSENT});
+    assert.equal(regressReport.metrics.candidateWins,0);
+    assert.equal(regressReport.metrics.candidateLosses,1);
+    assert.equal(regressReport.verdict,'hold');
+    assert.equal(regressReport.verdictReason,'REGRESSION_DETECTED');
+    assert.throws(()=>toPolicyProposal(regressReport,{rule:'x'}),/BENCHMARK_NOT_ELIGIBLE/);
+    // The benchmark cannot promote: there is no promotion path in it.
+    assert.throws(()=>regress.promote(),/BENCHMARK_PROMOTION_LOCKED/);
+    // An eligible candidate produces evidence the Phase B gate accepts, and
+    // the gate is what decides, not the benchmark.
+    const failing={id:'baseline',answer:p=>{const c=caseByPrompt(p);if(c.id==='heldout-sum')throw Error('boom');return c.expected??null;}};
+    const improving={id:'improving',answer:p=>caseByPrompt(p).expected??null};
+    const eligible=createEvolutionBenchmark({baseline:failing,candidate:improving});
+    const eligibleReport=eligible.run({consent:BENCHMARK_CONSENT});
+    assert.equal(eligibleReport.verdict,'eligible');
+    assert.equal(eligibleReport.promoted,false);
+    assert.equal(verifyReport(eligibleReport).valid,true);
+    const store=openPolicyArtifacts(join(dir,'benchmark-policy.sqlite'),{mode:'offline-review',scope:{actor:'release-operator',tenant:'local'}});
+    try{
+     const proposed=store.propose(toPolicyProposal(eligibleReport,{rule:'prefer the exact arithmetic path'}));
+     assert.equal(proposed.gatePassed,true);
+     // Even then it is only a candidate until a human confirms the hash.
+     assert.equal(store.active('hypothesis.rule'),null);
+     assert.throws(()=>store.activate({id:proposed.id,reviewHash:proposed.reviewHash,confirmation:'APPROVE'}),/POLICY_APPROVAL_REQUIRED/);
+     store.activate({id:proposed.id,reviewHash:proposed.reviewHash,confirmation:'APPROVE '+proposed.reviewHash});
+     assert.equal(store.active('hypothesis.rule').version,proposed.version);
+     assert.equal(store.verify().valid,true);
+    }finally{store.close();}
+    // A tampered report does not verify.
+    const tampered={...eligibleReport,metrics:{...eligibleReport.metrics,candidateWins:99}};
+    assert.equal(verifyReport(tampered).valid,false);
+   }
+   pass('measured-self-improvement-with-no-regression',t);
    t=start();{
     // The supervised runtime runs the reviewed graph in a separate OS worker
     // process. A crash is ambiguous, so it interrupts, keeps the durable
