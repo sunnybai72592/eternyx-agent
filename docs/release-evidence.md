@@ -400,3 +400,16 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   ordinary-looking content cannot mislead a model, or that the screening
   itself cannot be bypassed by a caller that owns the context. The gate ran
   entirely offline against local rehearsal surfaces.
+- The model planner acceptance proves that the planner reaches the model only
+  through the governed inference gateway, that the plan it produces names the
+  routed transport and the cost the transport was registered with, that the
+  model call is on the record and the gateway chain still recomputes
+  afterwards, that a tool the operator did not allow stops the run instead of
+  being attempted, that a response which is not a plan is refused rather than
+  guessed at, that the planner has its own call bound, that a model-driven
+  run reaches a verdict owned by the verifier alone, and that a local model
+  can be bridged into the gateway through the transport adapter. It does not
+  prove that the model behind the transport is capable, that the plan it
+  proposes is a good plan, that the chosen transport is the right one, that
+  the screening of the receipts it reads is complete, or that a hosted model
+  was exercised. The gate ran entirely offline against a fixture transport.
