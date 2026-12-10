@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,readdirSync,readFileSync,mkdirSync,writeFileSync,existsSync} from 'node:fs';
+import {mkdtempSync,rmSync,readdirSync,readFileSync,mkdirSync,writeFileSync,existsSync,symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {performance} from 'node:perf_hooks';
@@ -36,6 +36,7 @@ import {openAutonomySupervisor} from './autonomy-supervisor.mjs';
 import {openHostedLease} from './hosted-lease.mjs';
 import {openInferenceGateway} from './inference-gateway.mjs';
 import {openCapabilityRegistry} from './capability-registry.mjs';
+import {createSandbox} from './sandbox-tools.mjs';
 import {createPrincipalAuthority} from './principal.mjs';
 import {randomBytes as randomBytesSecret} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
@@ -521,6 +522,40 @@ export async function acceptLocalRelease(){
     }finally{registry.close();}
    }
    pass('locked-capability-promotion-with-approval-record',t);
+   t=start();{
+    // The sandboxed tool surface. The tools that reach outside the process
+    // are built so that reaching outside is the normal case and escaping is
+    // the one that is refused. The gate proves the three properties that
+    // make that true: a path outside the root is refused, a symlink out of
+    // the root is refused even though its path is inside, and only an
+    // allowlisted program with allowlisted arguments may run.
+    const sandboxRoot=join(dir,'sandbox');
+    mkdirSync(sandboxRoot,{recursive:true});
+    const sandbox=createSandbox({root:sandboxRoot,commands:[{name:'node',args:['--version']}]});
+    try{
+     const inside=join(sandboxRoot,'note.txt');
+     const written=await sandbox.runVerifiedTool('fs.write',{path:inside,content:'hello sandbox'});
+     assert.equal(written.status,'verified');
+     const read=await sandbox.runVerifiedTool('fs.read',{path:inside});
+     assert.equal(read.output.content,'hello sandbox');
+     assert.equal(read.output.contentHash,written.output.contentHash);
+     // A path outside the root is refused.
+     await assert.rejects(()=>sandbox.runVerifiedTool('fs.read',{path:join(dir,'escape.txt')}),/PATH_ESCAPES_ROOT/);
+     // A symlink out of the root is refused even though its path is inside.
+     writeFileSync(join(dir,'secret.txt'),'secret');
+     symlinkSync(join(dir,'secret.txt'),join(sandboxRoot,'link.txt'));
+     await assert.rejects(()=>sandbox.runVerifiedTool('fs.read',{path:join(sandboxRoot,'link.txt')}),/PATH_ESCAPES_ROOT/);
+     // Only an allowlisted program runs, and only with allowlisted arguments.
+     const ran=await sandbox.runVerifiedTool('process.exec',{command:'node',args:['--version']});
+     assert.equal(ran.status,'verified');
+     await assert.rejects(()=>sandbox.runVerifiedTool('process.exec',{command:'sh',args:[]}),/COMMAND_NOT_ALLOWED/);
+     await assert.rejects(()=>sandbox.runVerifiedTool('process.exec',{command:'node',args:['-e','process.exit(1)']}),/ARGUMENT_NOT_ALLOWED/);
+     // A proposal is validated before anything runs.
+     assert.equal(sandbox.inputValid('fs.read',{path:inside}),true);
+     assert.equal(sandbox.inputValid('fs.read',{path:inside,extra:1}),false);
+    }finally{sandbox.close();}
+   }
+   pass('sandboxed-tool-surface-executes-and-verifies',t);
    t=start();{
     // The supervised runtime runs the reviewed graph in a separate OS worker
     // process. A crash is ambiguous, so it interrupts, keeps the durable
