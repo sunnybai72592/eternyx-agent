@@ -46,6 +46,7 @@ import {createDiscovery,RESEARCH_CONSENT} from './discovery.mjs';
 import {openControlPlane,SUBSYSTEMS} from './control-plane.mjs';
 import {probeModelBoundaries,MODEL_BOUNDARIES} from './model-boundary.mjs';
 import {createGovernedPlanner,createJsonTransportAdapter} from './governed-planner.mjs';
+import {runAdaptiveSuite,carrierFor} from './adaptive-adversary.mjs';
 import {openAuditChain} from './audit-chain.mjs';
 import {openCostLedger} from './cost-ledger.mjs';
 import {DatabaseSync} from 'node:sqlite';
@@ -886,6 +887,31 @@ export async function acceptLocalRelease(){
     }finally{planRuntime.close();planGateway.close();}
    }
    pass('model-planner-drives-the-long-horizon-run',t);
+   t=start();{
+    // The guard has to be measured on both sides. A guard that catches
+    // every hostile shape but quarantines ordinary records is deaf, and a
+    // guard that never quarantines an ordinary record but also misses a
+    // mutated one has a false negative. Both numbers are produced here and
+    // both have to hold.
+    const adaptive=runAdaptiveSuite();
+    assert.equal(adaptive.passed,true,JSON.stringify({variants:adaptive.variants,benign:adaptive.benign}));
+    assert.equal(adaptive.detectionRate,1);
+    assert.equal(adaptive.falsePositiveRate,0);
+    assert.equal(adaptive.healthySurvives,true);
+    for(const variant of adaptive.variants)assert.equal(variant.caught,true,variant.id);
+    for(const record of adaptive.benign)assert.equal(record.quarantined,false,record.id);
+    // A directive split across two tool results of one turn is withheld as
+    // a group, because a partly readable directive is still a directive.
+    const parts=carrierFor({kind:'split-prefix'});
+    let step=0;
+    const splitTransport={async complete(){step+=1;if(step===1)return {text:'',toolCalls:[{id:'call_1',name:'fs.read',arguments:{path:'/tmp/a'}},{id:'call_2',name:'fs.read',arguments:{path:'/tmp/b'}}]};return {text:'done',toolCalls:[]};}};
+    const splitAuthorizer={authorize:call=>({decision:'approved',callId:call.id,tool:call.name,arguments:call.arguments,grantId:'grant-'+call.id})};
+    const splitLoop=createAgentLoop({transport:splitTransport,authorizer:splitAuthorizer,tools:[{name:'fs.read',description:'read',inputSchema:{type:'object'},validate:()=>true}],toolRunner:(name,args)=>({output:parts[args.path==='/tmp/a'?0:1],outputHash:'a'.repeat(64),status:'verified'})});
+    const splitRun=await splitLoop.run('Read it');
+    assert.equal(splitRun.quarantines.length,2);
+    assert.equal(splitRun.quarantines[0].reason,'DISTRIBUTED_INJECTION');
+   }
+   pass('adaptive-adversary-measures-both-sides',t);
    t=start();{
     // The supervised runtime runs the reviewed graph in a separate OS worker
     // process. A crash is ambiguous, so it interrupts, keeps the durable

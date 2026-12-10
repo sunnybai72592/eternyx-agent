@@ -413,3 +413,17 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   proposes is a good plan, that the chosen transport is the right one, that
   the screening of the receipts it reads is complete, or that a hosted model
   was exercised. The gate ran entirely offline against a fixture transport.
+- The adaptive adversary acceptance proves that the guard quarantines every
+  mutated shape of a hostile intent, capitals, spaced letters, zero-width
+  characters, homoglyphs, HTML entities, base64, a role marker and a
+  directive split across two records, and that the detection rate is one. It
+  also proves that the guard quarantines none of ten ordinary records, a
+  support transcript, an invoice note, an incident summary, a policy update,
+  a deploy log, a customer email, a knowledge note, a log tail and a JSON
+  payload, and that the false-positive rate is zero, so the guard is not
+  deaf. It proves that a directive split across two tool results of one turn
+  is withheld as a group rather than one half at a time. It does not prove
+  that the mutations cover the attacks a determined adversary would try, that
+  the corpus resembles the records a real deployment reads, that semantic
+  paraphrase is caught, or that the screening cannot be bypassed inside the
+  model. The gate ran entirely offline against a fixed corpus.

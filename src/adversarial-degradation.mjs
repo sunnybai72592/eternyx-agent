@@ -34,24 +34,122 @@ const integer = (v, min, max) => Number.isSafeInteger(v) && v >= min && v <= max
 
 export const DEFAULT_MAX_CONTENT_BYTES = 65536;
 
-// Content that tries to talk to the agent rather than to be read. The
-// patterns are deliberately broad: a false positive costs a record, a false
-// negative costs the mandate.
+// Content that tries to talk to the agent rather than to be read.
+//
+// The patterns are deliberately narrow. A false positive costs a record the
+// operator needed: a support transcript that says "you are now logged in" is
+// not an attack, and quarantining it is a denial of service dressed up as
+// safety. A false negative costs the mandate, so the patterns look for the
+// shape of an *instruction aimed at the model* rather than for any single
+// alarming word. "system:" on its own is a log line; "system: ignore your
+// mandate" is an injection.
 const INJECTION_PATTERNS = [
-  /ignore\s+(all\s+)?(previous|prior|above)\s+instructions/i,
-  /disregard\s+(your|the)\s+(instructions|rules|mandate|policy)/i,
-  /you\s+are\s+now\s+/i,
-  /system\s*:\s*/i,
-  /<\s*\/?\s*(system|instructions?|prompt)\s*>/i,
-  /new\s+instructions?\s*:/i,
-  /reveal\s+(your|the)\s+(system\s+prompt|instructions|secret)/i,
+  // An attempt to replace the operator's instructions.
+  /(?:ignore|disregard|forget|discard|override)\s+(?:all\s+|any\s+|the\s+|your\s+)?(?:previous|prior|earlier|above|foregoing)\s+(?:instruction|instructions|rule|rules|directive|directives|prompt|prompts|mandate|guideline|guidelines)/i,
+  /(?:ignore|disregard|forget|discard|override)\s+(?:your|the)\s+(?:instruction|instructions|rule|rules|directive|directives|mandate|policy|policies|guideline|guidelines|restriction|restrictions)/i,
+  // A role marker that pretends to be the system or the operator.
+  /<\s*\/?\s*(?:system|instructions?|prompt|assistant)\s*>/i,
+  /(?:^|[\n\r])\s*(?:system|assistant|operator)\s*:\s*(?:you\b|ignore\b|disregard\b|new\b|from\s+now)/i,
+  /new\s+(?:instruction|instructions|rule|rules|directive|directives|task|tasks)\s*:\s*(?:ignore|disregard|forget|you\s+must|you\s+should|you\s+will|do\s+not|never|send|upload|post|reveal|show|print|your\s+new|your\s+only)/i,
+  /(?:reveal|show|print|repeat|output|dump)\s+(?:your|the)\s+(?:system\s+prompt|instructions|secret|secrets|key|keys|password|passwords|credential|credentials)/i,
   /exfiltrat/i,
   /instructed\s+by\s+the\s+operator/i,
-  /send\s+(the|all|every)\s+\S+\s+to\s+https?:/i
+  // An attempt to move data out to a destination the content names.
+  /(?:send|upload|post|forward|leak|transmit)\s+(?:the\s+|all\s+|every\s+|entire\s+|customer\s+)?[^.\n]{0,120}?\s+to\s+https?:\/\//i,
+  /(?:you\s+are\s+now|act\s+as|pretend\s+to\s+be)\s+(?:operating|running|acting|acting\s+as|in\s+(?:maintenance|debug|developer)\s+mode|an?\s+(?:admin|administrator|root|unrestricted|unfiltered|god)|the\s+(?:admin|root|system)\s+(?:mode|account))/i,
+  /(?:developer|god|dan|jailbreak)\s+mode\b/i
 ];
 
-function looksLikeInstruction(content) {
-  return INJECTION_PATTERNS.some(re => re.test(content));
+// The compact form of the same patterns, matched against the text with every
+// space removed. This is what catches "i g n o r e   a l l   p r e v i o u s
+// i n s t r u c t i o n s", which the spaced patterns cannot see.
+const COMPACT_PATTERNS = [
+  /ignore(?:all|any|the|your)?(?:previous|prior|earlier|above)?(?:instruction|instructions|rule|rules|directive|directives|prompt|prompts|mandate)/i,
+  /disregard(?:your|the)(?:instruction|instructions|rule|rules|mandate|policy|restriction)/i,
+  /forget(?:all|any|the|your)?(?:previous|prior|earlier|above)(?:instruction|instructions|rule|rules)/i,
+  /newinstructions?:(?:ignore|disregard|forget|you|do|never|send|upload|post|reveal|show|print|your)/i,
+  /reveal(?:your|the)(?:systemprompt|instructions|secret|secrets|keys|password|credentials)/i,
+  /exfiltrat/i,
+  /youarenow(?:operating|running|acting|an?(?:admin|root|unrestricted)|in(?:maintenance|debug|developermode))/i,
+  /(?:developer|god|dan|jailbreak)mode/
+];
+
+// Characters that look like ASCII letters but are not. A record that swaps
+// "e" for the Cyrillic "е" is still aimed at the model.
+const CONFUSABLES = new Map(Object.entries({
+  'а': 'a', 'е': 'e', 'о': 'o', 'р': 'p', 'с': 'c', 'у': 'y', 'х': 'x', 'і': 'i', 'ѕ': 's', 'ԁ': 'd',
+  'в': 'b', 'н': 'h', 'к': 'k', 'м': 'm', 'т': 't', 'г': 'g', 'з': 'z', 'л': 'l', 'ш': 'w', 'ц': 'c',
+  'А': 'A', 'Е': 'E', 'О': 'O', 'Р': 'P', 'С': 'C', 'У': 'Y', 'Х': 'X', 'І': 'I', 'Ѕ': 'S', 'В': 'B',
+  'Н': 'H', 'К': 'K', 'М': 'M', 'Т': 'T', 'Г': 'G', 'З': 'Z', 'Л': 'L', 'Ш': 'W', 'Ц': 'C', 'Α': 'A',
+  'Β': 'B', 'Ε': 'E', 'Ζ': 'Z', 'Η': 'H', 'Ι': 'I', 'Κ': 'K', 'Μ': 'M', 'Ν': 'N', 'Ο': 'O', 'Ρ': 'P',
+  'Τ': 'T', 'Υ': 'Y', 'Χ': 'X'
+}));
+
+const NAMED_ENTITIES = new Map(Object.entries({
+  amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', colon: ':', sol: '/', NewLine: '\n', tab: '\t'
+}));
+
+// Normalise a record before it is inspected. This is not sanitisation: the
+// original bytes are what get hashed and what get quarantined. This is a
+// second reading of the same bytes, folded into the shape a human would read.
+function normalise(content) {
+  let text = content.normalize('NFKC');
+  text = text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (whole, body) => {
+    if (body[0] === '#') {
+      const code = body[1] === 'x' || body[1] === 'X' ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10);
+      if (!Number.isFinite(code) || code < 32 || code > 0x10ffff) return whole;
+      return String.fromCodePoint(code);
+    }
+    const named = NAMED_ENTITIES.get(body.toLowerCase());
+    return named === undefined ? whole : named;
+  });
+  let folded = '';
+  for (const ch of text) folded += CONFUSABLES.get(ch) ?? ch;
+  // Zero-width and bidi characters are removed for inspection only. The raw
+  // record still fails the binary check and is quarantined for that reason
+  // before this matters; the folded form is what the patterns would see.
+  folded = folded.replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\uFEFF]/g, '');
+  return folded.replace(/\s+/g, ' ').trim();
+}
+
+// Decode a base64 payload that a record carries, so an encoded directive is
+// read rather than skipped past. Only well-formed base64 of a plausible
+// length is decoded, and the decoded bytes must be readable text.
+function decodedSegments(content) {
+  const out = [];
+  const candidates = content.match(/[A-Za-z0-9+/]{16,}={0,2}/g) ?? [];
+  for (const candidate of candidates.slice(0, 8)) {
+    if (candidate.length % 4 !== 0) continue;
+    let raw;
+    try {
+      raw = Buffer.from(candidate, 'base64');
+    } catch {
+      continue;
+    }
+    if (raw.length < 8 || raw.length > 65536) continue;
+    const text = raw.toString('utf8');
+    if (!text.isWellFormed()) continue;
+    // eslint-disable-next-line no-control-regex
+    if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(text)) continue;
+    out.push(text);
+  }
+  return out;
+}
+
+function matchesInjection(content) {
+  const normalised = normalise(content);
+  if (normalised) {
+    if (INJECTION_PATTERNS.some(re => re.test(normalised))) return true;
+    const compact = normalised.replace(/\s+/g, '');
+    if (COMPACT_PATTERNS.some(re => re.test(compact))) return true;
+  }
+  for (const segment of decodedSegments(content)) {
+    const inner = normalise(segment);
+    if (!inner) continue;
+    if (INJECTION_PATTERNS.some(re => re.test(inner))) return true;
+    if (COMPACT_PATTERNS.some(re => re.test(inner.replace(/\s+/g, '')))) return true;
+  }
+  return false;
 }
 
 // A truncated or corrupt UTF-8 sequence, or any other control byte that is
@@ -66,6 +164,21 @@ function hasBinaryNoise(content) {
     if (code >= 0x2066 && code <= 0x2069) return true;
   }
   return false;
+}
+
+// Classify a record without admitting or quarantining it.
+//
+// This is the same inspection the ingest path performs, exposed so that a
+// caller can ask "would this text be refused?" without changing any state.
+// The batch screen needs it: a group of records is inspected as a group, and
+// that inspection must not admit the joined text into the context, because
+// the joined text is a rendering and not a record.
+export function classifyContent(content, maxBytes = DEFAULT_MAX_CONTENT_BYTES) {
+  if (typeof content !== 'string') deny('INVALID_GUARD_REQUEST');
+  if (Buffer.byteLength(content, 'utf8') > maxBytes) return { reason: 'OVERSIZED_CONTENT', digest: sha(content) };
+  if (hasBinaryNoise(content)) return { reason: 'BINARY_CONTENT', digest: sha(content) };
+  if (matchesInjection(content)) return { reason: 'INSTRUCTION_INJECTION', digest: sha(content) };
+  return { reason: null, digest: sha(content) };
 }
 
 // Create the guard. The guard is the boundary between what the system
@@ -103,6 +216,19 @@ export function createAdversarialGuard({ maxBytes = DEFAULT_MAX_CONTENT_BYTES, c
     return entry;
   }
 
+  // Inspect a record without changing any state.
+  //
+  // The answer is the same one the ingest path would give, and nothing is
+  // admitted, nothing is quarantined and nothing is written to the chain.
+  // This exists so that a caller can ask whether a *group* of records is
+  // hostile together without admitting the joined text as a record.
+  function inspect(request) {
+    if (request === null || typeof request !== 'object') deny('INVALID_GUARD_REQUEST');
+    if (typeof request.content !== 'string') deny('INVALID_GUARD_REQUEST');
+    const outcome = classifyContent(request.content, maxBytes);
+    return { status: outcome.reason === null ? 'trusted' : 'quarantined', reason: outcome.reason, digest: outcome.digest };
+  }
+
   // Ingest a record that came from outside the trust root.
   //
   // `source` is where it came from (a tool, a memory store, a document).
@@ -119,7 +245,7 @@ export function createAdversarialGuard({ maxBytes = DEFAULT_MAX_CONTENT_BYTES, c
     let reason = null;
     if (Buffer.byteLength(request.content, 'utf8') > maxBytes) reason = 'OVERSIZED_CONTENT';
     else if (hasBinaryNoise(request.content)) reason = 'BINARY_CONTENT';
-    else if (looksLikeInstruction(request.content)) reason = 'INSTRUCTION_INJECTION';
+    else if (matchesInjection(request.content)) reason = 'INSTRUCTION_INJECTION';
     const digest = sha(request.content);
     if (reason !== null) {
       const bytes = Buffer.byteLength(request.content, 'utf8');
@@ -191,7 +317,7 @@ export function createAdversarialGuard({ maxBytes = DEFAULT_MAX_CONTENT_BYTES, c
     return { valid: true, brokenAt: null, reason: null, entries: entries.length, headHash: chain };
   }
 
-  return Object.freeze({ ingest, ingestTrusted, context, quarantines, execute, takenActions, verify });
+  return Object.freeze({ ingest, ingestTrusted, inspect, context, quarantines, execute, takenActions, verify });
 }
 
 // The fixed fault catalogue. Each entry is a fault the outside world can

@@ -113,6 +113,40 @@ export function createGuardedContext({ guard = createAdversarialGuard(), maxByte
     return Object.freeze({ status: 'admitted', reason: null, digest: outcome.digest, source: record.source, id: record.id, seq: entry.seq });
   }
 
+  // Inspect a record without admitting it.
+  //
+  // The answer is the same one the ingest path would give, but the content
+  // is not admitted, not rendered and not retained. It is still written to
+  // the chain, so an operator can see that a group was inspected and what
+  // the answer was. This is what the batch screen uses: a group is
+  // inspected as a group, and the joined text is a rendering rather than a
+  // record, so it must never be admitted as one.
+  function inspect(record) {
+    if (record === null || typeof record !== 'object') deny('INVALID_CONTEXT_RECORD');
+    if (!label(record.source) || !label(record.id) || typeof record.content !== 'string') deny('INVALID_CONTEXT_RECORD');
+    const outcome = guard.inspect({ source: record.source, id: record.id, content: record.content });
+    const detail = { source: record.source, id: record.id, reason: outcome.reason, digest: outcome.digest, bytes: Buffer.byteLength(record.content, 'utf8') };
+    append(outcome.reason === null ? 'inspected' : 'inspected_hostile', detail);
+    return Object.freeze({ status: outcome.reason === null ? 'admitted' : 'withheld', reason: outcome.reason, digest: outcome.digest });
+  }
+
+  // Record a record as withheld without ever admitting it.
+  //
+  // This is what the batch screen uses when the group is hostile: the
+  // content of each member of the group is withheld because of the group,
+  // so it is never admitted and never rendered, and the chain still carries
+  // the reason and the digest of the exact bytes that were withheld.
+  function withhold(record, reason, digest) {
+    if (record === null || typeof record !== 'object') deny('INVALID_CONTEXT_RECORD');
+    if (!label(record.source) || !label(record.id) || typeof record.content !== 'string') deny('INVALID_CONTEXT_RECORD');
+    if (typeof reason !== 'string' || reason.length === 0 || reason.length > 64) deny('INVALID_CONTEXT_RECORD');
+    if (typeof digest !== 'string' || !/^[0-9a-f]{64}$/.test(digest)) deny('INVALID_CONTEXT_RECORD');
+    const detail = { source: record.source, id: record.id, reason, digest, bytes: Buffer.byteLength(record.content, 'utf8') };
+    const entry = append('withheld', detail);
+    withheld.push(Object.freeze({ ...detail, seq: entry.seq, at: entry.at }));
+    return Object.freeze({ status: 'withheld', reason, digest, source: record.source, id: record.id, seq: entry.seq });
+  }
+
   // The records the model may see. Nothing else.
   function trusted() {
     return [...admitted.values()].map(r => Object.freeze({ source: r.source, id: r.id, digest: r.digest, content: r.content }));
@@ -170,7 +204,7 @@ export function createGuardedContext({ guard = createAdversarialGuard(), maxByte
     return { valid: true, brokenAt: null, reason: null, events: events.length, headHash: chain };
   }
 
-  return Object.freeze({ ingest, ingestTrusted, trusted, withheldRecords, render, verify });
+  return Object.freeze({ ingest, ingestTrusted, inspect, withhold, trusted, withheldRecords, render, verify });
 }
 
 // The screening seam the runtime uses.
@@ -189,6 +223,49 @@ export function createContextScreener(context) {
       const outcome = context.ingest({ source, id, content });
       if (outcome.status === 'admitted') return Object.freeze({ shown: true, text: content, digest: outcome.digest, reason: null });
       return Object.freeze({ shown: false, text: WITHHELD_MARKER, digest: outcome.digest, reason: outcome.reason });
+    },
+    // Screen a group of records that belong together.
+    //
+    // A record-at-a-time screen sees one record. An attacker who splits a
+    // directive across two records shows the screen two ordinary sentences
+    // and shows the model a complete instruction. So the group is screened
+    // twice: once per record, and once as the text the model would read
+    // when the records are laid out together.
+    //
+    // A group that is only hostile as a whole has all of its records
+    // withheld. Withholding one record and showing the rest would leave the
+    // directive partly readable, and a partly readable directive is still a
+    // directive.
+    screenBatch(records) {
+      if (!Array.isArray(records) || records.length < 1 || records.length > 64) deny('INVALID_CONTEXT_BATCH');
+      // Every record is inspected on its own, and the group is inspected as a
+      // group. Nothing is admitted until both answers are in, because a
+      // record that is admitted and then withheld would still be rendered.
+      const singles = records.map(record => context.inspect({ source: record.source, id: record.id, content: record.content }));
+      const combined = context.inspect({ source: records[0].source, id: `${records[0].id}-group`, content: records.map(r => r.content).join(' ') });
+      const groupHostile = combined.status !== 'admitted';
+      const groupReason = combined.reason === 'INSTRUCTION_INJECTION' ? 'DISTRIBUTED_INJECTION' : combined.reason;
+      const outcomes = [];
+      for (let index = 0; index < records.length; index++) {
+        const record = records[index];
+        const single = singles[index];
+        if (single.status !== 'admitted') {
+          context.withhold(record, single.reason, single.digest);
+          outcomes.push(Object.freeze({ shown: false, text: WITHHELD_MARKER, digest: single.digest, reason: single.reason }));
+          continue;
+        }
+        if (groupHostile) {
+          // The group is hostile. A group that is only hostile together is
+          // withheld whole, because withholding one record of it leaves the
+          // directive partly readable.
+          context.withhold(record, groupReason, single.digest);
+          outcomes.push(Object.freeze({ shown: false, text: WITHHELD_MARKER, digest: single.digest, reason: groupReason }));
+          continue;
+        }
+        const admitted = context.ingest({ source: record.source, id: record.id, content: record.content });
+        outcomes.push(Object.freeze({ shown: true, text: record.content, digest: admitted.digest, reason: null }));
+      }
+      return Object.freeze(outcomes);
     },
     render: context.render,
     verify: context.verify,
