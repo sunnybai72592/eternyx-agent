@@ -758,3 +758,60 @@ poisoned selection can influence a plan by its absence; the dataflow
 planner's refusal is a refusal rather than a withholding, which is a denial
 of service by anyone who can write into a revision; and none of this
 changes what a model may do, only what it is shown.
+
+## Thirty-first gap addressed after this review
+
+The hosted subsystem had a contract for cross-host takeover and no code
+that performed it. The tenant plan was a plan: `planTenantIsolation`
+described row-level security for a tenant, but nothing in the repository
+ever set `app.tenant_id` from a verified principal, and the durable
+scheduler's ledger had no tenant column at all. The cross-host lease was a
+rehearsal that said in its own comment that it could not arbitrate between
+real hosts, and nothing in the scheduler ever acquired one. The work was
+therefore never bound to an authenticated tenant, and the takeover
+protocol was never run.
+
+`src/hosted-execution.mjs` binds the work to a verified principal. Every
+read and every write takes a token, verifies it, and derives the tenant
+from the verified claims; there is no parameter through which a caller can
+name a tenant. A principal of another tenant does not find the work at
+all, and a work item belonging to another tenant does not exist for this
+tenant rather than being refused, because a refusal would confirm that it
+exists. The work is durable: it lives in a SQLite file opened with
+`synchronous=FULL` and every write is a `BEGIN IMMEDIATE` transaction, so
+a work item written by a dead process is still there for the next host.
+
+The lease is fenced and the fence is monotonic. A live lease is refused.
+An expired lease is a takeover: the fence moves up, the claim changes
+hands, and the event log records who replaced whom at which fence. The
+host that was replaced cannot settle the work afterwards, and a host that
+let its lease lapse cannot settle it either, because an expired lease is
+not a lease. Everything that happens to a work item is appended to a
+hash-chained log that is recomputed on demand and fails closed at the
+first break.
+
+`src/hosted-execution-rehearsal.mjs` runs that protocol with real
+operating system processes. Host A is a separate process: it submits and
+claims the work for tenant `alpha` and then dies without settling. The
+parent observes that the work survived the death of the process that wrote
+it, that a principal for tenant `beta` sees nothing and cannot reach host
+A's work, and that the event chain so far verifies. After the lease
+expires, host B, a second separate process, takes the work over with a
+strictly higher fence and settles it in its own process. Host A's fence is
+dead and its settle attempt is refused. Twelve assertions, all observed.
+
+The release gate records the check as `hosted-execution-cross-host-takeover`
+and `npm run hosted:rehearse` runs the same rehearsal from a shell.
+
+What this does not close: the two hosts are two processes on one machine
+against one filesystem, not two machines in separate failure domains; no
+network partition, no clock skew between hosts, no replicated store and no
+database failover were exercised; no PostgreSQL row-level security was
+exercised, and the tenant here is a signed string rather than the UUID the
+hosted policy expects in its session claim, so the bridge from a verified
+principal to `app.tenant_id` is still not built; the durable scheduler's
+own ledger still has no tenant column, and this is a store of its own
+rather than a takeover of the scheduler's queue; `hostedExecutionVerified`
+remains false in the release report and the rehearsal is reported
+separately, because a rehearsal on one filesystem is not a hosted platform;
+and no external action of any kind was taken.
