@@ -67,6 +67,10 @@
     "hosted:rehearse:managed": "node scripts/apply-hosted-migration.mjs --target=rehearsal --reset",
     "hosted:authenticate:supabase": "node src/hosted-authentication-cli.mjs",
     "hosted:backup:supabase": "node src/hosted-backup-cli.mjs --target=supabase",
-    "hosted:backup:rehearsal": "node src/hosted-backup-cli.mjs --target=rehearsal"
+    "hosted:backup:rehearsal": "node src/hosted-backup-cli.mjs --target=rehearsal",
+    "hosted:supervised:supabase": "node src/hosted-supervised-cli.mjs --target=supabase",
+    "hosted:supervised:rehearsal": "node src/hosted-supervised-cli.mjs --target=rehearsal",
+    "hosted:client:supabase": "node src/postgres-client-cli.mjs --target=supabase",
+    "hosted:client:rehearsal": "node src/postgres-client-cli.mjs --target=rehearsal"
   }
 }

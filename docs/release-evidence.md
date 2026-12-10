@@ -35,6 +35,10 @@ part of the offline gate:
 ```
 npm run hosted:backup:supabase   # the hosted backup and restore drill
 npm run hosted:backup:rehearsal   # the same drill on the rehearsal database
+npm run hosted:supervised:supabase   # the hosted supervised runtime drill
+npm run hosted:supervised:rehearsal  # the same drill on the rehearsal database
+npm run hosted:client:supabase       # the PostgreSQL wire client check
+npm run hosted:client:rehearsal      # the same check on the rehearsal database
 ```
 
 ## Disaster recovery drill
@@ -760,3 +764,58 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   platform's own point-in-time recovery remains unproven, a mission
   surviving host loss remains unproven, and the Agent's runtime still does
   not talk to the database.
+- **The supervised runtime, hosted.** The Agent's supervised runtime lived in
+  a local SQLite file, and the hosted PostgreSQL holding the same schema was
+  reached by scripts and never by the Agent, so the runtime that ran and the
+  database meant to hold its state were two separate things. `src/hosted-
+  supervised.mjs` is that runtime over a real connection, and `src/postgres-
+  client.mjs` is the connection under it: a PostgreSQL wire protocol client
+  built from the Node built-ins alone, using the extended query protocol, so
+  every value is bound by the server rather than spliced into a statement. The
+  answer is deliberately not taken from the database: the runtime runs the
+  task with its own local tool registry and asks the server only for the
+  canonical digests of the values it computed, and the server recomputes the
+  expected output of the reviewed task with its own independent implementation
+  and refuses the receipt if the two disagree. On the canonical project
+  `devnstkszrtftfvcunwo` over the pooled route and a verified TLS channel,
+  and on the managed rehearsal database, the first owner's mission was
+  submitted, approved against its exact reviewed digest, claimed into one of
+  the two fixed slots, given two durable checkpoints and settled as completed,
+  with the slot released by the same transaction that wrote the terminal
+  state. The second owner was refused at every step with the database's own
+  reason code: `REVIEW_DENIED`, nothing to claim, `CLAIM_NOT_OWNED` and
+  `OBJECTIVE_DENIED`. A receipt that disagreed with the reviewed graph was
+  refused with `INVALID_CHECKPOINT`; a lost worker was recovered as
+  interrupted and never completed; a cancellation was acknowledged only by
+  the terminal settlement. The missions, the checkpoints, the cancellation
+  ledger and the identities the drill provisioned were removed when the run
+  ended, and both databases were verified to hold no objectives, no
+  checkpoints, no cancellations and both slot rows afterwards. The release
+  gate records the offline half as
+  `hosted-supervised-runtime-path-is-guarded-and-honest`; the gate runs
+  offline and never reaches a hosted database, so the evidence that a
+  database was exercised lives in this record and in
+  `docs/hosted-supervised-runtime.md`. The Agent's own mission runner still
+  runs against the local SQLite store, so the hosted runtime is proven
+  reachable but not adopted; the claim token identifies a worker process
+  rather than an authenticated principal; and the drill connects as the
+  schema owner, which bypasses row level security.
+- **The PostgreSQL wire client, checked against both hosts.** The Agent
+  reached its database through the `psql` binary, which is enough to apply a
+  migration and to run an acceptance script and not enough to be a runtime.
+  `src/postgres-client.mjs` speaks the wire protocol itself: the startup
+  message, the SCRAM-SHA-256 authentication exchange and the extended query
+  protocol, with the Node built-ins alone and no dependency to audit or
+  version to drift. It was checked against both real hosts with
+  `src/postgres-client-check.mjs`: on the canonical project
+  `devnstkszrtftfvcunwo` over the pooled route with a verified TLS channel,
+  and on the managed rehearsal database, both PostgreSQL 17.12. The check
+  read the server version, bound a parameter instead of splicing one into a
+  statement and got the bound value back, provoked a server error and read
+  its own SQLSTATE `42P01`, ran a transaction and rolled it back, and then
+  used the same connection again after both the error and the rollback. A
+  client that leaves a connection unusable after an error is not a client a
+  runtime can hold, so the reuse is part of the check rather than an
+  afterthought. This check proves that the client speaks the protocol; it
+  proves nothing about the supervised runtime, which has its own drill, and
+  nothing about the platform's durability, which has its own drill.
