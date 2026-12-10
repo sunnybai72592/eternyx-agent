@@ -30,6 +30,7 @@
     "verify:objective": "node src/objective-verifier-cli.mjs",
     "policy": "node src/policy-artifacts-cli.mjs",
     "semantic": "node src/semantic-memory-cli.mjs",
+    "reflect": "node src/reflection-cli.mjs",
     "autonomy": "node src/autonomy-cli.mjs",
     "execution": "node src/execution-cli.mjs",
     "migrate:hosted": "node scripts/build-hosted-migration.mjs",

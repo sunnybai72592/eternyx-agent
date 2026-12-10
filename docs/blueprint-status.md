@@ -129,6 +129,16 @@ The documented detail is in `docs/semantic-memory.md`. The release gate records 
 
 What this does not close: the lexicon is fifteen concepts, matching is bag-of-concepts and bag-of-stems with no word order, negation, scope or coreference, and there is still no embedding model anywhere in the runtime. `perception.semantic` remains locked and this does not change that. The store is local SQLite on one host with the same durability and trust-anchor limits as the rest of the local runtime.
 
+## Ninth gap addressed after this review
+
+A run ended and the system knew what it did: the turns, the receipts, the refusals, the verdict. None of it went anywhere. The loop reported a status, the next run started from nothing, and the runtime had no way to notice that it kept asking for things it was not permitted to do.
+
+`src/reflection-loop.mjs` is a critique of a finished run, produced by reading the recorded evidence and nothing else. The failures are separated by why they happened, because a call the sentinel denied and a tool that errored call for different fixes, and lumping them together hides the difference. Repeatedly pushing a denied call is reported as a pattern rather than as three separate refusals, and a run that computed the wrong answer cleanly is reported through the verdict, because there is no failed tool call to point at. The rule that matters is the one about claiming: a lesson is a claim that something worked, so a lesson may only be drawn from a run whose objective was verified against reviewed criteria. An unverified run produces a critique and no lesson, because "it finished" is not "it worked". Without that rule every finished run looks like a success and the system learns to expect success. A reflection may also propose a governed policy candidate, but only from real paired observations and only through the versioned registry, and the registry's gate still decides; the reflection loop cannot activate anything.
+
+The documented detail is in `docs/reflection-loop.md`. The release gate records the check as `reflection-loop-claims-only-what-was-verified`, and `src/reflection-cli.mjs` lets an operator reflect over a recorded run, verify a reflection and hand a paired evaluation to the registry as a candidate.
+
+What this does not close: the reflection reads the run record and never re-runs a tool, so it cannot know why the model behaved as it did; the findings are a fixed rule set that will not notice a failure mode nobody wrote down; and there is no model in the loop, because a model that could explain itself could also rationalise a failure, and a generated rationale is not evidence.
+
 ## Order of the next acceptance work
 
 1. Run the existing inference acceptance on an approved local model. Record model digest, held-out task quality, elapsed time and failures alongside the deterministic replay baseline.
