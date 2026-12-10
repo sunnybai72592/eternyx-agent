@@ -19,6 +19,7 @@ import {createAutonomyRuntime} from './autonomy-runtime.mjs';
 import {defineCommand} from './execution-runtime.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
+import {rehearseMissionBackup} from './mission-backup-rehearsal.mjs';
 import {measureReleasePerformance} from './release-performance.mjs';
 import {acceptWebBoundary} from './web-acceptance.mjs';
 import {runLocalModelAcceptance} from './local-model-acceptance.mjs';
@@ -595,6 +596,13 @@ export async function acceptLocalRelease(){
     assert.equal(drill.length,9);
     for(const row of drill)assert.ok(row.recoveryMs<5000,`${row.name} recovery took ${row.recoveryMs}ms`);
     pass('durable-store-crash-recovery',t);
+   }
+   t=start();{
+    const restore=await rehearseMissionBackup();
+    assert.equal(restore.state,'passed');
+    assert.equal(restore.checks.length,9);
+    assert.equal(restore.hostedRecoveryVerified,false);
+    pass('paired-mission-backup-and-restore',t);
    }
    t=start();{
     // The operator workloads must stay inside the declared latency and
