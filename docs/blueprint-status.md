@@ -1070,3 +1070,46 @@ runs against the local SQLite store and the hosted lease is a rehearsal of
 the Postgres lease semantics; and the identity that provisions the fixture
 is the same identity that uses it, because the project has no key management
 and no separation between those two roles.
+
+## Thirty-sixth gap addressed after this review
+
+The backup and restore that Phase AD asks for was a copy of a local SQLite
+file. `src/mission-backup-rehearsal.mjs` proved that a mission could be
+restored from a byte copy of two files and that the restored mission could
+resume, and it asserted in the same breath that `hostedRecoveryVerified` was
+false, which was the honest verdict: a file copy is not a backup of a hosted
+database. The roadmap asks for "a backup and restore drill that restores a
+mission mid-flight and resumes it", and the hosted database that holds the
+supervised runtime was never backed up at all.
+
+`src/hosted-backup.mjs` closes that gap. It takes a reviewed mission to the
+mid-flight state on the real hosted database, captures the live catalogue and
+the rows of the Agent's own schema, restores them into a second schema on the
+same hosted database, and runs the reviewed restore acceptance
+(`db/hosted-backup-restore-acceptance.sql`) against the restored copy. The
+restored mission resumes only through an explicit reviewed resume, the task
+that was already verified is not verified again, and the mission completes
+with the result the server recomputes from the reviewed graph.
+
+The negative control is the point. A restored checkpoint is changed so that it
+disagrees with the reviewed graph, and the completion is attempted with it;
+the server refuses it, because the server recomputes the expected output of
+the reviewed task and compares. A restore that can be tampered with and still
+complete a mission is not a restore.
+
+The release gate records the offline half as
+`hosted-backup-restore-path-is-guarded-and-honest`, and
+`test/hosted-backup.test.mjs` holds the plan, the refusals and the negative
+control in place. The evidence that a hosted database was backed up, restored
+and resumed is in `docs/release-evidence.md` and in
+`docs/hosted-backup-restore.md`, not in the gate, because the gate runs
+offline and never reaches a hosted database.
+
+What this does not close: the platform's own point-in-time recovery, its
+retention window and its recovery time objective are still unproven, because
+this is a logical backup taken with the database's own SQL; a mission
+surviving host loss is still unproven, because the drill restores in place
+rather than onto another machine; the Agent's runtime still does not talk to
+the database, because the supervised runtime runs against the local SQLite
+store; and the identity the drill provisions is written with the database
+credential, because the project has no key management.

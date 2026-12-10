@@ -29,6 +29,14 @@ npm run accept:release-local
 The browser leg needs the installed Chrome and ChromeDriver. When either is
 absent the leg reports `skipped` with the reason, never `passed`.
 
+The hosted legs are operator-held acts against a real database and are not
+part of the offline gate:
+
+```
+npm run hosted:backup:supabase   # the hosted backup and restore drill
+npm run hosted:backup:rehearsal   # the same drill on the rehearsal database
+```
+
 ## Disaster recovery drill
 
 `src/recovery-stores.mjs` describes nine durable stores: the objective queue,
@@ -722,3 +730,33 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   `docs/hosted-authentication.md`. The signup, confirmation, recovery and
   refresh paths remain unproven, and the Agent's runtime still does not talk
   to the database.
+- **A hosted backup, and a mission that comes back.** The backup that Phase
+  AD asks for was a byte copy of two local files, and the release gate said
+  so in the same breath: `hostedRecoveryVerified` was false, because a file
+  copy is not a backup of a hosted database. `src/hosted-backup.mjs` takes a
+  reviewed mission to the mid-flight state on the real hosted database,
+  captures the live catalogue and the rows of the Agent's own schema with the
+  database's own SQL, restores them into a second schema on the same hosted
+  database, and runs the reviewed restore acceptance against the restored
+  copy. On the canonical project `devnstkszrtftfvcunwo` over the pooled route
+  and a verified TLS channel, and on the managed rehearsal database, the
+  backup captured four tables, eleven functions and the mid-flight mission;
+  the restored mission matched the source row by row with the same graph
+  digest, the same review digest and the same claim; the restored checkpoint
+  was byte for byte the checkpoint from the backup; the claim became
+  interrupted and never cancelled and never a completed result; the mission
+  continued only through an explicit reviewed resume; the task that had
+  already been verified was not verified again; and the mission completed with
+  the reviewed result. The negative control was refused by the server: a
+  restored checkpoint that disagrees with the reviewed graph could not
+  complete the mission. The mission, the restored schema and the identity the
+  drill provisioned were removed when the run ended, and one fact was found
+  on the way, that a slot row is deleted by the cascade when the objective it
+  holds is deleted, so the drill releases the slot before it removes the
+  mission. The release gate records the offline half as
+  `hosted-backup-restore-path-is-guarded-and-honest`; the gate runs offline
+  and never reaches a hosted database, so the evidence that a database was
+  exercised lives in this record and in `docs/hosted-backup-restore.md`. The
+  platform's own point-in-time recovery remains unproven, a mission
+  surviving host loss remains unproven, and the Agent's runtime still does
+  not talk to the database.

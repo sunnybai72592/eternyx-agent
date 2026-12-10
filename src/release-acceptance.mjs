@@ -11,6 +11,7 @@ import {rehearse as rehearseHostedMigration} from '../scripts/rehearse-hosted-mi
 import {applyHostedMigrations, CONFIRMATIONS, migrationPlan} from '../scripts/apply-hosted-migration.mjs';
 import {redactEndpoint} from './hosted-connection.mjs';
 import {authenticateHostedIdentity, HOSTED_FIXTURE_IDENTITIES, PLATFORM_STRING_COLUMNS, provisionStatement} from './hosted-authentication.mjs';
+import {BACKUP_SOURCE_SCHEMA, buildRestorePlan, restoreSchemaName, runHostedBackupDrill} from './hosted-backup.mjs';
 import {compareRecordings} from './reasoning-benchmark.mjs';
 import {runComparisonConsole} from './comparison-console.mjs';
 import {acceptCognitiveLifecycle} from './cognitive-acceptance.mjs';
@@ -1175,6 +1176,56 @@ export async function acceptLocalRelease(){
       assert.match(script,/survived rollback/);
       for(const block of script.match(/\$\$[\s\S]*?\$\$/g)||[])assert.doesNotMatch(block,/:'/);
       pass('hosted-authentication-path-is-guarded-and-honest',t);
+     }
+     t=start();{
+      // The hosted backup and restore path. Offline, this gate proves four
+      // things and no more: the drill refuses to address a host that is not
+      // the canonical project, it refuses the platform stand-in on the
+      // canonical host, the restore lands in a schema whose name is derived
+      // rather than trusted, and the reviewed restore acceptance still holds
+      // the negative control that a tampered restore must not be able to
+      // complete a mission.
+      //
+      // It does not claim that a hosted database was backed up or restored.
+      // That is an operator-held act against the real database, and its
+      // evidence is the release record, not this gate.
+      await assert.rejects(
+        ()=>runHostedBackupDrill({databaseUrl:'not-a-connection'}),
+        /INVALID_CONNECTION_URL/
+      );
+      await assert.rejects(
+        ()=>runHostedBackupDrill({databaseUrl:'postgresql://u:p@db.example.test:5432/postgres',target:'supabase'}),
+        /CANONICAL_TARGET_REQUIRED/
+      );
+      await assert.rejects(
+        ()=>runHostedBackupDrill({databaseUrl:'postgresql://u:p@db.devnstkszrtftfvcunwo.supabase.co:5432/postgres',target:'rehearsal'}),
+        /REHEARSAL_STANDIN_REFUSED_ON_CANONICAL_HOST/
+      );
+      assert.equal(restoreSchemaName('gate'),'eternyx_agent_restore_gate');
+      assert.throws(()=>restoreSchemaName('gate; drop schema public'),/RESTORE_SCHEMA_NAME_INVALID/);
+      const plan=buildRestorePlan({
+        schema:BACKUP_SOURCE_SCHEMA,
+        tables:[{name:'objectives',rls:true,forceRls:true,columns:[{table:'objectives',name:'id',type:'uuid',notNull:true,default:null}]}],
+        rows:[{name:'objectives',columns:['id'],csv:'id\n'}],
+        constraints:[{table:'objectives',name:'objectives_pkey',definition:'PRIMARY KEY (id)'}],
+        indexes:[],
+        functions:[{name:'digest',definition:'CREATE OR REPLACE FUNCTION eternyx_agent_supervised.digest(p_value jsonb) RETURNS text LANGUAGE sql AS $function$ SELECT 1 $function$'}]
+      },'eternyx_agent_restore_gate');
+      const statements=plan.ddl.join('\n')+'\n'+plan.post.join('\n');
+      assert.match(statements,/CREATE SCHEMA eternyx_agent_restore_gate;/);
+      assert.match(statements,/CREATE OR REPLACE FUNCTION eternyx_agent_restore_gate\.digest/);
+      assert.doesNotMatch(statements,/PGPASSWORD|postgres:\/\/|password=/);
+      // The reviewed acceptance keeps its negative control, and it does not
+      // hide a value inside a dollar quoted block, where the client would not
+      // substitute it.
+      const restore=readFileSync(join(root,'db','hosted-backup-restore-acceptance.sql'),'utf8');
+      assert.match(restore,/a tampered restore completed a mission/);
+      assert.match(restore,/the first checkpoint was rewritten by the resume/);
+      for(const block of restore.match(/\$\$[\s\S]*?\$\$/g)||[])assert.doesNotMatch(block,/:'/);
+      const drillMission=readFileSync(join(root,'db','hosted-backup-mission.sql'),'utf8');
+      assert.match(drillMission,/record_checkpoint/);
+      assert.doesNotMatch(drillMission,/settle\(/);
+      pass('hosted-backup-restore-path-is-guarded-and-honest',t);
      }
     t=start();{
      // The service levels and the incident record. The system measures a
