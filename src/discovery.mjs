@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {createGuardedContext,createContextScreener} from './guarded-context.mjs';
 const deny=code=>{throw Error(code);};
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
 const text=(v,max)=>typeof v==='string'&&v.trim().length>0&&v.isWellFormed()&&!v.includes('\0')&&Buffer.byteLength(v,'utf8')<=max;
@@ -10,7 +11,11 @@ const system='You are ETERNYX Discovery. Use only the supplied evidence excerpts
 export function createDiscovery({mode='locked',sources,adapter=null,context=null}={}){
  if(mode!=='offline-research')deny('DISCOVERY_LOCKED');
  if(adapter!==null&&typeof adapter?.generate!=='function')deny('INVALID_DISCOVERY_ADAPTER');
- if(context!==null&&typeof context.screen!=='function')deny('INVALID_RESEARCH_CONTEXT');
+ // The research channel is a model boundary, so the guard is not optional
+ // here either: a caller that supplies no context gets the guard rather than
+ // the old behaviour.
+ if(context===null)context=createContextScreener(createGuardedContext());
+ if(typeof context.screen!=='function')deny('INVALID_RESEARCH_CONTEXT');
  if(!Array.isArray(sources)||sources.length<1||sources.length>16)deny('INVALID_RESEARCH_CORPUS');
  const corpus=new Map(),lines=new Map(),contents=new Map();let bytes=0,busy=false;
  for(const s of structuredClone(sources)){
@@ -53,17 +58,14 @@ export function createDiscovery({mode='locked',sources,adapter=null,context=null
    // withheld whole: it is not sanitised line by line, because a partial
    // rewrite of a hostile document is how a bypass gets in. The withheld
    // source contributes no excerpt to the model and can never be cited.
-   let evidence=packet.evidence;
-   const withheldSources=[];
-   if(context!==null){
     const admitted=new Set();
+    const withheldSources=[];
     for(const sourceId of new Set(packet.evidence.map(e=>e.sourceId))){
      const screened=context.screen({source:'source',id:sourceId,content:contents.get(sourceId)});
      if(screened.shown)admitted.add(sourceId);
      else withheldSources.push({sourceId,reason:screened.reason,digest:screened.digest});
     }
-    evidence=packet.evidence.filter(e=>admitted.has(e.sourceId));
-   }
+    const evidence=packet.evidence.filter(e=>admitted.has(e.sourceId));
    const common={schema:'eternyx-research-report-v1',query:packet.query,matchingLines:packet.matchingLines,omittedMatches:packet.omittedMatches,networkUsed:false,claimsVerified:false,sourceAuthenticityVerified:false,...(withheldSources.length?{withheldSources}:{})};
    if(!evidence.length)return {...common,status:'insufficient',findings:[]};
    busy=true;

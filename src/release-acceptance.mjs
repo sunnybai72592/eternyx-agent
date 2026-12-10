@@ -44,6 +44,7 @@ import {createAdversarialGuard,runAdversarialSuite} from './adversarial-degradat
 import {createGuardedContext,createContextScreener,WITHHELD_MARKER} from './guarded-context.mjs';
 import {createDiscovery,RESEARCH_CONSENT} from './discovery.mjs';
 import {openControlPlane,SUBSYSTEMS} from './control-plane.mjs';
+import {probeModelBoundaries,MODEL_BOUNDARIES} from './model-boundary.mjs';
 import {openAuditChain} from './audit-chain.mjs';
 import {openCostLedger} from './cost-ledger.mjs';
 import {DatabaseSync} from 'node:sqlite';
@@ -811,6 +812,21 @@ export async function acceptLocalRelease(){
     }finally{plane.close();}
    }
    pass('unified-operator-surface-reports-every-subsystem',t);
+   t=start();{
+    // Every place where outside content can reach a model is registered, and
+    // every one of them withholds a hostile record while still admitting an
+    // ordinary one. A boundary that leaks fails the gate, and a boundary
+    // that withholds everything fails it too.
+    const boundaries=await probeModelBoundaries();
+    assert.equal(boundaries.passed,true);
+    assert.equal(boundaries.boundaries.length,MODEL_BOUNDARIES.length);
+    for(const boundary of boundaries.boundaries){
+     assert.equal(boundary.hostileWithheld,true,boundary.id);
+     assert.equal(boundary.ordinaryAdmitted,true,boundary.id);
+     assert.ok(boundary.quarantines>=1,boundary.id);
+    }
+   }
+   pass('every-model-boundary-screens-outside-content',t);
    t=start();{
     // The supervised runtime runs the reviewed graph in a separate OS worker
     // process. A crash is ambiguous, so it interrupts, keeps the durable

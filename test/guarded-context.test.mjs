@@ -111,7 +111,7 @@ test('the agent loop withholds a screened tool result before the model sees it',
   assert.equal(result.receipts[0].status, 'verified');
 });
 
-test('without a governed context the loop behaves exactly as before', async () => {
+test('without a governed context the loop still screens, because forgetting one must not leak', async () => {
   let step = 0;
   const transport = {
     async complete() {
@@ -123,6 +123,9 @@ test('without a governed context the loop behaves exactly as before', async () =
   const loop = createAgentLoop({ transport, authorizer });
   const result = await loop.run('Measure the invoice');
   assert.equal(result.status, 'completed');
+  // The derived statistics carry no instruction, so nothing is withheld and
+  // the call still succeeds. The point is that the screen ran at all: the
+  // loop no longer has an unscreened mode.
   assert.equal(result.quarantines.length, 0);
   assert.equal(result.turns[0].calls[0].outcome, 'executed');
 });

@@ -265,7 +265,14 @@ export function createSandbox({ root, egressHosts = [], commands = [], timeoutMs
   const names = Object.freeze(Object.keys(tools));
 
   function catalog() {
-    return names.map(name => Object.freeze({ name, description: DESCRIPTIONS[name].description, inputSchema: Object.freeze({ ...DESCRIPTIONS[name].schema }) }));
+    // The catalogue carries the validator with it, so a caller that offers
+    // these tools to a model can check an input without running anything.
+    return names.map(name => Object.freeze({
+      name,
+      description: DESCRIPTIONS[name].description,
+      inputSchema: Object.freeze({ ...DESCRIPTIONS[name].schema }),
+      validate: input => tools[name].validate(input) === true
+    }));
   }
 
   // Validate a proposed input without running anything.

@@ -1,4 +1,5 @@
 import {createHash,randomUUID} from 'node:crypto';
+import {createGuardedContext,createContextScreener,WITHHELD_MARKER} from './guarded-context.mjs';
 import {isDeepStrictEqual} from 'node:util';
 
 const deny=code=>{throw Error(code);};
@@ -18,13 +19,19 @@ const MAX_BODY=262144;
 // Egress is denied by default. A connector exists only because an operator
 // registered its origin, and a request exists only because it matched a
 // registered path on that origin.
-export function createConnectorTransport({mode='locked',origins,clock=Date.now,audit,authority,fetchImpl,timeoutMs=5000,maxBytes=262144}={}){
+export function createConnectorTransport({mode='locked',origins,clock=Date.now,audit,authority,fetchImpl,timeoutMs=5000,maxBytes=262144,context=null}={}){
  if(mode!=='loopback-rehearsal')deny('CONNECTOR_TRANSPORT_LOCKED');
  if(!Array.isArray(origins)||origins.length<1||origins.length>8)deny('CONNECTOR_INVALID_CONFIG');
  if(typeof clock!=='function'||!integer(timeoutMs,100,30000)||!integer(maxBytes,1024,MAX_BODY))deny('CONNECTOR_INVALID_CONFIG');
  if(audit!==undefined&&typeof audit.append!=='function')deny('CONNECTOR_INVALID_CONFIG');
  if(authority===undefined||typeof authority.verify!=='function')deny('CONNECTOR_IDENTITY_REQUIRED');
  if(typeof fetchImpl!=='function')deny('CONNECTOR_INVALID_CONFIG');
+ // The response of an external origin is outside the trust root, so it is
+ // screened before it can be placed in a model's context. The receipt keeps
+ // the verified bytes for the operator, who is inside the trust root, and the
+ // receipt also carries the screened rendering that a model may be given.
+ if(context===null)context=createContextScreener(createGuardedContext());
+ if(typeof context.screen!=='function')deny('CONNECTOR_INVALID_CONFIG');
  const connectors=new Map(),runs=new Map(),events=new Map(),receipts=new Map();
  let last=-1;
  function now(){const t=clock();if(!integer(t,0,Number.MAX_SAFE_INTEGER-300000)||t<last)deny('CONNECTOR_INVALID_CLOCK');last=t;return t;}
@@ -124,7 +131,8 @@ export function createConnectorTransport({mode='locked',origins,clock=Date.now,a
    try{payload=JSON.parse(text);}catch{run.state='failed';deny('CONNECTOR_RESPONSE_INVALID');}
   }
   if(!response.ok){run.state='failed';deny('CONNECTOR_RESPONSE_STATUS');}
-  const body={schema:'eternyx-connector-transport-receipt-v1',reviewHash:run.reviewHash,connectorId:connector.id,status:response.status,responseHash:digest(text),payload,externalActions:run.manifest.method==='POST'};
+  const screened=context.screen({source:'connector',id:connector.id,content:text});
+  const body={schema:'eternyx-connector-transport-receipt-v1',reviewHash:run.reviewHash,connectorId:connector.id,status:response.status,responseHash:digest(text),payload,modelContext:screened.shown?text:WITHHELD_MARKER,withheld:screened.shown?null:{reason:screened.reason,digest:screened.digest},externalActions:run.manifest.method==='POST'};
   const receipt={...body,resultHash:digest(body)};
   receipts.set(run.idempotencyKey,receipt);
   run.state='completed';run.result=receipt;
