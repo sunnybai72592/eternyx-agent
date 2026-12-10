@@ -45,6 +45,7 @@ import {createGuardedContext,createContextScreener,WITHHELD_MARKER} from './guar
 import {createDiscovery,RESEARCH_CONSENT} from './discovery.mjs';
 import {openControlPlane,SUBSYSTEMS} from './control-plane.mjs';
 import {probeModelBoundaries,MODEL_BOUNDARIES} from './model-boundary.mjs';
+import {createGovernedPlanner,createJsonTransportAdapter} from './governed-planner.mjs';
 import {openAuditChain} from './audit-chain.mjs';
 import {openCostLedger} from './cost-ledger.mjs';
 import {DatabaseSync} from 'node:sqlite';
@@ -827,6 +828,64 @@ export async function acceptLocalRelease(){
     }
    }
    pass('every-model-boundary-screens-outside-content',t);
+   t=start();{
+    // The planner has to be a model that passes the same gates as every
+    // other model call: a routed transport, a recorded cost, a hash-chained
+    // entry. It has to refuse a tool the operator did not allow, it has to
+    // refuse a response that is not a plan, and it has to be able to drive a
+    // long-horizon run to a verdict that the verifier alone owns.
+    const planDir=join(dir,'governed-planner');
+    mkdirSync(planDir,{recursive:true});
+    const planGateway=openInferenceGateway(join(planDir,'gateway.sqlite'),{mode:'offline-review',scope:{actor:'release-operator',tenant:'local'}});
+    const planRuntime=openObjectiveRuntime(join(planDir,'runtime.sqlite'),{mode:'offline-review',scope:{actor:'release-operator',tenant:'local'}});
+    try{
+     const planAdapter={complete:async()=>({text:JSON.stringify({action:'step',objective:'sum the invoice total'}),toolCalls:[],usage:{promptTokens:1,completionTokens:1,totalTokens:2}})};
+     planGateway.registerTransport({id:'planner-gate',provider:'fixture',model:'planner-gate',digest:'c'.repeat(64),locality:'local',costMicroUsd:0,adapter:planAdapter});
+     planGateway.route('planning','planner-gate');
+     const planner=createGovernedPlanner({gateway:planGateway,allowedTools:['math.sum']});
+     const first=await planner.plan({state:{run:{objective:'total the invoice',criteria:[]},receipts:[]},stepCount:0});
+     assert.equal(first.kind,'act');
+     assert.equal(first.plan.transportId,'planner-gate');
+     // The model call is on the record and the chain still recomputes.
+     assert.equal(planGateway.status().calls,1);
+     assert.equal(planGateway.verify().valid,true);
+     // A tool the operator did not allow stops the run rather than running.
+     // A purpose is bound to one transport for the life of the gateway, so
+     // this refusal is proven on its own gateway.
+     const hostileGateway=openInferenceGateway(join(planDir,'hostile.sqlite'),{mode:'offline-review',scope:{actor:'release-operator',tenant:'local'}});
+     try{
+      const hostileAdapter={complete:async()=>({text:JSON.stringify({action:'step',objective:'do it',tool:'shell.exec',arguments:{cmd:'rm'}}),toolCalls:[],usage:{promptTokens:1,completionTokens:1,totalTokens:2}})};
+      hostileGateway.registerTransport({id:'planner-hostile',provider:'fixture',model:'planner-hostile',digest:'e'.repeat(64),locality:'local',costMicroUsd:0,adapter:hostileAdapter});
+      hostileGateway.route('planning','planner-hostile');
+      const hostile=createGovernedPlanner({gateway:hostileGateway,allowedTools:['math.sum']});
+      await assert.rejects(()=>hostile.plan({state:{run:{objective:'x',criteria:[]}},stepCount:0}),/PLANNER_TOOL_NOT_ALLOWED/);
+     }finally{hostileGateway.close();}
+     // A response that is not a plan is refused rather than guessed at.
+     const garbageGateway=openInferenceGateway(join(planDir,'garbage.sqlite'),{mode:'offline-review',scope:{actor:'release-operator',tenant:'local'}});
+     try{
+      const garbageAdapter={complete:async()=>({text:'I think the invoice is fine.',toolCalls:[],usage:{promptTokens:1,completionTokens:1,totalTokens:2}})};
+      garbageGateway.registerTransport({id:'planner-garbage',provider:'fixture',model:'planner-garbage',digest:'f'.repeat(64),locality:'local',costMicroUsd:0,adapter:garbageAdapter});
+      garbageGateway.route('planning','planner-garbage');
+      const garbage=createGovernedPlanner({gateway:garbageGateway,allowedTools:['math.sum']});
+      await assert.rejects(()=>garbage.plan({state:{run:{objective:'x',criteria:[]}},stepCount:0}),/INVALID_PLANNER_RESPONSE/);
+     }finally{garbageGateway.close();}
+     // A model-driven run reaches a verdict the verifier alone owns.
+     const run=planRuntime.openRun({objective:'total the invoice',criteria:[{id:'sum',statement:'a receipt exists'}],bounds:{maxSteps:3,maxStepMs:1000,maxTotalMs:60000,maxToolCalls:10},plan:{step:1}});
+     const driven=createGovernedPlanner({gateway:planGateway,allowedTools:['math.sum']});
+     let step=0;
+     const loopFactory=()=>{step+=1;return createAgentLoop({transport:{async complete(){if(step===1)return {text:'',toolCalls:[{id:'call_1',name:'math.sum',arguments:{values:[40]}}]};return {text:'The total is 40.',toolCalls:[]};}},authorizer:{authorize:call=>({decision:'approved',callId:call.id,tool:call.name,arguments:call.arguments,grantId:'grant-'+call.id})}});};
+     const verifier={verify:({receipts})=>({objectiveVerified:receipts.length>0,verificationHash:'d'.repeat(64)})};
+     const result=await runObjective({runtime:planRuntime,runId:run.id,planner:driven,loopFactory,verifier});
+     assert.equal(result.state,'completed');
+     assert.equal(result.verdict.objectiveVerified,true);
+     assert.equal(planRuntime.state(run.id).run.state,'completed');
+     // A local model can be bridged into the gateway through the adapter.
+     const adapter=createJsonTransportAdapter({generate:async()=>JSON.stringify({action:'stop',reason:'nothing to do'})});
+     const turn=await adapter.complete({payload:{system:'s',messages:[{role:'user',content:'x'}]},maxTokens:64});
+     assert.equal(JSON.parse(turn.text).action,'stop');
+    }finally{planRuntime.close();planGateway.close();}
+   }
+   pass('model-planner-drives-the-long-horizon-run',t);
    t=start();{
     // The supervised runtime runs the reviewed graph in a separate OS worker
     // process. A crash is ambiguous, so it interrupts, keeps the durable

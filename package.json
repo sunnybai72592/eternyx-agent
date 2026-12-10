@@ -46,6 +46,7 @@
     "adversarial": "node src/adversarial-cli.mjs",
     "context": "node src/guarded-context-cli.mjs",
     "eternyx": "node src/eternyx-cli.mjs",
-    "boundaries": "node src/model-boundary-cli.mjs"
+    "boundaries": "node src/model-boundary-cli.mjs",
+    "planner": "node src/governed-planner-cli.mjs"
   }
 }
