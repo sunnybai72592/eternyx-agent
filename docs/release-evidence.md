@@ -219,11 +219,42 @@ The check runs entirely offline against local SQLite and an in-process fake
 scheduler. It is evidence about the supervisor's own bounds, not about
 unattended operation of anything real.
 
+## Cross-host lease acceptance
+
+The local release gate records a `cross-host-lease-and-distributed-lock`
+check. It proves that the first acquisition takes fence one, that a live lease
+is exclusive so a second host is refused with `LEASE_HELD` rather than served,
+that a host which does not hold the fence can neither renew nor release, that
+the fence is monotonic across reacquisition and takeover, that a host taken
+over is fenced out for good, that expiry is explicit and recorded, and that
+the lease event chain still verifies.
+
+The same check asserts the posture of the hosted candidate: the schema is
+created and revoked from `anon`, `authenticated` and `service_role`, row level
+security is enabled *and* forced on all three tables, every function is
+revoked from the API roles, cross-host exclusion is enforced by the schema
+itself with an advisory lock and a row lock rather than only by the caller,
+and the generated hosted migration contains the same schema without its own
+transaction control.
+
+Two further pieces of evidence exist outside the local gate. The PostgreSQL
+acceptance script `db/hosted-lease-acceptance.sql` proves the same three
+rules against real PostgreSQL, and the hosted migration rehearsal applies,
+rolls back and reapplies the generated migration on a disposable local
+PostgreSQL instance and runs that acceptance script against the *generated*
+migration rather than only against the candidate it came from. CI runs both
+against PostgreSQL 17.
+
+The local part of the evidence runs against one SQLite file on one
+filesystem. It proves the contract, not the distribution.
+
 ## What this does not establish
 
 - The scheduler acceptance proves fencing, classification and hash-chained
   events in a plaintext single-file ledger on one host. It does not prove
   cross-host leases, distributed locking, or a hosted PostgreSQL deployment.
+  The cross-host lease candidate covers the lease between hosts; the
+  scheduler ledger itself is still local and single host.
 - The recovery drill proves rollback and durability on one host with local
   SQLite. It does not prove replication, cross host leases, distributed
   locking, or independent trust anchors.
@@ -265,3 +296,12 @@ unattended operation of anything real.
   ambiguous. It does not prove that a real unattended workload behaves, that
   the bounds are the right ones, or that a suspended mandate can be resumed
   safely. No cost model and no anomaly detection are exercised.
+- The cross-host lease acceptance proves the three rules of the lease
+  contract: exclusive acquisition, fencing on takeover, and explicit
+  recorded expiry. It does not prove the lease survives a database restart, a
+  network partition between two hosts, a clock skew between hosts, or that
+  the advisory lock is sufficient under every PostgreSQL configuration. The
+  hosted schema is still a review candidate: no hosted database was touched,
+  no project was configured, and the API roles have no privilege on it. The
+  local store is a rehearsal on one filesystem and cannot arbitrate between
+  real hosts.
