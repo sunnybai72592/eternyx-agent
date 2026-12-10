@@ -378,3 +378,13 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   an injection split across several tool results is caught, or that a model
   is safe once ordinary-looking content reaches its context. The gate used
   no hosted model, no network and no real agent.
+- The unified operator surface acceptance proves that one status reports
+  every subsystem that keeps durable state, that a store which is configured
+  but absent is a finding, that asking for the status never creates the store
+  that is missing, and that a hash chain which no longer recomputes degrades
+  the whole surface with the sequence number where it broke. It does not
+  prove that the subsystems share a store, a chain or a transaction, that
+  every subsystem is reachable through this surface, that the in-process
+  subsystems are covered, or that a chain which verifies is complete or was
+  written by an authorised writer. The gate ran entirely offline against
+  local rehearsal stores.
