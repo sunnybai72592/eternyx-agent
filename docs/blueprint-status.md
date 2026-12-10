@@ -194,3 +194,13 @@ The six locked capabilities in the intelligence kernel could only be unlocked by
 The capability promotion registry makes `locked` a state. A promotion is evidence-bound, gated on its own review, and refused by the system itself when a review check failed, when a remote promotion has no egress review or budget, or when a local promotion carries remote bounds. Activation needs the exact typed review and a demotion back to locked is itself a reviewed, recorded event.
 
 The documented detail is in `docs/capability-promotion.md`. The release gate records the check as `locked-capability-promotion-with-approval-record`, and `src/capability-registry-cli.mjs` lets an operator read the levels, the promotions and the chain. The gate runs entirely offline and does not unlock a capability in the kernel.
+
+## Fourteenth gap addressed after this review
+
+The tool registry was five deterministic functions. That is the right foundation and it was deliberately small, but it was also the whole capability surface: the agent could not read a file, could not call a service and could not run a program.
+
+The sandboxed tool surface is the other half, built so that reaching outside is the normal case and escaping is the one that is refused. Every path is confined to an operator-chosen root by resolving it twice, lexically and then through the real filesystem, so a symlink inside the root that points out of it is refused. Every external target is on an allowlist the operator chose, and a program that is not named does not run. Every result is verified against the bytes that were read, written, produced or fetched, so a failed verification is a denial and not a partial result.
+
+The documented detail is in `docs/sandboxed-tool-surface.md`. The release gate records the check as `sandboxed-tool-surface-executes-and-verifies`, and `src/sandbox-tools-cli.mjs` lets an operator run one allowlisted tool against an operator-configured root.
+
+What this does not close: the surface is not yet wired into the agent loop, so a model cannot call these tools yet; the allowlists are exact-match and do not describe argument shapes; and the sandbox constrains the filesystem, the process and the egress host, but it is not a kernel-level boundary against a hostile program.
