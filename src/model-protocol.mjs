@@ -53,6 +53,38 @@ function record(v) {
   return v !== null && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype;
 }
 
+// Copy only bounded JSON data; never hand the transport caller-owned schema
+// objects or mutable nested history. Reject accessors and sparse arrays.
+function snapshotRequestData(value) {
+  let nodes=0;
+  function copy(v,depth=0){
+    if(++nodes>65536||depth>24)deny('REQUEST_DATA_LIMIT');
+    if(v===null||typeof v==='boolean'||(typeof v==='number'&&Number.isFinite(v)))return v;
+    if(bounded(v,65536))return v;
+    if(Array.isArray(v)){
+      if(v.length>4096||Object.keys(v).length!==v.length)deny('INVALID_REQUEST_DATA');
+      const out=[];
+      for(let i=0;i<v.length;i++){
+        const d=Object.getOwnPropertyDescriptor(v,String(i));
+        if(!d||!Object.hasOwn(d,'value'))deny('INVALID_REQUEST_DATA');
+        out.push(copy(d.value,depth+1));
+      }
+      return Object.freeze(out);
+    }
+    if(record(v)){
+      const keys=Object.keys(v);
+      if(keys.length>256||keys.some(k=>!bounded(k,256)))deny('REQUEST_DATA_LIMIT');
+      return Object.freeze(Object.fromEntries(keys.map(k=>{
+        const d=Object.getOwnPropertyDescriptor(v,k);
+        if(!d||!Object.hasOwn(d,'value'))deny('INVALID_REQUEST_DATA');
+        return [k,copy(d.value,depth+1)];
+      })));
+    }
+    deny('INVALID_REQUEST_DATA');
+  }
+  return copy(value);
+}
+
 // A tool call as the protocol expresses it: a call id, a registered tool
 // name, and a JSON argument object. The arguments are parsed strictly: a
 // string that is not valid JSON, or JSON that is not a plain object, is a
@@ -95,7 +127,7 @@ export function validateTurn(turn) {
 // shown. This is a read of the registry, never a way to extend it.
 export function toolDefinitions(catalog) {
   if (!Array.isArray(catalog) || catalog.length > 32) deny('INVALID_CATALOG');
-  return Object.freeze(catalog.map(t => Object.freeze({
+  return snapshotRequestData(catalog.map(t => ({
     name: t.name,
     description: t.description,
     parameters: t.inputSchema
@@ -124,9 +156,11 @@ export function buildRequest({ system, messages, tools, maxTokens }) {
     }
   }
   if (pending.size) deny('INVALID_TOOL_HISTORY');
-  if (!Array.isArray(tools)) deny('INVALID_TOOLS');
+  if (!Array.isArray(tools) || tools.length>32) deny('INVALID_TOOLS');
   if (!Number.isInteger(maxTokens) || maxTokens < 16 || maxTokens > 8192) deny('INVALID_MAX_TOKENS');
-  return Object.freeze({ system, messages: Object.freeze(messages.map(m => Object.freeze(m))), tools: Object.freeze(tools), maxTokens });
+  const snapshot=snapshotRequestData({system,messages,tools,maxTokens});
+  if(Buffer.byteLength(JSON.stringify(snapshot),'utf8')>2097152)deny('REQUEST_DATA_LIMIT');
+  return snapshot;
 }
 
 // The result of a tool execution, as it is returned to the model. The output
