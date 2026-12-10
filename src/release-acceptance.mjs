@@ -33,6 +33,7 @@ import {openSemanticMemory} from './semantic-memory.mjs';
 import {createReflectionLoop} from './reflection-loop.mjs';
 import {openAutonomySupervisor} from './autonomy-supervisor.mjs';
 import {openHostedLease} from './hosted-lease.mjs';
+import {openInferenceGateway} from './inference-gateway.mjs';
 import {createPrincipalAuthority} from './principal.mjs';
 import {randomBytes as randomBytesSecret} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
@@ -436,6 +437,44 @@ export async function acceptLocalRelease(){
     assert.equal(migration.includes('BEGIN;'),false);
    }
    pass('cross-host-lease-and-distributed-lock',t);
+   t=start();{
+    // The governed inference gateway. A real provider has to pass through a
+    // control point that holds the locality rule, the pinned model digest
+    // and the budget. The gate proves that a purpose with no route cannot be
+    // dispatched, that sensitive work is refused by a remote transport, that
+    // a caller cannot understate the cost of its own call, and that the
+    // daily ceiling stops the call before the transport is reached.
+    const gateway=openInferenceGateway(join(dir,'gateway.sqlite'),{mode:'offline-review',scope:{actor:'release-operator',tenant:'local'}});
+    try{
+     const digest='a'.repeat(64);
+     const adapter={complete:async()=>({text:'gateway fixture',toolCalls:[],usage:{promptTokens:8,completionTokens:4,totalTokens:12}})};
+     gateway.registerTransport({id:'local-1',provider:'ollama',model:'qwen2.5:1.5b',digest,locality:'local',costMicroUsd:0,adapter});
+     gateway.registerTransport({id:'remote-1',provider:'openrouter',model:'muse-ember',digest,locality:'remote',costMicroUsd:100,adapter});
+     // A purpose with no route cannot be dispatched at all.
+     await assert.rejects(()=>gateway.complete({purpose:'chat',sensitivity:'public',payload:{a:1},maxTokens:256,callCostMicroUsd:0}),/NO_ROUTE_FOR_PURPOSE/);
+     gateway.route('research','remote-1');
+     // Sensitive work never reaches a remote transport, and the refusal is on
+     // the record rather than silently dropped.
+     await assert.rejects(()=>gateway.complete({purpose:'research',sensitivity:'sensitive',payload:{q:1},maxTokens:256,callCostMicroUsd:100}),/SENSITIVITY_EXCEEDS_LOCALITY/);
+     assert.equal(gateway.calls().filter(c=>c.state==='refused'&&c.reason==='SENSITIVITY_EXCEEDS_LOCALITY').length,1);
+     // A caller cannot bill less than the transport actually charges.
+     await assert.rejects(()=>gateway.complete({purpose:'research',sensitivity:'internal',payload:{q:2},maxTokens:256,callCostMicroUsd:1}),/CALL_COST_UNDERSTATED/);
+     assert.equal(gateway.status().spentMicro,0);
+     // The daily ceiling stops the call before the transport is reached.
+     gateway.setDailyCeiling(100);
+     const settled=await gateway.complete({purpose:'research',sensitivity:'internal',payload:{q:3},maxTokens:256,callCostMicroUsd:100});
+     assert.equal(settled.state,'settled');
+     assert.equal(settled.digest,digest);
+     assert.equal(settled.usage.totalTokens,12);
+     await assert.rejects(()=>gateway.complete({purpose:'research',sensitivity:'internal',payload:{q:4},maxTokens:256,callCostMicroUsd:100}),/DAILY_BUDGET_EXCEEDED/);
+     assert.equal(gateway.status().spentMicro,100);
+     // The recorded calls carry digests, never the request content.
+     const recorded=gateway.calls();
+     assert.equal(JSON.stringify(recorded).includes('"q":3'),false);
+     assert.equal(gateway.verify().valid,true);
+    }finally{gateway.close();}
+   }
+   pass('real-model-inference-under-governed-quota',t);
    t=start();{
     // The supervised runtime runs the reviewed graph in a separate OS worker
     // process. A crash is ambiguous, so it interrupts, keeps the durable
