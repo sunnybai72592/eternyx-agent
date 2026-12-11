@@ -1571,3 +1571,50 @@ mandate and not whether the holder would honour the mandate's bounds, its
 tools or its budget, and the supervisor is not yet wired to it; there is no
 hosted candidate; and a mission that leaves its mandate is recorded in the
 ledger but nothing yet carries that record to a human.
+
+### The escalations are the product
+
+The supervisor suspends on ambiguity and the ledger holds an unsettled action
+open forever. Both do the right thing quietly, and quiet is the problem: an
+operator watching the console sees an idle machine and cannot tell "nothing
+to do" from "stopped, waiting for a decision it will never make on its own".
+
+`src/escalation-surface.mjs` is that surface: a durable queue of escalations.
+Every suspension, exhausted budget, lost lease and uncertain action raises
+one, and every transition — raise, repeat, delivery, delivery failure,
+acknowledgement, human decision — is on a hash chain.
+
+Three properties make it a control rather than a log:
+
+- **Only a human closes one.** A decision requires an operator key, and the
+  supervisor and the ledger bridge hold none, so they can raise an escalation
+  and cannot close it. The key is never written to the database, the chain or
+  the event detail.
+- **A failed delivery is not a resolution.** The escalation stays open, is
+  retried with a backoff, and ends at `undeliverable` — visible, and still
+  needing a person. It is never dropped and never marked done.
+- **Evidence is quarantined, not sanitised.** A record that fails inspection
+  leaves the body as a reason and a digest. The bytes never appear.
+
+`src/mandate-escalation.mjs` is the bridge that reads the states the
+supervisor and the ledger already produce. It maps only the reasons it knows;
+an unrecognised reason is refused with `UNKNOWN_SUPERVISOR_REASON` rather
+than invented, and ordinary progress raises nothing, because a queue that
+carries progress becomes noise and a queue that carries noise gets ignored.
+
+`src/escalation-acceptance.mjs` measures fifteen stages, all passing:
+`escalationRaised: true`, `humanResolutionRequired: true`,
+`deliveryFailureKeptOpen: true`, `hostileEvidenceWithheld: true`,
+`externalChannelContacted: false`, `modelCalls: 0`. The release gate records
+it as
+`a-mandate-leaving-its-mandate-escalates-and-only-a-human-can-close-it`.
+
+What this does not close: no external channel was contacted — the transport
+is a local outbox and the surface says so; the operator key authenticates a
+capability and not a person, so there is no per-operator identity and no key
+rotation; the channel itself is still an open product decision; a resolved
+escalation does not resume anything; the bridge recognises a fixed set of
+reasons, so a mandate that stops for a reason it does not know raises
+nothing; the surface is not yet wired into a running supervisor, so an
+operator still has to watch the queue; and no evidence was rendered to a
+model.

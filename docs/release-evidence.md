@@ -1059,3 +1059,31 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   not yet wired to it; there is no hosted candidate; and a mission that leaves
   its mandate is recorded in the ledger but nothing yet carries that record to
   a human.
+
+- **Phase AF slice 2 — the escalation surface.** `src/escalation-surface.mjs`
+  is a durable queue of escalations: every supervisor suspension, exhausted
+  budget, lost lease and uncertain ledger action raises one, and every
+  transition is appended to a hash-chained log with append-only triggers.
+  A decision requires an operator key that the supervisor and the ledger
+  bridge do not hold, so the machine can raise an escalation and cannot
+  close one; the key is never written to the database, the chain or the
+  event detail. A failed delivery keeps the escalation open, retries it with
+  a backoff, and ends at `undeliverable` rather than `resolved`. Evidence
+  from outside the trust root is quarantined rather than sanitised, so a
+  withheld record leaves the body as a reason and a digest and never as
+  bytes. `src/mandate-escalation.mjs` bridges the states the supervisor and
+  the ledger already produce, refusing an unrecognised reason rather than
+  inventing one and raising nothing for ordinary progress.
+  `src/escalation-acceptance.mjs` measures fifteen stages, all passing.
+  Evidence: `escalationRaised: true`, `humanResolutionRequired: true`,
+  `deliveryFailureKeptOpen: true`, `hostileEvidenceWithheld: true`,
+  `externalChannelContacted: false`, `modelCalls: 0`. The release gate
+  records it as
+  `a-mandate-leaving-its-mandate-escalates-and-only-a-human-can-close-it`.
+  What this does not close: no external channel was contacted and the
+  transport is a local outbox; the operator key authenticates a capability
+  and not a person, with no rotation and no revocation; the delivery channel
+  is still an open product decision; a resolved escalation does not resume
+  anything; the bridge recognises a fixed set of reasons; the surface is not
+  yet wired into a running supervisor; and no evidence was rendered to a
+  model.
