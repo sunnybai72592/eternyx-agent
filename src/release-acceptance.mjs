@@ -27,6 +27,7 @@ import {defineCommand,createExecutionRuntime} from './execution-runtime.mjs';
 import {acceptOsSandboxEndToEnd} from './os-sandbox-acceptance.mjs';
 import {acceptGovernedBrowserEndToEnd} from './governed-browser-acceptance.mjs';
 import {acceptMandateLedgerEndToEnd} from './mandate-ledger-acceptance.mjs';
+import {acceptEscalationEndToEnd} from './escalation-acceptance.mjs';
 import {createOsSandbox} from './os-sandbox.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
@@ -1852,6 +1853,51 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
     const ledgerDoc=readFileSync(join(root,'docs','mandate-ledger.md'),'utf8');
     assert.match(ledgerDoc,/What this does not close/);
     pass('a-mandate-ledger-arbitrates-between-hosts',t);
+    }
+    t=start();{
+    // When a mandate leaves its mandate, a human is told, and only a human
+    // can say it was handled.
+    //
+    // The supervisor suspends on ambiguity and the ledger holds an unsettled
+    // action open forever. Both are correct and both are quiet, and a quiet
+    // suspension is indistinguishable from an idle machine. This leg
+    // measures the escalation surface: that a suspension raises an
+    // escalation, that the machine cannot close it, that a failed delivery
+    // keeps it open, and that hostile evidence is withheld rather than
+    // carried.
+    const escalation=await acceptEscalationEndToEnd({});
+    assert.equal(escalation.state,'passed');
+    assert.equal(escalation.acceptance.stages.length,15);
+    for(const stage of escalation.acceptance.stages)assert.equal(stage.state,'passed',JSON.stringify(stage));
+    // A suspension raises an escalation, and ordinary progress does not.
+    const raised=escalation.acceptance.stages.find(s=>s.id==='a-suspended-mandate-raises-an-escalation').detail;
+    assert.equal(raised.severity,'high');
+    const progress=escalation.acceptance.stages.find(s=>s.id==='ordinary-progress-is-not-an-escalation').detail;
+    assert.equal(progress.reason,'NOT_AN_ESCALATION');
+    // The machine cannot close one: no operator key, no resolution.
+    const machine=escalation.acceptance.stages.find(s=>s.id==='the-machine-cannot-close-an-escalation').detail;
+    assert.equal(machine.autoResolved,0);
+    assert.equal(machine.refusal,'ESCALATION_OPERATOR_KEY_REQUIRED');
+    // A human decision closes it, and the decision is on the chain.
+    const human=escalation.acceptance.stages.find(s=>s.id==='a-human-decision-closes-it-and-is-on-the-chain').detail;
+    assert.equal(human.decision,'release');
+    assert.equal(human.by,'operator-1');
+    // A failed delivery keeps it open and ends undeliverable, never resolved.
+    const failed=escalation.acceptance.stages.find(s=>s.id==='a-failed-delivery-keeps-it-open-and-never-resolves-it').detail;
+    assert.equal(failed.finalState,'undeliverable');
+    assert.notEqual(failed.finalState,'resolved');
+    // Hostile evidence is withheld from the body, and the bytes do not leak.
+    const hostile=escalation.acceptance.stages.find(s=>s.id==='hostile-evidence-is-withheld-from-the-body').detail;
+    assert.equal(hostile.status,'withheld');
+    assert.equal(hostile.reason,'INSTRUCTION_INJECTION');
+    // The channel was a fixture and the report says so.
+    assert.equal(escalation.acceptance.evidence.externalChannelContacted,false);
+    assert.equal(escalation.acceptance.evidence.modelCalls,0);
+    const escalationSource=readFileSync(join(root,'src','escalation-surface.mjs'),'utf8');
+    assert.match(escalationSource,/What this does not close/);
+    const escalationDoc=readFileSync(join(root,'docs','escalation-surface.md'),'utf8');
+    assert.match(escalationDoc,/What this does not close/);
+    pass('a-mandate-leaving-its-mandate-escalates-and-only-a-human-can-close-it',t);
     }
     t=start();{
      // One mission, one identity, one ledger.
