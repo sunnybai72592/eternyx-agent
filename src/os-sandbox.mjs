@@ -81,6 +81,27 @@ export const OS_SANDBOX_DEFAULT_LIMITS = Object.freeze({
 
 export const OS_SANDBOX_LIMITS = Object.freeze(['cpuSeconds', 'memoryBytes', 'processes', 'openFiles', 'fileSizeBytes']);
 
+// The confinement profiles.
+//
+// A profile is the set of kernel primitives that are used, and the choice of
+// profile changes the strength of the boundary, so it is declared in the
+// review manifest and committed to by the review hash.
+//
+//   program  the process is mapped to root inside the user namespace, so it
+//            cannot act as the operator outside it, and its address space is
+//            bounded with RLIMIT_AS
+//   browser  the process keeps its own uid inside the user namespace, because
+//            a browser that believes it is root refuses to run its own
+//            sandbox, and its memory is bounded with RLIMIT_DATA because a
+//            browser reserves a very large virtual address space and a limit
+//            that stops it from starting is not a limit on its memory
+//
+// The browser profile is a weaker user-namespace boundary than the program
+// profile: inside the namespace the process is the operator by uid. It is
+// used because a browser with its own sandbox intact is worth more than a
+// browser whose own sandbox was switched off to make the uid work.
+export const OS_SANDBOX_PROFILES = Object.freeze(['program', 'browser']);
+
 // Quote one argument for a shell command line.
 //
 // The pty is allocated by `script`, which runs the command through a shell,
@@ -171,19 +192,20 @@ function resolveTool(name, binDirs) {
 // a host that forbids the user namespace forbids it for the whole run.
 const probeCache = new Map();
 
-export function probeOsSandbox({ binDirs = DEFAULT_BIN_DIRS } = {}) {
-  const key = Array.isArray(binDirs) ? binDirs.join('\u0000') : '';
+export function probeOsSandbox({ binDirs = DEFAULT_BIN_DIRS, profile = 'program' } = {}) {
+  const key = (Array.isArray(binDirs) ? binDirs.join('\u0000') : '') + '\u0001' + profile;
   if (probeCache.has(key)) return probeCache.get(key);
-  const result = runOsSandboxProbe(binDirs);
+  const result = runOsSandboxProbe(binDirs, profile);
   probeCache.set(key, result);
   return result;
 }
 
-function runOsSandboxProbe(binDirs) {
+function runOsSandboxProbe(binDirs, profile) {
   if (process.platform !== 'linux') return { supported: false, reason: 'OS_SANDBOX_UNSUPPORTED_PLATFORM' };
+  if (!OS_SANDBOX_PROFILES.includes(profile)) return { supported: false, reason: 'OS_SANDBOX_INVALID_CONFIG' };
   const unshare = resolveTool('unshare', binDirs);
   if (unshare === null) return { supported: false, reason: 'OS_SANDBOX_TOOL_MISSING' };
-  const probe = spawnSync(unshare, ['--user', '--map-root-user', '--mount', '--pid', '--fork', '--mount-proc', '--ipc', '--uts', '--net', '--', '/bin/true'], { encoding: 'utf8', timeout: 15000 });
+  const probe = spawnSync(unshare, [...namespaceArgsFor(profile), '--', '/bin/true'], { encoding: 'utf8', timeout: 15000 });
   if (probe.error) return { supported: false, reason: 'OS_SANDBOX_PROBE_FAILED' };
   if (probe.status !== 0) {
     const detail = (probe.stderr || '').trim().split('\n')[0] || 'OS_SANDBOX_PROBE_FAILED';
@@ -192,13 +214,33 @@ function runOsSandboxProbe(binDirs) {
   return { supported: true, reason: null };
 }
 
+// The namespace arguments for one profile.
+//
+// `--fork` is required with a pid namespace so that the program becomes pid 1
+// in its own namespace, and `--mount-proc` mounts the procfs that belongs to
+// that namespace, so the program sees its own processes and not the host's.
+//
+// The user namespace is entered two different ways. The program profile maps
+// the operator to root inside the namespace, so the program cannot act as the
+// operator outside it. The browser profile maps the operator to the operator's
+// own uid, because a browser started as root inside the namespace refuses to
+// run at all — and a browser that is switched off its own sandbox to be
+// allowed to start is a browser that is not confined.
+function namespaceArgsFor(profile, uid = process.getuid(), gid = process.getgid()) {
+  const user = profile === 'browser'
+    ? ['--user', `--map-user=${uid}`, `--map-group=${gid}`]
+    : ['--user', '--map-root-user'];
+  return [...user, '--mount', '--pid', '--fork', '--mount-proc', '--ipc', '--uts', '--net'];
+}
+
 // Create the sandbox.
 //
 // The declaration it returns is what goes into the review manifest, so the
 // reviewer approves the confinement and not only the command.
-export function createOsSandbox({ mode = 'locked', binDirs = DEFAULT_BIN_DIRS, limits = OS_SANDBOX_DEFAULT_LIMITS, pty = false } = {}) {
+export function createOsSandbox({ mode = 'locked', binDirs = DEFAULT_BIN_DIRS, limits = OS_SANDBOX_DEFAULT_LIMITS, pty = false, profile = 'program' } = {}) {
   if (mode !== 'linux-isolated') deny('OS_SANDBOX_LOCKED');
   if (process.platform !== 'linux') deny('OS_SANDBOX_UNSUPPORTED_PLATFORM');
+  if (!OS_SANDBOX_PROFILES.includes(profile)) deny('OS_SANDBOX_INVALID_CONFIG');
   if (!Array.isArray(binDirs) || binDirs.length < 1 || binDirs.length > 8 || !binDirs.every(dir => typeof dir === 'string' && isAbsolute(dir) && !dir.includes('\0'))) deny('OS_SANDBOX_INVALID_CONFIG');
   if (typeof pty !== 'boolean') deny('OS_SANDBOX_INVALID_CONFIG');
   if (!limits || typeof limits !== 'object') deny('OS_SANDBOX_INVALID_CONFIG');
@@ -237,10 +279,15 @@ export function createOsSandbox({ mode = 'locked', binDirs = DEFAULT_BIN_DIRS, l
   if (!probe.supported) deny(probe.reason);
 
   // The resource arguments, in the order the kernel wants them.
+  //
+  // The memory limit is the one that differs between the profiles. A browser
+  // reserves a very large virtual address space before it allocates anything,
+  // so RLIMIT_AS stops it from starting rather than from using too much, and
+  // the browser profile bounds the data segment instead.
   function resourceArgs() {
     const args = [
       `--cpu=${declared.cpuSeconds}`,
-      `--as=${declared.memoryBytes}`,
+      profile === 'browser' ? `--data=${declared.memoryBytes}` : `--as=${declared.memoryBytes}`,
       `--nofile=${declared.openFiles}`,
       `--fsize=${declared.fileSizeBytes}`
     ];
@@ -255,12 +302,7 @@ export function createOsSandbox({ mode = 'locked', binDirs = DEFAULT_BIN_DIRS, l
   // belongs to that namespace, so the program sees its own processes and not
   // the host's.
   function namespaceArgs() {
-    return [
-      '--user', '--map-root-user',
-      '--mount', '--pid', '--fork', '--mount-proc',
-      '--ipc', '--uts',
-      '--net'
-    ];
+    return namespaceArgsFor(profile);
   }
 
   // The launcher for one program.
@@ -284,8 +326,10 @@ export function createOsSandbox({ mode = 'locked', binDirs = DEFAULT_BIN_DIRS, l
   function describe() {
     return {
       schema: OS_SANDBOX_SCHEMA,
+      profile,
       namespaces: [...OS_SANDBOX_NAMESPACES],
       limits: { ...declared },
+      memoryLimit: profile === 'browser' ? 'data-segment' : 'address-space',
       pty,
       network: 'none'
     };
@@ -294,6 +338,7 @@ export function createOsSandbox({ mode = 'locked', binDirs = DEFAULT_BIN_DIRS, l
   return Object.freeze({
     schema: OS_SANDBOX_SCHEMA,
     mode,
+    profile,
     pty,
     namespaces: [...OS_SANDBOX_NAMESPACES],
     limits: Object.freeze({ ...declared }),
