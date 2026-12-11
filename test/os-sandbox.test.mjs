@@ -1,26 +1,32 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createOsSandbox, shellQuote, countOwnedProcesses, countOwnedTasks, OS_SANDBOX_SCHEMA, OS_SANDBOX_NAMESPACES, OS_SANDBOX_DEFAULT_LIMITS } from '../src/os-sandbox.mjs';
+import { createOsSandbox, shellQuote, countOwnedProcesses, countOwnedTasks, probeOsSandbox, OS_SANDBOX_SCHEMA, OS_SANDBOX_NAMESPACES, OS_SANDBOX_DEFAULT_LIMITS } from '../src/os-sandbox.mjs';
 import { runSandboxed, runOsSandboxAcceptance, acceptOsSandboxEndToEnd } from '../src/os-sandbox-acceptance.mjs';
 
 const linux = process.platform === 'linux';
-const opts = { skip: linux ? false : 'the operating-system sandbox requires a Linux host' };
+// The host is asked, not assumed. A host that forbids the namespaces has
+// the tools and not the permission, and the sandbox refuses it rather than
+// pretending. Such a host skips these tests; it never passes them.
+const probe = probeOsSandbox();
+const confined = linux && probe.supported;
+const opts = { skip: confined ? false : 'the operating-system sandbox requires a Linux host that permits user namespaces' };
+const refusal = { skip: linux ? false : 'the operating-system sandbox requires a Linux host' };
 
 test('a locked sandbox is refused rather than degraded', () => {
   assert.throws(() => createOsSandbox({ mode: 'locked' }), /OS_SANDBOX_LOCKED/);
 });
 
-test('a sandbox without the kernel primitives is refused', () => {
+test('a sandbox without the kernel primitives is refused', refusal, () => {
   assert.throws(() => createOsSandbox({ mode: 'linux-isolated', binDirs: ['/nonexistent-os-sandbox-bin'] }), /OS_SANDBOX_TOOL_MISSING/);
 });
 
-test('an invalid limit is refused', () => {
+test('an invalid limit is refused', refusal, () => {
   assert.throws(() => createOsSandbox({ mode: 'linux-isolated', limits: { memoryBytes: 1024 } }), /OS_SANDBOX_INVALID_CONFIG/);
   assert.throws(() => createOsSandbox({ mode: 'linux-isolated', limits: { cpuSeconds: 0 } }), /OS_SANDBOX_INVALID_CONFIG/);
   assert.throws(() => createOsSandbox({ mode: 'linux-isolated', limits: { unknownLimit: 5 } }), /OS_SANDBOX_INVALID_CONFIG/);
 });
 
-test('a pid limit at or below the host usage is refused', () => {
+test('a pid limit at or below the host usage is refused', refusal, () => {
   const owned = countOwnedTasks();
   assert.throws(() => createOsSandbox({ mode: 'linux-isolated', limits: { processes: 2 } }), /OS_SANDBOX_PID_LIMIT_UNSAFE/);
   assert.equal(typeof owned, 'number');
@@ -114,7 +120,29 @@ test('the whole acceptance passes', opts, async () => {
   assert.equal(report.acceptance.evidence.modelCalls, 0);
 });
 
-test('the acceptance refuses to run on a host without the primitives', async () => {
+test('the acceptance reports a host that cannot confine as skipped and never as passed', opts, async () => {
   const report = await runOsSandboxAcceptance({});
   assert.equal(report.passed, true);
+  assert.equal(report.skipped, false);
+});
+
+test('a host that forbids the namespaces is reported as skipped and never as passed', async () => {
+  const report = await runOsSandboxAcceptance({ probe: { supported: false, reason: 'OS_SANDBOX_NAMESPACE_REFUSED' } });
+  assert.equal(report.skipped, true);
+  assert.equal(report.passed, false);
+  assert.equal(report.reason, 'OS_SANDBOX_NAMESPACE_REFUSED');
+  assert.equal(report.stages.length, 0);
+  assert.equal(report.evidence.kernelConfinementExercised, false);
+  assert.equal(report.evidence.modelCalls, 0);
+});
+
+test('a host that forbids the namespaces is refused and reported as skipped', () => {
+  if (process.platform !== 'linux') return;
+  if (probe.supported) {
+    // On a host that can confine, the refusal is the sandbox's own.
+    assert.throws(() => createOsSandbox({ mode: 'linux-isolated', binDirs: ['/nonexistent-os-sandbox-bin'] }), /OS_SANDBOX_TOOL_MISSING/);
+    return;
+  }
+  assert.equal(probe.reason, 'OS_SANDBOX_NAMESPACE_REFUSED');
+  assert.throws(() => createOsSandbox({ mode: 'linux-isolated' }), /OS_SANDBOX_NAMESPACE_REFUSED/);
 });

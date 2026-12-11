@@ -984,4 +984,6 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   filter is applied; the mount tree is visible through `/proc/1/root` even
   though the process list is not; and the acceptance ran on one Linux host,
   so it proves the primitives behave as described here and not that they
-  behave the same way on every kernel.
+  behave the same way on every kernel; a host that forbids the user namespace
+  is measured and refused with `OS_SANDBOX_NAMESPACE_REFUSED`, and the
+  acceptance on such a host is recorded as skipped and never as passed.

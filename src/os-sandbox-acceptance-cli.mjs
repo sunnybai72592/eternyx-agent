@@ -7,7 +7,7 @@
 // what they observed. It reaches no network, consults no model, and the
 // report says so rather than implying otherwise.
 import { acceptOsSandboxEndToEnd, runOsSandboxAcceptance } from './os-sandbox-acceptance.mjs';
-import { createOsSandbox, countOwnedProcesses, countOwnedTasks, OS_SANDBOX_DEFAULT_LIMITS } from './os-sandbox.mjs';
+import { createOsSandbox, countOwnedProcesses, countOwnedTasks, probeOsSandbox, OS_SANDBOX_DEFAULT_LIMITS } from './os-sandbox.mjs';
 
 const deny = code => { throw Error(code); };
 const say = value => console.log(JSON.stringify(value).replace(/[\p{Cf}\p{Zl}\p{Zp}\u007f-\u009f]/gu, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')));
@@ -20,7 +20,9 @@ async function main(argv) {
     if (extra.length) deny('INVALID_SANDBOX_COMMAND');
     const report = await acceptOsSandboxEndToEnd();
     say(report);
-    if (report.state !== 'passed') process.exitCode = 1;
+    // A host that cannot confine is skipped, and a skipped run is not a
+    // failure of the system and is not a pass either.
+    if (report.state === 'failed') process.exitCode = 1;
     return;
   }
   if (command === 'catalog') {
@@ -36,6 +38,7 @@ async function main(argv) {
       schema: 'eternyx-os-sandbox-catalog-v1',
       declared,
       refusal,
+      probe: probeOsSandbox(),
       defaultLimits: { ...OS_SANDBOX_DEFAULT_LIMITS },
       hostProcesses: countOwnedProcesses(),
       hostTasks: countOwnedTasks()

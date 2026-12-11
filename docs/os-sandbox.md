@@ -40,6 +40,7 @@ The sandbox fails closed. It never degrades into a weaker sandbox because a bina
 - `OS_SANDBOX_LOCKED` — the mode was not `linux-isolated`.
 - `OS_SANDBOX_UNSUPPORTED_PLATFORM` — the host is not Linux.
 - `OS_SANDBOX_TOOL_MISSING` — `unshare`, `prlimit` or `script` is not present.
+- `OS_SANDBOX_NAMESPACE_REFUSED` — the tools are present but the kernel forbids the user namespace. The permission is measured, not assumed: the sandbox asks the kernel's own tool to create the namespaces and run nothing at all, and a host that refuses is refused. A host that has the tools and not the permission is exactly the case where a sandbox must not pretend.
 - `OS_SANDBOX_INVALID_CONFIG` — a limit or a path is out of range, or an unknown limit key was supplied.
 - `OS_SANDBOX_PID_LIMIT_UNSAFE` — the requested pid limit is at or below what the host's real uid already owns. The kernel counts that limit for the whole uid, so a limit at the current usage would refuse the operator's own work as well as the sandbox's.
 - `OS_SANDBOX_INVALID_PROGRAM` — the program or an argument is not a string, or contains a null byte.
@@ -68,6 +69,8 @@ The runtime's own guarantees are unchanged: the environment is still constructed
 9. `a-host-without-the-primitives-is-refused` — the four refusal paths fire.
 10. `the-report-names-what-was-and-was-not-exercised` — the report states what was and was not exercised.
 
+A host that cannot confine is reported as **skipped**, with the reason, and never as passed. The acceptance measures the kernel; a host that forbids the namespaces has neither been proven nor disproven, and a report that said otherwise would be a lie about the machine it ran on.
+
 Run it with `npm run accept:os-sandbox`, or `node src/os-sandbox-acceptance-cli.mjs catalog` to see the confinement this host would apply.
 
 ## What this does not close
@@ -78,4 +81,4 @@ Run it with `npm run accept:os-sandbox`, or `node src/os-sandbox-acceptance-cli.
 - **The sandbox is the kernel's, not this repository's.** It is exactly as strong as the primitives on the host. A host without `unshare` and `prlimit` is refused, not degraded.
 - **`/proc` is not fully hidden.** The program sees its own namespace's processes; the mount of `procfs` is scoped to the pid namespace, but a program that reads `/proc/1/root` can still walk the host's mount tree.
 - **No seccomp filter is applied.** The confinement restricts what the program can see and how much of the machine it can take. It does not restrict which syscalls the program may make.
-- **The acceptance ran on one Linux host.** It proves the primitives behave as described here. It does not prove they behave the same way on every kernel.
+- **The acceptance ran on one Linux host.** It proves the primitives behave as described here. It does not prove they behave the same way on every kernel. On a host that forbids the user namespace the acceptance is skipped rather than passed, and the sandbox itself is refused with `OS_SANDBOX_NAMESPACE_REFUSED`.

@@ -46,6 +46,7 @@
 // kernel's, not this repository's: it is as strong as the primitives on the
 // host, and a host without them is refused rather than degraded.
 import { readdirSync, readFileSync, statSync, accessSync, constants } from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import { join, isAbsolute } from 'node:path';
 
 export const OS_SANDBOX_SCHEMA = 'eternyx-os-sandbox-v1';
@@ -154,6 +155,43 @@ function resolveTool(name, binDirs) {
   return null;
 }
 
+// Can this host actually confine a program?
+//
+// The primitives being installed is not the same as the kernel permitting
+// them. A container host may have `unshare` on disk and forbid the user
+// namespace in the kernel, and a host that forbids it must be reported as
+// forbidden rather than as a sandbox that silently does nothing.
+//
+// The probe asks the kernel, by asking the kernel's own tool to create the
+// namespaces and run nothing at all. It is a measurement, not a guess.
+// The probe result for one set of binary directories.
+//
+// The probe costs a fork, so it is done once per host and remembered. The
+// answer cannot change while the process is alive in any way that matters:
+// a host that forbids the user namespace forbids it for the whole run.
+const probeCache = new Map();
+
+export function probeOsSandbox({ binDirs = DEFAULT_BIN_DIRS } = {}) {
+  const key = Array.isArray(binDirs) ? binDirs.join('\u0000') : '';
+  if (probeCache.has(key)) return probeCache.get(key);
+  const result = runOsSandboxProbe(binDirs);
+  probeCache.set(key, result);
+  return result;
+}
+
+function runOsSandboxProbe(binDirs) {
+  if (process.platform !== 'linux') return { supported: false, reason: 'OS_SANDBOX_UNSUPPORTED_PLATFORM' };
+  const unshare = resolveTool('unshare', binDirs);
+  if (unshare === null) return { supported: false, reason: 'OS_SANDBOX_TOOL_MISSING' };
+  const probe = spawnSync(unshare, ['--user', '--map-root-user', '--mount', '--pid', '--fork', '--mount-proc', '--ipc', '--uts', '--net', '--', '/bin/true'], { encoding: 'utf8', timeout: 15000 });
+  if (probe.error) return { supported: false, reason: 'OS_SANDBOX_PROBE_FAILED' };
+  if (probe.status !== 0) {
+    const detail = (probe.stderr || '').trim().split('\n')[0] || 'OS_SANDBOX_PROBE_FAILED';
+    return { supported: false, reason: 'OS_SANDBOX_NAMESPACE_REFUSED', detail };
+  }
+  return { supported: true, reason: null };
+}
+
 // Create the sandbox.
 //
 // The declaration it returns is what goes into the review manifest, so the
@@ -185,8 +223,18 @@ export function createOsSandbox({ mode = 'locked', binDirs = DEFAULT_BIN_DIRS, l
   // The kernel's counter is per real uid and is shared with every process
   // the operator is running, so a limit that is at or below the current
   // usage would refuse the operator's own work as well as the sandbox's.
+  //
+  // This is checked before the host is probed, because it is a property of
+  // the requested configuration and not of the host's permission.
   const owned = countOwnedTasks();
   if (declared.processes !== null && owned !== null && declared.processes <= owned) deny('OS_SANDBOX_PID_LIMIT_UNSAFE');
+
+  // The host must permit the confinement, and the permission is measured
+  // rather than assumed. A host that has the tools and forbids the
+  // namespaces is refused, because a sandbox that cannot confine is not a
+  // sandbox.
+  const probe = probeOsSandbox({ binDirs });
+  if (!probe.supported) deny(probe.reason);
 
   // The resource arguments, in the order the kernel wants them.
   function resourceArgs() {

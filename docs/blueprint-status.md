@@ -1469,4 +1469,6 @@ though the process list is not; the sandbox is exactly as strong as the
 primitives on the host, and a host without them is refused rather than
 degraded; and the acceptance ran on one Linux host, so it proves the
 primitives behave as described here and not that they behave the same way on
-every kernel.
+every kernel. A host that forbids the user namespace is measured, refused
+with `OS_SANDBOX_NAMESPACE_REFUSED`, and the acceptance on such a host is
+recorded as skipped and never as passed.

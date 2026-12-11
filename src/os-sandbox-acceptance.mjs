@@ -37,7 +37,8 @@ import {
   OS_SANDBOX_DEFAULT_LIMITS,
   createOsSandbox,
   countOwnedProcesses,
-  countOwnedTasks
+  countOwnedTasks,
+  probeOsSandbox
 } from './os-sandbox.mjs';
 
 export const OS_SANDBOX_ACCEPTANCE_SCHEMA = 'eternyx-os-sandbox-acceptance-v1';
@@ -74,8 +75,34 @@ function hostProcessCount() {
   return readdirSync('/proc').filter(name => /^[0-9]+$/.test(name)).length;
 }
 
-export async function runOsSandboxAcceptance({ limits = {}, pty = false } = {}) {
+export async function runOsSandboxAcceptance({ limits = {}, pty = false, probe = null } = {}) {
   const stages = [];
+
+  // A host that cannot confine is reported, not failed.
+  //
+  // The primitives being installed is not the same as the kernel permitting
+  // them, and a host that forbids the namespaces must not be reported as a
+  // sandbox that works. The probe measures the host, and an unsupported host
+  // is skipped with a reason and never passed.
+  const host = probe ?? probeOsSandbox();
+  if (!host.supported) {
+    return {
+      schema: OS_SANDBOX_ACCEPTANCE_SCHEMA,
+      passed: false,
+      skipped: true,
+      reason: host.reason,
+      stages,
+      evidence: {
+        namespaces: [...OS_SANDBOX_NAMESPACES],
+        defaultLimits: { ...OS_SANDBOX_DEFAULT_LIMITS },
+        kernelConfinementExercised: false,
+        filesystemConfinementExercised: false,
+        networkExercised: false,
+        hostedVerified: false,
+        modelCalls: 0
+      }
+    };
+  }
 
   // 1. The confinement is declared, and the declaration is the whole thing.
   stages.push(await stage('the-confinement-is-declared-before-anything-runs', async () => {
@@ -261,6 +288,8 @@ export async function runOsSandboxAcceptance({ limits = {}, pty = false } = {}) 
   return {
     schema: OS_SANDBOX_ACCEPTANCE_SCHEMA,
     passed: failed.length === 0,
+    skipped: false,
+    reason: null,
     stages,
     evidence: {
       namespaces: [...OS_SANDBOX_NAMESPACES],
@@ -279,9 +308,10 @@ export async function acceptOsSandboxEndToEnd({ keep = false } = {}) {
   const acceptance = await runOsSandboxAcceptance({});
   return {
     schema: 'eternyx-os-sandbox-acceptance-report-v1',
-    state: acceptance.passed ? 'passed' : 'failed',
+    state: acceptance.skipped ? 'skipped' : (acceptance.passed ? 'passed' : 'failed'),
+    reason: acceptance.reason,
     acceptance,
-    kernelConfinementExercised: true,
+    kernelConfinementExercised: acceptance.evidence.kernelConfinementExercised,
     filesystemConfinementExercised: false,
     networkExercised: false
   };

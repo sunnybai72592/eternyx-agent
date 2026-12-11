@@ -8,7 +8,7 @@ import {createPrincipalAuthority} from '../src/principal.mjs';
 import {openCostLedger} from '../src/cost-ledger.mjs';
 import {openAuditChain} from '../src/audit-chain.mjs';
 import {createExecutionRuntime,defineCommand} from '../src/execution-runtime.mjs';
-import {createOsSandbox,OS_SANDBOX_SCHEMA,OS_SANDBOX_NAMESPACES} from '../src/os-sandbox.mjs';
+import {createOsSandbox,probeOsSandbox,OS_SANDBOX_SCHEMA,OS_SANDBOX_NAMESPACES} from '../src/os-sandbox.mjs';
 
 const key=Buffer.from('e'.repeat(32));
 const node=process.execPath;
@@ -314,6 +314,10 @@ test('the runtime refuses to run once it is closed',async t=>{
 
 const sandboxCommand=defineCommand({id:'probe',program:'/bin/sh',args:['-c','ls /proc | grep -c "^[0-9]"'],cost_micro:0,micro_per_kib:0,max_output_bytes:4096,timeout_ms:5000});
 const sandboxContract=contract({authorized_tools:['shell.probe']});
+// A host that forbids the namespaces cannot confine a program, so the
+// sandbox refuses it and these tests are skipped rather than passed.
+const sandboxProbe=probeOsSandbox();
+const sandboxOpts={skip:sandboxProbe.supported?false:'the operating-system sandbox requires a host that permits user namespaces'};
 
 test('a runtime without a sandbox keeps its existing behaviour',async t=>{
  const f=fixture(t,{commands:[sandboxCommand]});
@@ -324,7 +328,7 @@ test('a runtime without a sandbox keeps its existing behaviour',async t=>{
  assert.equal(done.receipt.exitCode,0);
 });
 
-test('a runtime with a sandbox spawns through the confinement',async t=>{
+test('a runtime with a sandbox spawns through the confinement',sandboxOpts,async t=>{
  const sandbox=createOsSandbox({mode:'linux-isolated'});
  const f=fixture(t,{commands:[sandboxCommand],sandbox});
  const prepared=f.runtime.prepare({token:f.token,contract:sandboxContract,commandId:'probe'});
@@ -335,7 +339,7 @@ test('a runtime with a sandbox spawns through the confinement',async t=>{
  assert.ok(inside>=1&&inside<=16,'the program did not see a confined process list: '+inside);
 });
 
-test('the reviewed hash commits to the confinement and not only to the command',async t=>{
+test('the reviewed hash commits to the confinement and not only to the command',sandboxOpts,async t=>{
  const plain=fixture(t,{commands:[sandboxCommand]});
  const confined=fixture(t,{commands:[sandboxCommand],sandbox:createOsSandbox({mode:'linux-isolated'})});
  const a=plain.runtime.prepare({token:plain.token,contract:sandboxContract,commandId:'probe'});
@@ -343,7 +347,7 @@ test('the reviewed hash commits to the confinement and not only to the command',
  assert.notEqual(a.reviewHash,b.reviewHash);
 });
 
-test('a different confinement produces a different reviewed hash',async t=>{
+test('a different confinement produces a different reviewed hash',sandboxOpts,async t=>{
  const first=createOsSandbox({mode:'linux-isolated',limits:{cpuSeconds:5}});
  const second=createOsSandbox({mode:'linux-isolated',limits:{cpuSeconds:9}});
  const a=fixture(t,{commands:[sandboxCommand],sandbox:first});
@@ -353,7 +357,7 @@ test('a different confinement produces a different reviewed hash',async t=>{
  assert.notEqual(ra.reviewHash,rb.reviewHash);
 });
 
-test('the reviewed manifest carries the confinement declaration',async t=>{
+test('the reviewed manifest carries the confinement declaration',sandboxOpts,async t=>{
  const sandbox=createOsSandbox({mode:'linux-isolated'});
  const f=fixture(t,{commands:[sandboxCommand],sandbox});
  const prepared=f.runtime.prepare({token:f.token,contract:sandboxContract,commandId:'probe'});
