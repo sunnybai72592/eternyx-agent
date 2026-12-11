@@ -1411,3 +1411,64 @@ connector, the execution runtime and the browser runtime still have their own
 egress paths; the action does not yet run inside a mission, because the
 supervisor runs core tools only; and the business truth is still local code
 on the machine that made the claim.
+
+## Forty-second gap addressed after this review
+
+The system could bound a program with its own words. The execution runtime
+spawned a program with an argument vector, a constructed environment, a
+working directory inside a root it could not leave, a timeout, an output cap
+and a cost ledger, and it produced a receipt and an audit entry for what ran.
+Every one of those was true. None of them was a boundary.
+
+A program spawned by that runtime could read the whole filesystem the
+operator could read, could enumerate every process on the host, could open a
+socket and reach anything the machine could reach, could allocate memory
+until the machine died, and could fork until the operator's own shell could
+not start a process. The timeout bounded how long the runtime waited. The
+output cap bounded how much the runtime read. The ledger bounded how much the
+operator was charged. None of them stopped the process, and a receipt that
+says the program exited cleanly is a receipt about the program's behaviour and
+not about its reach.
+
+There was also no place where the boundary itself was part of what a human
+approves. The review hash committed to the command, the arguments, the
+directory, the timeout and the money. It said nothing about the environment
+the program would run in, because there was no environment to commit to.
+
+The confinement is now the kernel's. `src/os-sandbox.mjs` puts a program
+inside a user, mount, pid, ipc, uts and network namespace, and applies the
+kernel's own `RLIMIT_CPU`, `RLIMIT_AS`, `RLIMIT_NPROC`, `RLIMIT_NOFILE` and
+`RLIMIT_FSIZE`. The network namespace does not restrict the network; it
+removes it — the program has no interface and no route. A pseudo-terminal is
+a real pseudo-terminal: `isatty` is true and the device is `/dev/pts/N`.
+
+The confinement is part of what is reviewed. `createExecutionRuntime` takes
+an optional `sandbox`, freezes `sandbox.describe()` into the review manifest
+and spawns through `sandbox.launcher`, so the reviewed hash commits to the
+namespaces and the limits and not only to the command. A different set of
+limits is a different hash, and a reviewer approves the boundary and the work
+together.
+
+The acceptance measures the kernel instead of asserting a policy. It puts
+programs inside the confinement and asks them what they can see: the host's
+processes, a loopback server the host can reach, the cpu clock, the address
+space, the process budget, the terminal and the argument bytes. Ten stages,
+all passing, each a measurement of what a program observed.
+
+What this does not close: the filesystem is not pivoted, so the program can
+still read what the operator can read — the mount namespace stops a mount
+from escaping and does not stop a read; the pid limit is counted per real uid
+on the host, so it bounds the operator's processes and not only the sandbox's,
+which is why it is opt-in and refused when the host's current usage has
+already reached it; the user namespace is unprivileged, so it is a boundary
+against a program trying to escape and not a boundary against the kernel; no
+seccomp filter is applied, so the confinement restricts what the program can
+see and how much of the machine it can take and not which syscalls it may
+make; `/proc/1/root` can still be walked, so the mount tree is visible even
+though the process list is not; the sandbox is exactly as strong as the
+primitives on the host, and a host without them is refused rather than
+degraded; and the acceptance ran on one Linux host, so it proves the
+primitives behave as described here and not that they behave the same way on
+every kernel. A host that forbids the user namespace is measured, refused
+with `OS_SANDBOX_NAMESPACE_REFUSED`, and the acceptance on such a host is
+recorded as skipped and never as passed.

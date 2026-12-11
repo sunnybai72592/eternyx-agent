@@ -8,6 +8,7 @@ import {createPrincipalAuthority} from '../src/principal.mjs';
 import {openCostLedger} from '../src/cost-ledger.mjs';
 import {openAuditChain} from '../src/audit-chain.mjs';
 import {createExecutionRuntime,defineCommand} from '../src/execution-runtime.mjs';
+import {createOsSandbox,probeOsSandbox,OS_SANDBOX_SCHEMA,OS_SANDBOX_NAMESPACES} from '../src/os-sandbox.mjs';
 
 const key=Buffer.from('e'.repeat(32));
 const node=process.execPath;
@@ -302,4 +303,71 @@ test('the runtime refuses to run once it is closed',async t=>{
  const f=fixture(t);
  f.runtime.close();
  assert.throws(()=>f.runtime.prepare({token:f.token,contract:contract(),commandId:'echo',inputs:{value:'x'}}),/EXECUTION_RUNTIME_CLOSED/);
+});
+
+// The operating-system sandbox, inside the runtime.
+//
+// The runtime's own guarantees are about records: what was reviewed, what
+// ran, what it cost. The sandbox is about the kernel: what the running
+// program could see and do. Both have to hold at once, and these tests hold
+// them at once.
+
+const sandboxCommand=defineCommand({id:'probe',program:'/bin/sh',args:['-c','ls /proc | grep -c "^[0-9]"'],cost_micro:0,micro_per_kib:0,max_output_bytes:4096,timeout_ms:5000});
+const sandboxContract=contract({authorized_tools:['shell.probe']});
+// A host that forbids the namespaces cannot confine a program, so the
+// sandbox refuses it and these tests are skipped rather than passed.
+const sandboxProbe=probeOsSandbox();
+const sandboxOpts={skip:sandboxProbe.supported?false:'the operating-system sandbox requires a host that permits user namespaces'};
+
+test('a runtime without a sandbox keeps its existing behaviour',async t=>{
+ const f=fixture(t,{commands:[sandboxCommand]});
+ const prepared=f.runtime.prepare({token:f.token,contract:sandboxContract,commandId:'probe'});
+ assert.equal(prepared.state,'awaiting_review');
+ const done=await f.runtime.execute({token:f.token,id:prepared.id,reviewHash:prepared.reviewHash,confirmation:'APPROVE '+prepared.reviewHash});
+ assert.equal(done.state,'completed');
+ assert.equal(done.receipt.exitCode,0);
+});
+
+test('a runtime with a sandbox spawns through the confinement',sandboxOpts,async t=>{
+ const sandbox=createOsSandbox({mode:'linux-isolated'});
+ const f=fixture(t,{commands:[sandboxCommand],sandbox});
+ const prepared=f.runtime.prepare({token:f.token,contract:sandboxContract,commandId:'probe'});
+ const done=await f.runtime.execute({token:f.token,id:prepared.id,reviewHash:prepared.reviewHash,confirmation:'APPROVE '+prepared.reviewHash});
+ assert.equal(done.state,'completed');
+ assert.equal(done.receipt.exitCode,0);
+ const inside=Number(done.receipt.stdout.trim());
+ assert.ok(inside>=1&&inside<=16,'the program did not see a confined process list: '+inside);
+});
+
+test('the reviewed hash commits to the confinement and not only to the command',sandboxOpts,async t=>{
+ const plain=fixture(t,{commands:[sandboxCommand]});
+ const confined=fixture(t,{commands:[sandboxCommand],sandbox:createOsSandbox({mode:'linux-isolated'})});
+ const a=plain.runtime.prepare({token:plain.token,contract:sandboxContract,commandId:'probe'});
+ const b=confined.runtime.prepare({token:confined.token,contract:sandboxContract,commandId:'probe'});
+ assert.notEqual(a.reviewHash,b.reviewHash);
+});
+
+test('a different confinement produces a different reviewed hash',sandboxOpts,async t=>{
+ const first=createOsSandbox({mode:'linux-isolated',limits:{cpuSeconds:5}});
+ const second=createOsSandbox({mode:'linux-isolated',limits:{cpuSeconds:9}});
+ const a=fixture(t,{commands:[sandboxCommand],sandbox:first});
+ const b=fixture(t,{commands:[sandboxCommand],sandbox:second});
+ const ra=a.runtime.prepare({token:a.token,contract:sandboxContract,commandId:'probe'});
+ const rb=b.runtime.prepare({token:b.token,contract:sandboxContract,commandId:'probe'});
+ assert.notEqual(ra.reviewHash,rb.reviewHash);
+});
+
+test('the reviewed manifest carries the confinement declaration',sandboxOpts,async t=>{
+ const sandbox=createOsSandbox({mode:'linux-isolated'});
+ const f=fixture(t,{commands:[sandboxCommand],sandbox});
+ const prepared=f.runtime.prepare({token:f.token,contract:sandboxContract,commandId:'probe'});
+ const inspected=f.runtime.inspect({token:f.token,id:prepared.id});
+ assert.equal(inspected.manifest.confinement.schema,OS_SANDBOX_SCHEMA);
+ assert.deepEqual(inspected.manifest.confinement.namespaces,[...OS_SANDBOX_NAMESPACES]);
+ assert.equal(inspected.manifest.confinement.network,'none');
+});
+
+test('a runtime with a malformed sandbox is refused',t=>{
+ const f=fixture(t);
+ assert.throws(()=>createExecutionRuntime({mode:'local-rehearsal',authority:f.authority,commands:commands(),root:f.root,sandbox:{launcher:'nope'}}),/INVALID_EXECUTION_CONFIG/);
 });

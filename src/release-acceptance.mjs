@@ -23,7 +23,9 @@ import {createGovernedRuntime} from './governed-runtime.mjs';
 import {openMissionDemo} from './mission-demo-api.mjs';
 import {receiptFreshness} from '../web/presentation.js';
 import {createAutonomyRuntime} from './autonomy-runtime.mjs';
-import {defineCommand} from './execution-runtime.mjs';
+import {defineCommand,createExecutionRuntime} from './execution-runtime.mjs';
+import {acceptOsSandboxEndToEnd} from './os-sandbox-acceptance.mjs';
+import {createOsSandbox} from './os-sandbox.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
 import {rehearseMissionBackup} from './mission-backup-rehearsal.mjs';
@@ -1659,6 +1661,94 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      const surfaceDoc=readFileSync(join(root,'docs','external-action-surface.md'),'utf8');
      assert.match(surfaceDoc,/What this does not close/);
      pass('an-external-action-carries-a-key-a-receipt-and-an-audit-entry',t);
+    }
+    t=start();{
+     // The program is confined by the kernel, not by a promise.
+     //
+     // The execution runtime spawns programs with an argument vector, a
+     // constructed environment, a root it cannot leave and a timeout it
+     // cannot exceed. Every one of those is the runtime's own word about
+     // itself. What it does not do is stop the program from reading the
+     // filesystem, from seeing every process on the host, or from opening
+     // a socket.
+     //
+     // This leg measures the kernel instead. It puts programs inside real
+     // namespaces and asks them what they can see: the host's processes,
+     // the host's loopback, the host's memory, the host's process budget.
+     // Every assertion is a measurement of what a program observed, not a
+     // restatement of a policy.
+     const sandbox=await acceptOsSandboxEndToEnd({});
+     if(sandbox.state==='skipped'){
+      // A host that forbids the namespaces is recorded as skipped and never
+      // as passed. The confinement is the kernel's, and a host that does not
+      // permit it has neither been proven nor been disproven.
+      checks.push({id:'a-sandboxed-process-is-confined-by-the-kernel',state:'skipped',reason:sandbox.reason});
+      assert.equal(sandbox.acceptance.evidence.kernelConfinementExercised,false);
+     }else{
+     assert.equal(sandbox.state,'passed');
+     assert.equal(sandbox.acceptance.stages.length,10);
+     for(const stage of sandbox.acceptance.stages)assert.equal(stage.state,'passed',JSON.stringify(stage));
+     // The process namespace is real.
+     const pid= sandbox.acceptance.stages.find(s=>s.id==='a-sandboxed-program-cannot-see-the-host-processes').detail;
+     assert.ok(pid.processesSeenInside<=16);
+     assert.ok(pid.processesOnHost>pid.processesSeenInside);
+     // The network namespace is real.
+     const net=sandbox.acceptance.stages.find(s=>s.id==='a-sandboxed-program-has-no-network').detail;
+     assert.match(net.inside,/^refused:/);
+     assert.equal(net.hostReached,true);
+     // The cpu and memory limits are real.
+     const cpu=sandbox.acceptance.stages.find(s=>s.id==='a-sandboxed-program-is-bounded-by-cpu-time').detail;
+     assert.notEqual(cpu.exitStatus,0);
+     assert.ok(cpu.elapsedMs<15000);
+     const memory=sandbox.acceptance.stages.find(s=>s.id==='a-sandboxed-program-is-bounded-by-memory').detail;
+     assert.notEqual(memory.smallExitStatus,0);
+     assert.equal(memory.largeExitStatus,0);
+     // The process limit is real, and it was set above the host's own usage.
+     const processes=sandbox.acceptance.stages.find(s=>s.id==='a-sandboxed-program-is-bounded-by-process-count').detail;
+     assert.ok(processes.forksBeforeRefusal>0);
+     assert.ok(processes.forksBeforeRefusal<=processes.declaredLimit);
+     // The terminal is a terminal.
+     const pty=sandbox.acceptance.stages.find(s=>s.id==='a-sandboxed-program-gets-a-real-terminal').detail;
+     assert.equal(pty.terminal,true);
+     assert.match(pty.device,/^\/dev\/pts\/\d+$/);
+     // An argument arrives as the bytes that were reviewed.
+     const argument=sandbox.acceptance.stages.find(s=>s.id==='an-argument-arrives-as-the-bytes-that-were-reviewed').detail;
+     assert.equal(argument.received,argument.argument);
+     // A host without the primitives is refused, not degraded.
+     const refusals=sandbox.acceptance.stages.find(s=>s.id==='a-host-without-the-primitives-is-refused').detail.refusals;
+     assert.ok(refusals.includes('OS_SANDBOX_LOCKED'));
+     assert.ok(refusals.includes('OS_SANDBOX_TOOL_MISSING'));
+     assert.ok(refusals.includes('OS_SANDBOX_PID_LIMIT_UNSAFE'));
+     // The confinement is real, the filesystem is not confined, and the
+     // report says so rather than implying otherwise.
+     assert.equal(sandbox.acceptance.evidence.kernelConfinementExercised,true);
+     assert.equal(sandbox.acceptance.evidence.filesystemConfinementExercised,false);
+     assert.equal(sandbox.acceptance.evidence.networkExercised,false);
+     assert.equal(sandbox.acceptance.evidence.hostedVerified,false);
+     assert.equal(sandbox.acceptance.evidence.modelCalls,0);
+     // The reviewed hash commits to the confinement and not only to the
+     // command, so a reviewer approves the boundary and not only the work.
+     const sandboxRoot=join(dir,'sandbox-root');
+     mkdirSync(sandboxRoot,{mode:0o700});
+     const sandboxAuthority=createPrincipalAuthority({key:randomBytesSecret(48)});
+     const sandboxToken=sandboxAuthority.issue({sub:'sandbox-operator',tenant:'local',role:'manager',ttlMs:600000}).token;
+     const sandboxCommands=[defineCommand({id:'probe',program:'/bin/sh',args:['-c','ls /proc | grep -c "^[0-9]"'],cost_micro:0,micro_per_kib:0,max_output_bytes:4096,timeout_ms:5000})];
+     const sandboxContract={mission_id:'11111111-2222-4333-8444-555555555555',objective:'Measure the kernel confinement',owner_id:'sandbox-operator',autonomy_level:2,execution_mode:'bounded',authorized_tools:['shell.probe'],authorized_resources:['local-compute'],constraints:{maximum_cost_usd:1,maximum_parallel_workers:1,production_access:false,external_transactions:false},approval_required:true,verification_required:true,checkpointing_enabled:false,status:'planned'};
+     const sandboxRuntime=createExecutionRuntime({mode:'local-rehearsal',authority:sandboxAuthority,commands:sandboxCommands,root:sandboxRoot,sandbox:createOsSandbox({mode:'linux-isolated'})});
+     try{
+      const plainRuntime=createExecutionRuntime({mode:'local-rehearsal',authority:sandboxAuthority,commands:sandboxCommands,root:sandboxRoot});
+      const confined=sandboxRuntime.prepare({token:sandboxToken,contract:sandboxContract,commandId:'probe'});
+      const plain=plainRuntime.prepare({token:sandboxToken,contract:sandboxContract,commandId:'probe'});
+      assert.notEqual(confined.reviewHash,plain.reviewHash);
+      assert.equal(sandboxRuntime.inspect({token:sandboxToken,id:confined.id}).manifest.confinement.network,'none');
+      plainRuntime.close();
+     }finally{sandboxRuntime.close();}
+     const sandboxSource=readFileSync(join(root,'src','os-sandbox.mjs'),'utf8');
+     assert.match(sandboxSource,/What this does not close/);
+     const sandboxDoc=readFileSync(join(root,'docs','os-sandbox.md'),'utf8');
+     assert.match(sandboxDoc,/What this does not close/);
+     pass('a-sandboxed-process-is-confined-by-the-kernel',t);
+     }
     }
     t=start();{
      // One mission, one identity, one ledger.
