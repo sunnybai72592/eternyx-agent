@@ -1087,3 +1087,30 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   anything; the bridge recognises a fixed set of reasons; the surface is not
   yet wired into a running supervisor; and no evidence was rendered to a
   model.
+
+- **Phase AF slice 3 — the mandate host.** `src/mandate-host.mjs` is what
+  actually runs a mandate, joining the supervisor, the shared mandate ledger
+  and the escalation surface into one system. The approved mandate is
+  installed in both stores from the same manifest hash, so the ledger
+  arbitrates the exact bytes the human approved. Every work item is reserved
+  in the ledger under the host's current fence before it runs and settled
+  after, so a second host that would do the same work is refused with
+  `DUPLICATE_ACTION`, and an action whose outcome is unknown stays reserved
+  and is never retried. A host whose fence has been moved past is refused
+  with `FENCE_STALE` and does not run the work. A suspension releases the
+  slot so another host may take over immediately and raises the escalation,
+  so a stopped mandate is never a silent one.
+  `src/mandate-host-acceptance.mjs` measures the joins rather than the
+  parts: ten stages, all passing. Evidence:
+  `supervisorLedgerEscalationJoined: true`,
+  `crossHostArbitrationExercised: true`, `networkPartitionExercised: false`,
+  `authenticatedHostIdentity: false`, `externalChannelContacted: false`,
+  `hostedVerified: false`, `modelCalls: 0`. The release gate records it as
+  `the-supervisor-the-ledger-and-the-escalation-surface-are-one-system-when-a-mandate-runs`.
+  What this does not close: the three stores are three SQLite files in one
+  process, so the two hosts are two instances on one machine and a network
+  partition is still not exercised; the host id is a label and not an
+  authenticated principal; the work-item action kind is coarse; the
+  scheduler, the source and the executor are injected; no external channel
+  is contacted; and a resolved escalation does not resume anything, because
+  the supervisor cannot resume a suspended mandate.
