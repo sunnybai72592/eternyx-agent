@@ -25,6 +25,7 @@ import {receiptFreshness} from '../web/presentation.js';
 import {createAutonomyRuntime} from './autonomy-runtime.mjs';
 import {defineCommand,createExecutionRuntime} from './execution-runtime.mjs';
 import {acceptOsSandboxEndToEnd} from './os-sandbox-acceptance.mjs';
+import {acceptGovernedBrowserEndToEnd} from './governed-browser-acceptance.mjs';
 import {createOsSandbox} from './os-sandbox.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
@@ -1747,7 +1748,63 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      assert.match(sandboxSource,/What this does not close/);
      const sandboxDoc=readFileSync(join(root,'docs','os-sandbox.md'),'utf8');
      assert.match(sandboxDoc,/What this does not close/);
-     pass('a-sandboxed-process-is-confined-by-the-kernel',t);
+      pass('a-sandboxed-process-is-confined-by-the-kernel',t);
+      }
+     }
+    t=start();{
+     // The browser is confined by the kernel, and the page is not the
+     // observation.
+     //
+     // The repository had a browser that rendered markup it generated, on
+     // an installed Chrome, with no kernel confinement at all. It was safe
+     // only because the markup was safe, and a browser that is safe because
+     // of what it was given is not a tool.
+     //
+     // This leg puts a browser inside the kernel's namespaces and asks it
+     // what it can do: can the page run a program, can the browser reach a
+     // network, did the kernel apply the limits that were declared, and does
+     // the review the operator approved commit to the confinement rather
+     // than only to the document.
+     const browser=await acceptGovernedBrowserEndToEnd({});
+     if(browser.state==='skipped'){
+      // A host that forbids the namespaces is recorded as skipped and never
+      // as passed. The confinement is the kernel's, and a host that does not
+      // permit it has neither been proven nor been disproven.
+      checks.push({id:'a-governed-browser-is-confined-and-the-page-cannot-run',state:'skipped',reason:browser.reason});
+      assert.equal(browser.acceptance.evidence.kernelConfinementExercised,false);
+     }else{
+     assert.equal(browser.state,'passed');
+     assert.equal(browser.acceptance.stages.length,9);
+     for(const stage of browser.acceptance.stages)assert.equal(stage.state,'passed',JSON.stringify(stage));
+     // The page's own program never ran.
+     const script=browser.acceptance.stages.find(s=>s.id==='the-page-cannot-run-a-program').detail;
+     assert.equal(script.marker,'undefined');
+     assert.equal(script.scriptElements,1);
+     // The kernel applied the declared limits and moved the process into a
+     // namespace the host is not in.
+     const kernel=browser.acceptance.stages.find(s=>s.id==='the-kernel-applied-the-declared-limits').detail;
+     assert.equal(kernel.dataLimit,'1073741824');
+     assert.equal(kernel.openFiles,'512');
+     assert.notEqual(kernel.netNamespace,kernel.hostNetNamespace);
+     // The browser has no network and the host's loopback is not its loopback.
+     const net=browser.acceptance.stages.find(s=>s.id==='the-governed-browser-has-no-network').detail;
+     assert.match(net.inside,/^refused:/);
+     assert.equal(net.hostReached,true);
+     // The review hash commits to the confinement and not only to the work.
+     const committed=browser.acceptance.stages.find(s=>s.id==='the-review-hash-commits-to-the-confinement').detail;
+     assert.notEqual(committed.tight,committed.loose);
+     // The confinement is real, the filesystem is not confined, and the
+     // report says so rather than implying otherwise.
+     assert.equal(browser.acceptance.evidence.kernelConfinementExercised,true);
+     assert.equal(browser.acceptance.evidence.filesystemConfinementExercised,false);
+     assert.equal(browser.acceptance.evidence.networkExercised,false);
+     assert.equal(browser.acceptance.evidence.hostedVerified,false);
+     assert.equal(browser.acceptance.evidence.modelCalls,0);
+     const browserSource=readFileSync(join(root,'src','governed-browser.mjs'),'utf8');
+     assert.match(browserSource,/What this does not close/);
+     const browserDoc=readFileSync(join(root,'docs','governed-browser.md'),'utf8');
+     assert.match(browserDoc,/What this does not close/);
+     pass('a-governed-browser-is-confined-and-the-page-cannot-run',t);
      }
     }
     t=start();{

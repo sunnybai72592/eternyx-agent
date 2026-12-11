@@ -1472,3 +1472,62 @@ primitives behave as described here and not that they behave the same way on
 every kernel. A host that forbids the user namespace is measured, refused
 with `OS_SANDBOX_NAMESPACE_REFUSED`, and the acceptance on such a host is
 recorded as skipped and never as passed.
+
+### The browser is a governed tool
+
+The browser the repository already had was a rendering function. It rendered
+markup the repository generated, on an installed Chrome, with no kernel
+confinement: it could read the operator's files, it could see every process
+on the host, and it could open a socket. It was safe only because the
+markup was safe, and that is not a boundary a system can rely on.
+
+`src/governed-browser.mjs` is a browser that is a tool. It renders a
+document the caller supplies inside the six namespaces of
+`src/os-sandbox.mjs`, with the page's own script execution disabled before
+the document is loaded, with every URL blocked in the browser's own protocol
+layer on top of the empty network namespace, and with the result read
+through the inspector rather than through the page. The driver speaks the
+DevTools protocol over pipes on file descriptors 3 and 4, because a browser
+inside an empty network namespace has no interface to bind a port to.
+
+Two sandbox details were measured rather than assumed, and both changed the
+implementation. A browser that believes it is root refuses to start, so the
+browser profile maps the operator's own uid inside the user namespace
+instead of mapping root, which keeps the browser's own sandbox intact; and a
+browser reserves a very large virtual address space before it allocates
+anything, so an `RLIMIT_AS` limit stops it from starting rather than from
+using too much memory, and the browser profile bounds the data segment with
+`RLIMIT_DATA` instead. The declaration names which of the two is in use, so
+the reviewed hash commits to it.
+
+The confinement is part of what is reviewed. The whole sandbox declaration
+— the profile, the namespaces, the limits, the memory-limit kind — is
+frozen into the review manifest, so two sandboxes with different limits
+produce different review hashes and an approval that was given no longer
+applies to a changed boundary.
+
+`src/governed-browser-acceptance.mjs` measures the kernel and the browser:
+nine stages, all passing, each a measurement — the rendered title and text,
+the page's own marker staying absent, the kernel's own limits read out of
+`/proc/<pid>/limits`, the network namespace link differing from the host's,
+a loopback server the host can reach and the sandbox cannot, the review hash
+changing with the limits, and the refusals. Evidence:
+`kernelConfinementExercised: true`, `filesystemConfinementExercised:
+false`, `networkExercised: false`, `hostedVerified: false`, `modelCalls:
+0`. The release gate records it as
+`a-governed-browser-is-confined-and-the-page-cannot-run`.
+
+What this does not close: the filesystem is not pivoted, so the browser can
+still read what the operator can read; the browser profile keeps the
+operator's uid inside the user namespace, so that namespace is a weaker
+boundary there than in the program profile, and it is used because a browser
+with its own sandbox intact is worth more than a browser whose own sandbox
+was switched off; no seccomp filter is applied; the browser renders bytes
+the caller supplies and fetches nothing, so it is not an egress path and a
+document that must come from an origin still goes through the external
+action surface; the observation is a text extraction and not a screenshot or
+a layout result; and the acceptance ran on one Linux host, so it proves the
+primitives behave as described here and not that they behave the same way on
+every kernel. A host that forbids the user namespace is measured and refused
+with `OS_SANDBOX_NAMESPACE_REFUSED`, and the acceptance on such a host is
+recorded as skipped and never as passed.

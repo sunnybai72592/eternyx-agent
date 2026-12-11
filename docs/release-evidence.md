@@ -987,3 +987,42 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   behave the same way on every kernel; a host that forbids the user namespace
   is measured and refused with `OS_SANDBOX_NAMESPACE_REFUSED`, and the
   acceptance on such a host is recorded as skipped and never as passed.
+
+- **Phase AE slice 3 — the governed browser.** `src/governed-browser.mjs`
+  makes the browser a governed tool rather than a rendering function. The
+  browser runs inside the six kernel namespaces of `src/os-sandbox.mjs`
+  under a dedicated browser profile: the operator's uid is mapped inside
+  the user namespace rather than root, because a browser that believes it
+  is root refuses to start and switching off its own sandbox to work around
+  that would trade a real boundary for a real boundary; and memory is
+  bounded with `RLIMIT_DATA` rather than `RLIMIT_AS`, because a browser
+  reserves a very large virtual address space before it allocates anything
+  and an address-space limit stops it from starting rather than from using
+  too much. The page's script execution is disabled before the document is
+  loaded, every URL is blocked in the browser's own protocol layer on top of
+  the empty network namespace, and the driver speaks the DevTools protocol
+  over pipes on file descriptors 3 and 4, because a browser inside an empty
+  network namespace has no interface to bind a port to. The result is read
+  through the inspector and not through the page. The whole confinement
+  declaration is frozen into the review manifest, so the reviewed hash
+  commits to the boundary and not only to the document.
+  `src/governed-browser-acceptance.mjs` measures rather than asserts: nine
+  stages, all passing — the rendered title and text, the page's own marker
+  staying absent, the kernel's limits read out of `/proc/<pid>/limits`, the
+  network namespace link differing from the host's, a loopback server the
+  host can reach and the sandbox cannot, the review hash changing with the
+  limits, the derived and replayable render key, and the refusals. Evidence:
+  `kernelConfinementExercised: true`, `filesystemConfinementExercised:
+  false`, `networkExercised: false`, `hostedVerified: false`,
+  `modelCalls: 0`. The release gate records it as
+  `a-governed-browser-is-confined-and-the-page-cannot-run`. What this does
+  not close: the filesystem is not pivoted, so the browser can still read
+  what the operator can read; the user namespace is a weaker boundary in the
+  browser profile than in the program profile; no seccomp filter is
+  applied; the browser renders bytes the caller supplies and fetches
+  nothing, so it is not an egress path and a document that must come from
+  an origin still goes through the external action surface; the observation
+  is a text extraction and not a screenshot; the acceptance ran on one
+  Linux host; and a host that forbids the user namespace is measured and
+  refused with `OS_SANDBOX_NAMESPACE_REFUSED`, with the acceptance on such a
+  host recorded as skipped and never as passed.

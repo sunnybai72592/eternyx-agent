@@ -65,6 +65,7 @@
     "accept:model-plan": "node src/model-authored-acceptance-cli.mjs run",
     "accept:external-action": "node src/external-business-acceptance-cli.mjs run",
     "accept:os-sandbox": "node src/os-sandbox-acceptance-cli.mjs run",
+    "accept:governed-browser": "node src/governed-browser-acceptance-cli.mjs run",
     "hosted:apply:rehearsal": "node scripts/apply-hosted-migration.mjs --target=rehearsal",
     "hosted:apply:supabase": "node scripts/apply-hosted-migration.mjs --target=supabase",
     "hosted:rehearse:managed": "node scripts/apply-hosted-migration.mjs --target=rehearsal --reset",
