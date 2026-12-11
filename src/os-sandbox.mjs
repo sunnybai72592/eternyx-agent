@@ -274,8 +274,9 @@ export function createOsSandbox({ mode = 'locked', binDirs = DEFAULT_BIN_DIRS, l
   // The host must permit the confinement, and the permission is measured
   // rather than assumed. A host that has the tools and forbids the
   // namespaces is refused, because a sandbox that cannot confine is not a
-  // sandbox.
-  const probe = probeOsSandbox({ binDirs });
+  // sandbox. The probe uses this profile's own namespace arguments, so a
+  // host that permits one profile and not the other is told the truth.
+  const probe = probeOsSandbox({ binDirs, profile });
   if (!probe.supported) deny(probe.reason);
 
   // The resource arguments, in the order the kernel wants them.

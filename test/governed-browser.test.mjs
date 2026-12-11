@@ -38,13 +38,16 @@ test('a locked browser is refused rather than degraded', () => {
   assert.throws(() => createGovernedBrowser({ mode: 'locked' }), /GOVERNED_BROWSER_LOCKED/);
 });
 
-test('an invalid configuration is refused', refusal, () => {
-  assert.throws(() => createGovernedBrowser({ mode: 'offline-rehearsal', scope: { actor: 'a' }, origins: [], sandbox: sandbox() }), /GOVERNED_BROWSER_INVALID_CONFIG/);
+test('an invalid configuration is refused', () => {
+  // The configuration is checked without a kernel, so the refusal is the
+  // same on every host: the checks come before the host is probed.
+  const stub = { launcher: () => ({ program: '/bin/true', args: [] }), describe: () => ({ schema: 'eternyx-os-sandbox-v1' }) };
+  assert.throws(() => createGovernedBrowser({ mode: 'offline-rehearsal', scope: { actor: 'a' }, origins: [], sandbox: stub }), /GOVERNED_BROWSER_INVALID_CONFIG/);
   assert.throws(() => createGovernedBrowser({ mode: 'offline-rehearsal', scope: { actor: 'a', tenant: 't' }, origins: [{ id: 'x', paths: ['/page'] }] }), /GOVERNED_BROWSER_INVALID_CONFIG/);
-  assert.throws(() => createGovernedBrowser({ mode: 'offline-rehearsal', scope: { actor: 'a', tenant: 't' }, origins: [{ id: 'x', paths: ['/page'] }], sandbox: sandbox(), browserBinary: '/nonexistent-browser' }), /GOVERNED_BROWSER_BINARY_DENIED/);
+  assert.throws(() => createGovernedBrowser({ mode: 'offline-rehearsal', scope: { actor: 'a', tenant: 't' }, origins: [{ id: 'x', paths: ['/page'] }], sandbox: stub, browserBinary: '/nonexistent-browser' }), /GOVERNED_BROWSER_BINARY_DENIED/);
 });
 
-test('the browser profile is declared and the memory limit names the data segment', refusal, () => {
+test('the browser profile is declared and the memory limit names the data segment', opts, () => {
   const declared = sandbox().describe();
   assert.equal(declared.profile, 'browser');
   assert.equal(declared.memoryLimit, 'data-segment');
