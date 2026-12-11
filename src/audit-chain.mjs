@@ -130,8 +130,20 @@ export function openAuditChain(path,{key,clock=Date.now,secret}={}){
    if(!integer(limit,1,1000))deny('INVALID_AUDIT_LIMIT');
    return db.prepare('SELECT seq,at,actor,tenant,event,payload,mission_id,entry_hash,prev_hash FROM audit_entries WHERE mission_id=? ORDER BY seq LIMIT ?').all(missionId,limit).map(r=>({seq:r.seq,at:r.at,actor:r.actor,tenant:r.tenant,event:r.event,payload:JSON.parse(r.payload),missionId:r.mission_id,entryHash:r.entry_hash,prevHash:r.prev_hash}));
   }
- function head(){open();return db.prepare('SELECT head_hash FROM audit_meta WHERE id=1').get().head_hash;}
- function close(){if(closed)return;db.close();closed=true;}
-  return Object.freeze({append,verify,entries,missionEntries,head,close});
+  // One entry, by its sequence number.
+  //
+  // The sequence is the chain's own ordering, so an entry named by sequence
+  // is named unambiguously: it cannot be re-pointed at another entry without
+  // breaking the chain. This is what lets another component cite a specific
+  // record as the ground of a later one.
+  function entryBySeq(seq){
+   if(!integer(seq,1,1000000000))deny('INVALID_AUDIT_SEQ');
+   const r=db.prepare('SELECT seq,at,actor,tenant,event,payload,mission_id,entry_hash,prev_hash FROM audit_entries WHERE seq=?').get(seq);
+   if(!r)return null;
+   return Object.freeze({seq:r.seq,at:r.at,actor:r.actor,tenant:r.tenant,event:r.event,payload:JSON.parse(r.payload),missionId:r.mission_id??null,entryHash:r.entry_hash,prevHash:r.prev_hash});
+  }
+  function head(){open();return db.prepare('SELECT head_hash FROM audit_meta WHERE id=1').get().head_hash;}
+  function close(){if(closed)return;db.close();closed=true;}
+   return Object.freeze({append,verify,entries,missionEntries,entryBySeq,head,close});
 }
 export {GENESIS as AUDIT_GENESIS_HASH};

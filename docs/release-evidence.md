@@ -1183,3 +1183,39 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   achieved its objective; the host observes its own stores, so the record is
   tamper-evident and not tamper-proof; and no model was called and no hosted
   candidate was run.
+- **Phase AG slice 2 — the decision explanation.** The promise comes
+  before the work; the question that comes after the work is *why did you do
+  that?* The dangerous answer is a model narration, because a plausible story
+  about somebody else's machine reads like a reason and is not one.
+  `src/decision-explanation.mjs` assembles the answer from the audit chain
+  instead: every recorded sentence carries the sequence number of the entry
+  it came from, every fact the chain does not record is named as an absence
+  rather than filled in, and the only inferences are mechanical consequences
+  marked as such. The chain must verify before anything is said, and a chain
+  that does not verify is refused with `EXPLANATION_CHAIN_INVALID` — the
+  acceptance proves it against a real tamper, where a writer with filesystem
+  access drops the append-only trigger and rewrites a recorded payload. A
+  citation that names no entry, a citation by an unknown hash, a ground that
+  came after the decision, an absent decision id and a repeated one are each
+  refused. When the same record is cited by sequence and by hash, both
+  citations survive, because the hash commits to the entry and the sequence
+  can be re-pointed. The console is told what it may not answer before it
+  offers an answer: this surface answers questions about the record and
+  refuses questions about the world.
+  `src/explanation-acceptance.mjs` measures this rather than the prose:
+  sixteen stages, all passing. Evidence: `decisionExplanationExercised:
+  true`, `explanationAssembledFromChain: true`,
+  `explanationCitesEveryRecordedFact: true`,
+  `explanationNamesWhatItCannotSay: true`, `brokenChainRefused: true`,
+  `narrationModelWritten: false`, `actorIdentityProven: false`,
+  `externalChannelContacted: false`, `hostedVerified: false`, `modelCalls:
+  0`. The release gate records it as
+  `a-question-about-why-is-answered-from-the-chain-and-never-narrated`.
+  What this does not close: the chain records an actor as a label and not as
+  an authenticated principal, so the explanation names who the record says
+  acted and cannot prove who it was; it explains the record and not the world,
+  so it can be right about the log and wrong about the cause; the chain is
+  tamper-evident and not tamper-proof, so the refusal is a detection and not
+  a prevention; the explanation is scoped to one mission and one decision id;
+  and no model was called, no hosted candidate was run and no external channel
+  was contacted.
