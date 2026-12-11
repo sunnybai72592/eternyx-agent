@@ -30,6 +30,7 @@ import {acceptMandateLedgerEndToEnd} from './mandate-ledger-acceptance.mjs';
 import {acceptEscalationEndToEnd} from './escalation-acceptance.mjs';
 import {acceptMandateHostEndToEnd} from './mandate-host-acceptance.mjs';
 import {acceptResumeEndToEnd} from './resume-acceptance.mjs';
+import {acceptExpectationEndToEnd} from './expectation-acceptance.mjs';
 import {createOsSandbox} from './os-sandbox.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
@@ -2030,6 +2031,99 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
     const resumeDoc=readFileSync(join(root,'docs','resume.md'),'utf8');
     assert.match(resumeDoc,/What this does not close/);
     pass('a-suspended-mandate-resumes-only-on-a-human-decision-and-with-nothing-uncertain-left-behind',t);
+    }
+    t=start();{
+    // A mandate states what it will do before it does it, and a run is
+    // checked against it.
+    //
+    // The experience layer cannot start with a console that runs autonomous
+    // work and shows a spinner. It has to start with the promise itself: the
+    // system states what it will attempt, what "done" means and what it will
+    // ask for, and then the run is checked against that statement clause by
+    // clause. This leg measures the contract — derived from the approved
+    // manifest, bound to the approval, checked against observed facts, and
+    // broken loudly when it does not hold.
+    const expectation=await acceptExpectationEndToEnd({});
+    assert.equal(expectation.state,'passed');
+    assert.equal(expectation.acceptance.stages.length,21);
+    for(const stage of expectation.acceptance.stages)assert.equal(stage.state,'passed',JSON.stringify(stage));
+    // The contract states the goal, the attempt, done and what it will ask for.
+    const stated=expectation.acceptance.stages.find(s=>s.id==='a-contract-states-what-will-happen').detail;
+    assert.ok(stated.attempt.includes('drain the queue'));
+    assert.ok(stated.done.length>10);
+    assert.ok(stated.ask.includes('stop and ask'));
+    assert.equal(stated.clauses,8);
+    // Every clause is machine-checkable.
+    const checkable=expectation.acceptance.stages.find(s=>s.id==='every-clause-is-machine-checkable').detail;
+    assert.equal(checkable.clauses,8);
+    assert.equal(checkable.kinds.length,8);
+    // The contract is bound to the approval and to the mandate body.
+    const bound=expectation.acceptance.stages.find(s=>s.id==='a-contract-is-bound-to-the-approved-manifest').detail;
+    assert.equal(bound.bound,true);
+    assert.equal(bound.distinctApprovals,true);
+    assert.equal(bound.bodyBound,true);
+    // A contract without an approval is refused.
+    const unapproved=expectation.acceptance.stages.find(s=>s.id==='a-contract-without-an-approval-is-refused').detail;
+    assert.equal(unapproved.refusal,'INVALID_CONTRACT_REQUEST');
+    // The reasons it will ask for are the reasons the escalation surface knows.
+    const reasons=expectation.acceptance.stages.find(s=>s.id==='the-reasons-it-will-ask-for-are-the-reasons-the-surface-knows').detail;
+    assert.equal(reasons.reasons,10);
+    // A run inside the contract keeps every clause.
+    const inside=expectation.acceptance.stages.find(s=>s.id==='a-run-inside-the-contract-keeps-every-clause').detail;
+    assert.equal(inside.kept,true);
+    // A run that used a tool the mandate did not authorise is caught.
+    const unauthorised=expectation.acceptance.stages.find(s=>s.id==='a-run-that-used-an-unauthorised-tool-is-caught').detail;
+    assert.equal(unauthorised.kept,false);
+    assert.equal(unauthorised.breach,'tool-authorised');
+    assert.ok(unauthorised.observed.includes('writer'));
+    // A run that exceeded a budget is caught.
+    const budget=expectation.acceptance.stages.find(s=>s.id==='a-run-that-exceeded-a-budget-is-caught').detail;
+    assert.equal(budget.kept,false);
+    assert.deepEqual(budget.breaches,['cycle-budget','duration-budget','execution-budget']);
+    // A run that reached production or made an external transaction is caught.
+    const production=expectation.acceptance.stages.find(s=>s.id==='a-run-that-reached-production-is-caught').detail;
+    assert.equal(production.kept,false);
+    assert.deepEqual(production.breaches,['external-transaction','production-access']);
+    // A run that raised a reason it did not promise is caught.
+    const unpromised=expectation.acceptance.stages.find(s=>s.id==='a-run-that-raised-an-unpromised-reason-is-caught').detail;
+    assert.equal(unpromised.kept,false);
+    // A run that left an action unsettled is caught.
+    const unsettled=expectation.acceptance.stages.find(s=>s.id==='a-run-that-left-an-action-unsettled-is-caught').detail;
+    assert.equal(unsettled.kept,false);
+    assert.equal(unsettled.breach,'completion');
+    // A breach is recorded, not hidden.
+    const recorded=expectation.acceptance.stages.find(s=>s.id==='a-breach-is-recorded-and-not-hidden').detail;
+    assert.equal(recorded.state,'breached');
+    assert.equal(recorded.listed,1);
+    // A self-reported settlement is refused.
+    const selfReport=expectation.acceptance.stages.find(s=>s.id==='a-self-reported-settlement-is-refused').detail;
+    assert.equal(selfReport.refusal,'INVALID_SETTLEMENT_REQUEST');
+    // The facts come from a real running system.
+    const observed=expectation.acceptance.stages.find(s=>s.id==='the-facts-come-from-a-real-running-system').detail;
+    assert.equal(observed.kept,true);
+    assert.ok(observed.toolsUsed.includes('reader'));
+    // And a real run that broke the contract is caught by observation.
+    const realBreak=expectation.acceptance.stages.find(s=>s.id==='a-real-run-that-left-an-action-unsettled-is-caught').detail;
+    assert.equal(realBreak.kept,false);
+    assert.equal(realBreak.breach,'completion');
+    // The chain verifies.
+    const chain=expectation.acceptance.stages.find(s=>s.id==='the-contract-chain-verifies').detail;
+    assert.equal(chain.valid,true);
+    // And the report names what was not exercised.
+    assert.equal(expectation.acceptance.evidence.expectationContractExercised,true);
+    assert.equal(expectation.acceptance.evidence.contractDerivedFromApprovedManifest,true);
+    assert.equal(expectation.acceptance.evidence.contractCheckedAgainstRun,true);
+    assert.equal(expectation.acceptance.evidence.contractBreachDetected,true);
+    assert.equal(expectation.acceptance.evidence.plainLanguageModelWritten,false);
+    assert.equal(expectation.acceptance.evidence.userIdentityBehindContract,false);
+    assert.equal(expectation.acceptance.evidence.externalChannelContacted,false);
+    assert.equal(expectation.acceptance.evidence.hostedVerified,false);
+    assert.equal(expectation.acceptance.evidence.modelCalls,0);
+    const expectationSource=readFileSync(join(root,'src','expectation-contract.mjs'),'utf8');
+    assert.match(expectationSource,/What this does not close/);
+    const expectationDoc=readFileSync(join(root,'docs','expectation-contract.md'),'utf8');
+    assert.match(expectationDoc,/What this does not close/);
+    pass('a-mandate-states-what-it-will-do-before-it-does-it-and-a-run-is-checked-against-it',t);
     }
     t=start();{
      // One mission, one identity, one ledger.

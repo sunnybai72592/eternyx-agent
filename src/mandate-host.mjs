@@ -303,6 +303,68 @@ export function openMandateHost({
     return { mandateId: target.id, state: resumed.state, fence: grant.fence, slot: grant.slot, resumedFromEscalation: escalationId };
   }
 
+  // Observe what this mandate actually did.
+  //
+  // The expectation contract is checked against facts, and facts that the
+  // caller writes are not facts — they are a report. This reads them from the
+  // three stores that recorded them: the supervisor's cycle events for the
+  // tools that ran and the cycles and executions they cost, the ledger for
+  // the actions that were taken and whether they settled, and the escalation
+  // surface for the reasons it asked. It returns the facts together with the
+  // head digest and entry count of each of the three chains, so a settlement
+  // can name the exact records it was read from.
+  //
+  // It reads. It does not judge, and it does not repair.
+  function observeRun() {
+    const active = supervisor.active();
+    const mandateId = installedMandateId ?? active?.id ?? null;
+    if (!mandateId) deny('HOST_NO_MANDATE_TO_OBSERVE');
+    const manifest = supervisor.inspect(mandateId);
+    const actions = ledger.actions(mandateId);
+    const escalations = surface.list().filter(e => e.mandateId === mandateId);
+
+    // The tools that ran, read from the supervisor's cycle events. The events
+    // record the tool for each settled item, so the set is observed rather
+    // than declared.
+    const toolsUsed = [];
+    for (const event of supervisor.events(1000)) {
+      if (event.mandate_id !== mandateId) continue;
+      const results = Array.isArray(event.detail?.results) ? event.detail.results : [];
+      for (const item of results) {
+        if (typeof item?.tool !== 'string') continue;
+        if (!toolsUsed.includes(item.tool)) toolsUsed.push(item.tool);
+      }
+    }
+
+    const externalActions = actions.filter(a => a.kind === 'external').length;
+    const productionActions = actions.filter(a => a.kind === 'write').length;
+    const actionsSettled = actions.every(a => a.state === 'settled' || a.state === 'abandoned');
+    const escalationReasons = [...new Set(escalations.map(e => e.reason))];
+
+    const supervisorChain = supervisor.verify();
+    const ledgerChain = ledger.verify();
+    const escalationChain = surface.verify();
+
+    return {
+      facts: {
+        toolsUsed,
+        executions: manifest.executions,
+        cycles: manifest.cyclesRun,
+        durationMs: Math.max(0, clock() - manifest.installedAt),
+        productionActions,
+        externalActions,
+        escalationReasons,
+        actionsSettled,
+        ended: manifest.state
+      },
+      evidence: {
+        supervisor: { headHash: supervisorChain.headHash, entries: supervisorChain.entries },
+        ledger: { headHash: ledgerChain.headHash, entries: ledgerChain.entries },
+        escalation: { headHash: escalationChain.headHash, entries: escalationChain.entries }
+      }
+    };
+  }
+
   function verify() {
     return {
       supervisor: supervisor.verify(),
@@ -326,6 +388,7 @@ export function openMandateHost({
     releaseSlot,
     cycle,
     resume,
+    observeRun,
     uncertainActions,
     escalateUncertainActions,
     verify,
