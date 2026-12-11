@@ -1814,3 +1814,61 @@ tamper-evident and not tamper-proof, and the refusal is a detection and not a
 prevention; the explanation is scoped to one mission and one decision id; and
 no model was called, no hosted candidate was run and no external channel was
 contacted.
+
+### A mission is projected from its records
+
+The promise comes before the work, the reason comes after it, and the thing in
+between is what an operator actually looks at: progress, cost, outcome, and
+the evidence for that answer. The cheap way to give an operator that is a
+summary written by a model. The way that is worth trusting is to read the
+records that already exist and show what they say, with a source attached to
+every number.
+
+`src/mission-projection.mjs` does the second thing. It reads the objective
+runtime for progress, the cost ledger for money, the expectation contract for
+the promise and whether it was kept, and the audit chain for the evidence. It
+writes no prose and calls no model, so there is nothing in the output that
+could be a story rather than a reading of the records.
+
+Two rules separate a projection from a report. Every fact carries the source
+it was read from and a digest over that source and value, so a number on a
+screen can be re-derived from the record rather than taken on trust. And a
+missing record is an absence, not a zero: a mission that was never opened in
+the cost ledger reports `cost.known: false` and `spentMicro: null` and names
+the absence in plain language, because zero is a claim and an absent record is
+not.
+
+The outcome is definitive only when the records make it so. A run that is
+still open has no outcome. A run that finished without its contract being
+settled is not given one, because nobody checked it against its promise. A
+run whose verifier said the objective was **not** met is reported as
+`not-verified`, not softened. A breach of the contract outranks a completion,
+because a run that broke its contract did not succeed however tidy the rest of
+the record looks.
+
+The chain is verified before anything is projected, and a chain that does not
+verify is refused with `PROJECTION_CHAIN_INVALID` rather than projected
+around — every other number would then be a reading of a history that may have
+been rewritten. The acceptance proves that against a real tamper. The same
+records project to the same hash, so two operators comparing screens are
+comparing the same facts rather than two renderings of them. A mission that
+was never run, and a mission that carries two contracts, are both refused
+rather than guessed at.
+
+`src/projection-acceptance.mjs` measures this rather than the prose:
+sixteen stages, all passing. Evidence: `missionProjectionExercised: true`,
+`projectionAssembledFromRecords: true`,
+`projectionNamesItsSourceForEveryFact: true`,
+`projectionReportsAbsenceRatherThanZero: true`, `projectionRefusesBrokenChain:
+true`, `projectionReproducible: true`, `summaryModelWritten: false`,
+`worldChecked: false`, `externalChannelContacted: false`, `hostedVerified:
+false`, `modelCalls: 0`. The release gate records it as
+`a-mission-is-projected-from-its-records-and-not-summarised`.
+
+What this does not close: the projection reads the record and not the world, so
+it can be right about the log and wrong about the cause; it is only as good as
+the records behind it, so it can show the absence of a record but not the
+absence of a fact; there is no user identity behind it, so the operator scope
+is a scope and not a person; the chain is tamper-evident and not tamper-proof,
+and the refusal is a detection and not a prevention; and no model was called,
+no hosted candidate was run and no external channel was contacted.
