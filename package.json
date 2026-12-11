@@ -62,6 +62,7 @@
     "hosted:rehearse": "node src/hosted-execution-cli.mjs rehearse",
     "collector": "node src/observability-collector-cli.mjs run",
     "accept:business": "node src/business-acceptance-cli.mjs run",
+    "accept:model-plan": "node src/model-authored-acceptance-cli.mjs run",
     "hosted:apply:rehearsal": "node scripts/apply-hosted-migration.mjs --target=rehearsal",
     "hosted:apply:supabase": "node scripts/apply-hosted-migration.mjs --target=supabase",
     "hosted:rehearse:managed": "node scripts/apply-hosted-migration.mjs --target=rehearsal --reset",
