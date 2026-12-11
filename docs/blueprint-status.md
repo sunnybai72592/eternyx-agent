@@ -1657,3 +1657,55 @@ them and does not decide what the work is; no external channel is contacted;
 and a resolved escalation still does not resume anything, because the
 supervisor cannot resume a suspended mandate — that is the next thing to
 build.
+### A suspended mandate resumes only on a human decision
+
+The escalation built earlier was a record of a human decision and not a trigger
+for one: a human could resolve it and the mandate would still stay suspended.
+The system could say "a person looked at this" and had no way to say "and now
+it may continue".
+
+`src/autonomy-supervisor.mjs` gained a `resume` and `src/mandate-host.mjs`
+gained the host-level resume that joins it to the escalation surface. Three
+things must be true before a mandate goes back to work, and the host is the
+only component that can see all three:
+
+- **A human decided.** The escalation for this mandate must be `resolved`, and
+  resolving one requires the operator key — a secret the surface is configured
+  with and the automation is not. The supervisor and the ledger bridge hold no
+  key, so they can raise an escalation and cannot close one. A resume without a
+  resolved escalation is refused with `HOST_ESCALATION_NOT_RESOLVED`.
+- **Nothing uncertain is left behind.** If the ledger still holds a reserved
+  action for this mandate, the outcome of that action is unknown, and resuming
+  would run it again. The resume is refused with
+  `HOST_UNCERTAIN_ACTION_UNRESOLVED` until a human resolves the action on the
+  ledger.
+- **The mandate still has room.** The supervisor checks the cycles, the
+  executions and the expiry, and a resume grants **no new budget**: cycles,
+  executions and expiry are unchanged by a resume.
+
+Resuming is also typed. The supervisor requires the exact confirmation string
+`RESUME <reviewHash>`, where the hash is of the manifest a human approved, and
+refuses anything else with `SUPERVISOR_APPROVAL_REQUIRED`. The number of
+resumes is derived from the event chain — the count of `resumed` events — and
+not from an editable counter, and it is capped at three. The mandate comes back
+under a **new fence**, so a host that was fenced out cannot return under the
+old one.
+
+`src/resume-acceptance.mjs` measures the resumes rather than the parts: eleven
+stages, all passing. Evidence: `safeUnattendedResumeExercised: true`,
+`resumeRequiresHumanDecision: true`, `resumeRefusesUncertainAction: true`,
+`resumeGrantsNoNewBudget: true`, `resumeCountBounded: true`,
+`networkPartitionExercised: false`, `authenticatedHostIdentity: false`,
+`externalChannelContacted: false`, `hostedVerified: false`, `modelCalls: 0`.
+The release gate records it as
+`a-suspended-mandate-resumes-only-on-a-human-decision-and-with-nothing-uncertain-left-behind`.
+
+What this does not close: the resume is still an explicit call, so nothing
+watches for a resolved escalation and starts the mandate by itself — this makes
+unattended operation possible and does not yet make it automatic; the operator
+key is a single shared secret with no per-operator identity, no rotation and no
+revocation, so it authenticates a capability rather than a person; the three
+stores are three SQLite files in one process, so the host id is still a label
+and a network partition is still not exercised; the budget of a mandate is a
+count and an expiry and not a rate or a cost ceiling; and no model was called
+and no hosted candidate was run.

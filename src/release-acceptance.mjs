@@ -29,6 +29,7 @@ import {acceptGovernedBrowserEndToEnd} from './governed-browser-acceptance.mjs';
 import {acceptMandateLedgerEndToEnd} from './mandate-ledger-acceptance.mjs';
 import {acceptEscalationEndToEnd} from './escalation-acceptance.mjs';
 import {acceptMandateHostEndToEnd} from './mandate-host-acceptance.mjs';
+import {acceptResumeEndToEnd} from './resume-acceptance.mjs';
 import {createOsSandbox} from './os-sandbox.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
@@ -1961,6 +1962,74 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
     const hostDoc=readFileSync(join(root,'docs','mandate-host.md'),'utf8');
     assert.match(hostDoc,/What this does not close/);
     pass('the-supervisor-the-ledger-and-the-escalation-surface-are-one-system-when-a-mandate-runs',t);
+    }
+    t=start();{
+    // A suspended mandate resumes only on a human decision, and only with
+    // nothing uncertain left behind.
+    //
+    // The escalation built in an earlier slice was a record of a human
+    // decision and not a trigger for one: a human could resolve it and the
+    // mandate would still stay suspended. This leg measures the resume — a
+    // decision that is real (the operator key), a refusal while an action's
+    // outcome is unknown, no new budget granted, a bounded number of resumes
+    // and a new fence on the way back in.
+    const resume=await acceptResumeEndToEnd({});
+    assert.equal(resume.state,'passed');
+    assert.equal(resume.acceptance.stages.length,11);
+    for(const stage of resume.acceptance.stages)assert.equal(stage.state,'passed',JSON.stringify(stage));
+    // A suspended mandate raised an escalation.
+    const suspended=resume.acceptance.stages.find(s=>s.id==='a-suspended-mandate-raised-an-escalation').detail;
+    assert.equal(suspended.escalated,true);
+    // A resume without a human decision is refused.
+    const noDecision=resume.acceptance.stages.find(s=>s.id==='a-resume-without-a-human-decision-is-refused').detail;
+    assert.equal(noDecision.refusal,'HOST_ESCALATION_NOT_RESOLVED');
+    // The machine cannot unlock the resume.
+    const machine=resume.acceptance.stages.find(s=>s.id==='a-resume-cannot-be-unlocked-by-the-machine').detail;
+    assert.equal(machine.machineResolveRefused,true);
+    assert.equal(machine.refusal,'HOST_ESCALATION_NOT_RESOLVED');
+    // A human decision resumes the mandate under a new fence.
+    const decided=resume.acceptance.stages.find(s=>s.id==='a-human-decision-resumes-the-mandate-under-a-new-fence').detail;
+    assert.equal(decided.state,'active');
+    assert.ok(decided.newFence>decided.oldFence);
+    // An uncertain action refuses the resume.
+    const uncertain=resume.acceptance.stages.find(s=>s.id==='a-resume-with-an-uncertain-action-is-refused').detail;
+    assert.equal(uncertain.refusal,'HOST_UNCERTAIN_ACTION_UNRESOLVED');
+    assert.equal(uncertain.uncertain,1);
+    // And once it is resolved, the resume succeeds.
+    const settled=resume.acceptance.stages.find(s=>s.id==='a-resume-succeeds-once-the-uncertain-action-is-resolved').detail;
+    assert.equal(settled.state,'active');
+    // A resume grants no new budget.
+    const budget=resume.acceptance.stages.find(s=>s.id==='a-resume-grants-no-new-budget').detail;
+    assert.equal(budget.cyclesAfter,budget.cyclesBefore);
+    assert.equal(budget.executionsAfter,budget.executionsBefore);
+    assert.equal(budget.expiresAfter,budget.expiresBefore);
+    // The number of resumes is bounded.
+    const bounded=resume.acceptance.stages.find(s=>s.id==='the-number-of-resumes-is-bounded').detail;
+    assert.equal(bounded.resumesAllowed,3);
+    assert.equal(bounded.refusals,'MANDATE_RESUME_BUDGET_EXHAUSTED');
+    // The typed confirmation is required.
+    const confirmation=resume.acceptance.stages.find(s=>s.id==='a-resume-needs-the-typed-confirmation').detail;
+    assert.equal(confirmation.refusal,'SUPERVISOR_APPROVAL_REQUIRED');
+    // The resume is on the supervisor chain.
+    const chained=resume.acceptance.stages.find(s=>s.id==='the-resume-is-on-the-supervisor-chain').detail;
+    assert.equal(chained.supervisorValid,true);
+    assert.equal(chained.resumedEvent,true);
+    // And the report names what was not exercised.
+    assert.equal(resume.acceptance.evidence.safeUnattendedResumeExercised,true);
+    assert.equal(resume.acceptance.evidence.resumeRequiresHumanDecision,true);
+    assert.equal(resume.acceptance.evidence.resumeRefusesUncertainAction,true);
+    assert.equal(resume.acceptance.evidence.resumeGrantsNoNewBudget,true);
+    assert.equal(resume.acceptance.evidence.resumeCountBounded,true);
+    assert.equal(resume.acceptance.evidence.networkPartitionExercised,false);
+    assert.equal(resume.acceptance.evidence.authenticatedHostIdentity,false);
+    assert.equal(resume.acceptance.evidence.externalChannelContacted,false);
+    assert.equal(resume.acceptance.evidence.hostedVerified,false);
+    assert.equal(resume.acceptance.evidence.modelCalls,0);
+    const resumeSource=readFileSync(join(root,'src','mandate-host.mjs'),'utf8');
+    assert.match(resumeSource,/What this does not close/);
+    const resumeDoc=readFileSync(join(root,'docs','resume.md'),'utf8');
+    assert.match(resumeDoc,/What this does not close/);
+    pass('a-suspended-mandate-resumes-only-on-a-human-decision-and-with-nothing-uncertain-left-behind',t);
     }
     t=start();{
      // One mission, one identity, one ledger.
