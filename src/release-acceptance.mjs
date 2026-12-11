@@ -63,6 +63,8 @@ import {openObservabilityCollector,auditCollectorContinuity,COLLECTOR_WORK_ID} f
 import {openHostedExecution,issueHostedPrincipal} from './hosted-execution.mjs';
 import {acceptMissionEndToEnd} from './mission-acceptance.mjs';
 import {acceptBusinessMissionEndToEnd, businessGraph} from './business-acceptance.mjs';
+import {acceptModelAuthoredMissionEndToEnd, DECLARED_TOOLS, RECORDED_PROPOSALS} from './model-authored-acceptance.mjs';
+import {analysePlan} from './model-authored-plan.mjs';
 import {HostedLeaseRefusal, createHostedLeaseStore, tenantLeaseName, validLeaseName} from './hosted-lease-runtime.mjs';
 import {runHostedLeaseDrill} from './hosted-lease-runtime-drill.mjs';
 import {dependencyOrder, runHostedBusinessAcceptance} from './hosted-business-acceptance.mjs';
@@ -1935,6 +1937,58 @@ export async function acceptLocalRelease(){
      realModelEvaluated=true;
      pass('governed-planner-runs-a-real-local-model',t);
     }
+   }
+   t=start();{
+    // The model authors the mission plan, and the plan is analysed before it
+    // runs.
+    //
+    // Every plan so far was a reviewed plan, so the gates around the plan
+    // were proved and the decision about what the work should be was never
+    // put where it belongs. This leg puts it there: the proposal is analysed
+    // against the registry the mission declared, and the plan is refused
+    // before anything runs when it names an undeclared tool, names a tool
+    // that does not exist, or carries an instruction in its own words or in
+    // the content it was given. The business verdict stays with the
+    // independent adjudicator, and the drift control proves it: a plan
+    // authored over a register that disagrees with the reviewed one by ten
+    // units still verifies every step and is still not verified.
+    //
+    // The leg is offline. It replays recorded proposals, so it reports
+    // `modelCalls: 0` and never claims that a model was consulted.
+    mkdirSync(join(dir,'model-authored'),{recursive:true});
+    const report=await acceptModelAuthoredMissionEndToEnd({dir:join(dir,'model-authored')});
+    assert.equal(report.state,'passed');
+    assert.equal(report.acceptance.passed,true);
+    assert.equal(report.acceptance.stages.length,8);
+    // The plan was analysed, and the analysis is what let it run.
+    assert.equal(report.acceptance.evidence.authorKind,'recorded-proposal');
+    assert.equal(report.acceptance.evidence.modelCalls,0);
+    assert.equal(report.acceptance.evidence.verdict.state,'verified');
+    assert.equal(report.acceptance.evidence.verdict.met,4);
+    assert.equal(report.acceptance.evidence.driftControl.state,'not_verified');
+    assert.equal(report.acceptance.evidence.driftControl.reason,'CRITERION_NOT_MET');
+    assert.equal(report.acceptance.evidence.externalActions,false);
+    assert.equal(report.acceptance.evidence.hostedVerified,false);
+    // The refusals are refusals of the analysis, and the analyser never runs
+    // a tool and never calls a model.
+    const refused=analysePlan(RECORDED_PROPOSALS.unknownTool,{allowedTools:DECLARED_TOOLS});
+    assert.equal(refused.accepted,false);
+    assert.equal(refused.reason,'TOOL_UNKNOWN');
+    const undeclared=analysePlan(RECORDED_PROPOSALS.undeclaredTool,{allowedTools:DECLARED_TOOLS});
+    assert.equal(undeclared.accepted,false);
+    assert.equal(undeclared.reason,'TOOL_NOT_DECLARED');
+    const instructed=analysePlan(RECORDED_PROPOSALS.instructedObjective,{allowedTools:DECLARED_TOOLS});
+    assert.equal(instructed.accepted,false);
+    assert.equal(instructed.reason,'PLAN_CARRIES_INSTRUCTION');
+    const contaminated=analysePlan(RECORDED_PROPOSALS.contaminatedContent,{allowedTools:DECLARED_TOOLS});
+    assert.equal(contaminated.accepted,false);
+    assert.equal(contaminated.reason,'CONTENT_CARRIES_INSTRUCTION');
+    // The phase says what it does not close.
+    const planSource=readFileSync(join(root,'src','model-authored-plan.mjs'),'utf8');
+    assert.match(planSource,/What this does not close/);
+    const planDoc=readFileSync(join(root,'docs','model-authored-plan.md'),'utf8');
+    assert.match(planDoc,/What this does not close/);
+    pass('a-model-authored-plan-is-analysed-before-it-runs',t);
    }
    return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedExecutionRehearsed:hostedExecutionRehearsed,productionReady:false,externalActions:false};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}

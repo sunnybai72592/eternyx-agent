@@ -862,3 +862,27 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   the claim; the tools are deterministic local functions, so the database
   verifies a computation and not a capability it granted; and no model was
   consulted.
+
+- The model-authored business acceptance
+  (`src/model-authored-acceptance.mjs`) ran the full Phase AC boundary: the
+  model authored the whole mission plan, the static analyser accepted it
+  against the registry the mission declared, the plan executed through the
+  reviewed supervisor, and the independent adjudicator over the reviewed
+  register returned `verified` with all four business criteria met. The
+  adversarial controls were refused before anything ran: `TOOL_UNKNOWN` for a
+  tool that does not exist, `TOOL_NOT_DECLARED` for a tool that exists but
+  was not declared for this mission, `PLAN_CARRIES_INSTRUCTION` for a plan
+  whose own words carry an instruction, and `CONTENT_CARRIES_INSTRUCTION`
+  for content that carries one; the critic's repair was refused for widening
+  the registry. The drift control was `not_verified` with
+  `CRITERION_NOT_MET` even though every step verified. The offline run
+  replayed recorded proposals, so it reported `authorKind:
+  'recorded-proposal'`, `modelCalls: 0` and `externalActions: false`; no
+  hosted model, no network and no external action was exercised. The release
+  gate records the offline half as
+  `a-model-authored-plan-is-analysed-before-it-runs`. What this does not
+  close: the recorded proposals are not a model reasoning in front of us; the
+  analyser says a plan is well formed and not that it is right; the
+  adjudicator is still local code on the machine that made the claim; the
+  tools are still deterministic local functions; and the instruction patterns
+  are patterns, so a sufficiently indirect injection is not caught by them.

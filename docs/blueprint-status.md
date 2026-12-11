@@ -1230,3 +1230,49 @@ machine that made the claim, so hosting the evidence does not change who
 owns the verdict; the tools are deterministic local functions, so the
 database verifies a computation rather than a capability it granted; and no
 model was consulted.
+
+## Thirty-ninth gap addressed after this review
+
+The Agent could carry a business mission, and the plan it carried was always
+a reviewed plan. The eight steps of the Phase AB reconciliation were the
+acceptance module's own steps, so the system was proved capable of the work
+and was never asked the decision about what the work should be. Nothing in
+the repository analysed a plan at all, let alone a plan a model wrote.
+
+`src/model-authored-plan.mjs` closes that gap. The model authors the whole
+mission plan, and the plan is analysed before anything runs: every tool it
+names must be in the registry the mission declared, every argument must
+satisfy that tool's own contract, the dependencies must resolve and must not
+cycle, and the plan's own words and the content it carries must not carry an
+instruction. The analyser is static and offline, so it never calls a model
+and never runs a tool. A plan that carries an instruction is refused rather
+than repaired: quarantine, not sanitisation.
+
+`src/model-authored-acceptance.mjs` runs the whole thing end to end. The
+model-authored plan executes through the same reviewed supervisor, and the
+independent adjudicator — the same one Phase AB used, over the same reviewed
+register — decides the outcome. The adversarial controls are a plan naming a
+tool that does not exist, a plan naming a tool that exists but was not
+declared for this mission, a plan carrying an instruction in its own words,
+and content carrying an instruction; all four are refused before anything
+runs. The critic's repair is analysed by the same rules, so the critic
+cannot widen the registry. The drift control still fails: a plan authored
+over a register that disagrees with the reviewed one by ten units verifies
+every step and is still `not_verified` with `CRITERION_NOT_MET`.
+
+The release gate records the offline half as
+`a-model-authored-plan-is-analysed-before-it-runs`, and
+`test/model-authored-plan.test.mjs` holds the analyser's rules, the
+instruction patterns and the acceptance's honesty claims in place. The
+offline run replays recorded proposals, so it reports `authorKind:
+'recorded-proposal'` and `modelCalls: 0`; a real local model run is opt-in
+and needs an operator's confirmation phrase.
+
+What this does not close: the recorded proposals are not a model reasoning in
+front of us, so the offline run proves the boundary and the acceptance
+rather than the model's authorship; the analyser says a plan is well formed,
+not that it is right; the adjudicator is still local code on the machine that
+made the claim; the tools are still deterministic local functions; the
+instruction patterns are patterns, and a sufficiently indirect injection is
+not caught by them; and the model was consulted about the plan only, never
+about the criteria or the verdict.
