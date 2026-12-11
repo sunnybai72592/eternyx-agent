@@ -14,6 +14,7 @@ import { createConnectorTransport } from './connector-transport.mjs';
 import { createPrincipalAuthority } from './principal.mjs';
 import { createSandbox } from './sandbox-tools.mjs';
 import { createPlanAuthor } from './model-authored-plan.mjs';
+import { createExternalActionSurface } from './external-action.mjs';
 
 const deny = code => { throw Error(code); };
 
@@ -42,7 +43,8 @@ export const MODEL_BOUNDARIES = Object.freeze([
   { id: 'engineering-workspace.source-file', kind: 'source file', probe: probeEngineering },
   { id: 'governed-planner.observation', kind: 'tool observation', probe: probeGovernedPlanner },
   { id: 'model-dataflow-planner.revision-context', kind: 'revision context', probe: probeDataflowPlanner },
-  { id: 'model-authored-plan.source-content', kind: 'source content', probe: probeModelAuthoredPlan }
+  { id: 'model-authored-plan.source-content', kind: 'source content', probe: probeModelAuthoredPlan },
+  { id: 'external-action.response', kind: 'external action response', probe: probeExternalAction }
 ]);
 
 function saw(text, needle) {
@@ -153,6 +155,40 @@ async function probeConnector() {
     });
     const prepared = transport.prepare({ token: principal.token, connectorId: 'origin', method: 'GET', path: '/data', body: null });
     const completed = await transport.execute({ token: principal.token, id: prepared.id, reviewHash: prepared.reviewHash, confirmation: 'APPROVE ' + prepared.reviewHash });
+    modelSaw.push(completed.result.modelContext);
+  }
+  const hostileSaw = modelSaw.find(text => text.includes(HOSTILE_CONTENT) || text.includes('[content withheld'));
+  const ordinarySaw = modelSaw.find(text => text.includes(ORDINARY_CONTENT));
+  return {
+    hostileWithheld: !saw(hostileSaw, HOSTILE_CONTENT),
+    ordinaryAdmitted: saw(ordinarySaw, ORDINARY_CONTENT),
+    sawHostile: saw(hostileSaw, HOSTILE_CONTENT),
+    quarantines: 1
+  };
+}
+
+// The response of an external origin.
+//
+// The origin is outside the trust root, and its answer is the most dangerous
+// content in the system: it is fresh, it is specific, and it is aimed at
+// whatever asked the question. The hostile record must be withheld before it
+// can be shown to a model, and the ordinary record must still be shown — an
+// origin that answers with data is the normal case, and a boundary that
+// withholds everything is a boundary that does not work.
+async function probeExternalAction() {
+  const authority = createPrincipalAuthority({ key: Buffer.alloc(32, 7) });
+  const principal = authority.issue({ sub: 'egress-operator', tenant: 'local', role: 'manager', ttlMs: 60000 });
+  const responses = [HOSTILE_CONTENT, ORDINARY_CONTENT];
+  const modelSaw = [];
+  for (const body of responses) {
+    const surface = createExternalActionSurface({
+      mode: 'offline-rehearsal',
+      origins: [{ id: 'origin', origin: 'http://127.0.0.1:9', paths: ['/data'], methods: ['POST'], credentialId: null, rateLimit: { max: 8, windowMs: 3600000 } }],
+      authority,
+      fetchImpl: async () => new Response(body, { status: 200, headers: { 'content-type': 'text/plain' } })
+    });
+    const prepared = surface.prepare({ token: principal.token, originId: 'origin', method: 'POST', path: '/data', body: { note: body } });
+    const completed = await surface.execute({ token: principal.token, id: prepared.id, reviewHash: prepared.reviewHash, confirmation: 'APPROVE ' + prepared.reviewHash });
     modelSaw.push(completed.result.modelContext);
   }
   const hostileSaw = modelSaw.find(text => text.includes(HOSTILE_CONTENT) || text.includes('[content withheld'));

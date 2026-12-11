@@ -26,6 +26,19 @@ test('a reviewed read reaches the allowlisted origin',async t=>{
  assert.equal(calls.length,1);
  assert.equal(calls[0].url,'http://127.0.0.1:9911/api/values');
 });
+test('the reviewed body is the body that is sent',async t=>{
+ const {c,calls,authority}=transport(t);
+ const token_=token('specialist','acme','alice',authority);
+ const run=c.prepare({token:token_,connectorId:'local',method:'POST',path:'/api/values',body:{total:4250}});
+ // The manifest commits to the body by its hash and does not carry it.
+ assert.equal(Object.hasOwn(run.manifest,'body'),false);
+ assert.match(run.manifest.bodyHash,/^[0-9a-f]{64}$/);
+ const done=await c.execute({token:token_,id:run.id,reviewHash:run.reviewHash,confirmation:'APPROVE '+run.reviewHash});
+ assert.equal(done.state,'completed');
+ assert.equal(calls.length,1);
+ assert.equal(calls[0].method,'POST');
+ assert.equal(await calls[0].clone().text(),JSON.stringify({total:4250}));
+});
 test('an unapproved write is denied',async t=>{
  const {c,calls,authority}=transport(t);
  const token_=token('specialist','acme','alice',authority);
@@ -117,10 +130,15 @@ test('two principals in the same scope cannot collapse into one request',async t
  assert.ok(first.reviewHash);
 });
 test('a different path is a different request',async t=>{
- const {c,authority}=transport(t);
+ const {c,authority}=transport(t,{origins:[{id:'local',origin:'http://127.0.0.1:9911',paths:['/api/values','/api/other']}]});
  const first=c.prepare({token:token('operator','acme','alice',authority),connectorId:'local',method:'GET',path:'/api/values',body:undefined});
- const second=c.prepare({token:token('operator','acme','alice',authority),connectorId:'local',method:'GET',path:'/api/values/other',body:undefined});
+ const second=c.prepare({token:token('operator','acme','alice',authority),connectorId:'local',method:'GET',path:'/api/other',body:undefined});
  assert.notEqual(first.id,second.id);
+ assert.notEqual(first.idempotencyKey,second.idempotencyKey);
+});
+test('a path under a declared path is not a declared path',async t=>{
+ const {c,authority}=transport(t);
+ assert.throws(()=>c.prepare({token:token('operator','acme','alice',authority),connectorId:'local',method:'GET',path:'/api/values/other',body:undefined}),/CONNECTOR_PATH_DENIED/);
 });
 test('the catalog exposes only registered origins',t=>{
  const {c,authority}=transport(t);
