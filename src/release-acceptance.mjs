@@ -32,6 +32,7 @@ import {acceptMandateHostEndToEnd} from './mandate-host-acceptance.mjs';
 import {acceptResumeEndToEnd} from './resume-acceptance.mjs';
 import {acceptExpectationEndToEnd} from './expectation-acceptance.mjs';
 import {acceptExplanationEndToEnd} from './explanation-acceptance.mjs';
+import {acceptProjectionEndToEnd} from './projection-acceptance.mjs';
 import {createOsSandbox} from './os-sandbox.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
@@ -2201,6 +2202,95 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
     const explanationDoc=readFileSync(join(root,'docs','decision-explanation.md'),'utf8');
     assert.match(explanationDoc,/What this does not close/);
     pass('a-question-about-why-is-answered-from-the-chain-and-never-narrated',t);
+    }
+    t=start();{
+    // A mission is projected from its records and not summarised.
+    //
+    // The promise comes before the work and the reason comes after it. What
+    // is missing is the middle: the thing an operator actually stares at for
+    // an hour. A progress bar written by a model is a number nobody can
+    // check. This leg measures the alternative: a projection assembled from
+    // the objective runtime, the cost ledger, the expectation contract and
+    // the audit chain, where every fact names the source it was read from, a
+    // missing record is reported as an absence rather than a zero, an outcome
+    // is definitive only when the records make it so, and a broken chain is
+    // refused rather than projected around.
+    const projection=await acceptProjectionEndToEnd({});
+    assert.equal(projection.state,'passed');
+    assert.equal(projection.acceptance.stages.length,16);
+    for(const stage of projection.acceptance.stages)assert.equal(stage.state,'passed',JSON.stringify(stage));
+    // The projection shows progress, cost, outcome and evidence.
+    const shown=projection.acceptance.stages.find(s=>s.id==='a-projection-shows-progress-cost-outcome-and-evidence').detail;
+    assert.equal(shown.steps,2);
+    assert.equal(shown.spentMicro,1000000);
+    assert.equal(shown.outcome,'completed');
+    assert.ok(shown.facts>=8);
+    // Every fact names its source.
+    const sourced=projection.acceptance.stages.find(s=>s.id==='every-projected-fact-names-its-source').detail;
+    assert.ok(sourced.facts>0);
+    assert.deepEqual(sourced.sources,['chain','contract','ledger','runtime']);
+    // A mission with no cost record is absent, not zero.
+    const absent=projection.acceptance.stages.find(s=>s.id==='a-mission-with-no-cost-record-is-absent-not-zero').detail;
+    assert.equal(absent.known,false);
+    assert.ok(absent.unknowns>0);
+    // The ceiling is shown beside the spend.
+    const ceiling=projection.acceptance.stages.find(s=>s.id==='the-cost-shows-the-ceiling-beside-the-spend').detail;
+    assert.equal(ceiling.ceilingMicro,10000000);
+    assert.equal(ceiling.spentMicro,1000000);
+    // A completed run is definitive.
+    const completed=projection.acceptance.stages.find(s=>s.id==='a-completed-run-projects-a-definitive-outcome').detail;
+    assert.equal(completed.kind,'completed');
+    assert.equal(completed.definitive,true);
+    // A run the verifier refused is not a success.
+    const refused=projection.acceptance.stages.find(s=>s.id==='a-run-the-verifier-refused-is-not-a-success').detail;
+    assert.equal(refused.kind,'not-verified');
+    // A breach outranks a completion.
+    const breach=projection.acceptance.stages.find(s=>s.id==='a-breached-contract-outranks-a-completion').detail;
+    assert.equal(breach.kind,'breached');
+    assert.equal(breach.breaches,1);
+    // An open run has no outcome.
+    const running=projection.acceptance.stages.find(s=>s.id==='a-run-that-is-still-open-has-no-outcome').detail;
+    assert.equal(running.kind,'running');
+    assert.equal(running.definitive,false);
+    // A finished run with no settlement is not definitive.
+    const unsettled=projection.acceptance.stages.find(s=>s.id==='a-finished-run-without-a-settlement-is-not-definitive').detail;
+    assert.equal(unsettled.kind,'unsettled');
+    assert.equal(unsettled.definitive,false);
+    // An abandoned run is reported as abandoned.
+    const abandoned=projection.acceptance.stages.find(s=>s.id==='an-abandoned-run-is-reported-as-abandoned').detail;
+    assert.equal(abandoned.kind,'abandoned');
+    // A tampered chain is refused rather than projected around.
+    const broken=projection.acceptance.stages.find(s=>s.id==='a-broken-chain-is-refused-rather-than-projected').detail;
+    assert.equal(broken.refusal,'PROJECTION_CHAIN_INVALID');
+    // A mission that was never run is refused.
+    const unknown=projection.acceptance.stages.find(s=>s.id==='a-mission-that-was-never-run-is-refused').detail;
+    assert.equal(unknown.refusal,'PROJECTION_MISSION_UNKNOWN');
+    // Two contracts for one mission are refused as ambiguous.
+    const ambiguous=projection.acceptance.stages.find(s=>s.id==='two-contracts-for-one-mission-are-refused-as-ambiguous').detail;
+    assert.equal(ambiguous.refusal,'PROJECTION_AMBIGUOUS');
+    // The same records project to the same hash.
+    const reproducible=projection.acceptance.stages.find(s=>s.id==='the-same-records-project-to-the-same-hash').detail;
+    assert.equal(reproducible.hash.length,64);
+    // The projection names what it cannot say.
+    const unknowns=projection.acceptance.stages.find(s=>s.id==='the-projection-names-what-it-cannot-say').detail;
+    assert.ok(unknowns.unknowns>=2);
+    // And the report names what was and was not exercised.
+    assert.equal(projection.acceptance.evidence.missionProjectionExercised,true);
+    assert.equal(projection.acceptance.evidence.projectionAssembledFromRecords,true);
+    assert.equal(projection.acceptance.evidence.projectionNamesItsSourceForEveryFact,true);
+    assert.equal(projection.acceptance.evidence.projectionReportsAbsenceRatherThanZero,true);
+    assert.equal(projection.acceptance.evidence.projectionRefusesBrokenChain,true);
+    assert.equal(projection.acceptance.evidence.projectionReproducible,true);
+    assert.equal(projection.acceptance.evidence.summaryModelWritten,false);
+    assert.equal(projection.acceptance.evidence.worldChecked,false);
+    assert.equal(projection.acceptance.evidence.externalChannelContacted,false);
+    assert.equal(projection.acceptance.evidence.hostedVerified,false);
+    assert.equal(projection.acceptance.evidence.modelCalls,0);
+    const projectionSource=readFileSync(join(root,'src','mission-projection.mjs'),'utf8');
+    assert.match(projectionSource,/What this does not close/);
+    const projectionDoc=readFileSync(join(root,'docs','mission-projection.md'),'utf8');
+    assert.match(projectionDoc,/What this does not close/);
+    pass('a-mission-is-projected-from-its-records-and-not-summarised',t);
     }
     t=start();{
      // One mission, one identity, one ledger.

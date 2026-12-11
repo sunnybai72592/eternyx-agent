@@ -1219,3 +1219,37 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   a prevention; the explanation is scoped to one mission and one decision id;
   and no model was called, no hosted candidate was run and no external channel
   was contacted.
+- **Phase AG slice 3 — the mission projection.** The promise comes before the
+  work and the reason comes after it; what is in between is what an operator
+  actually looks at. The cheap way to give an operator progress, cost, outcome
+  and evidence is a summary written by a model. `src/mission-projection.mjs`
+  reads the records instead — the objective runtime, the cost ledger, the
+  expectation contract and the audit chain — and writes no prose and calls no
+  model. Every projected fact carries the source it was read from and a digest
+  over that source and value, so a number can be re-derived from the record
+  rather than taken on trust. A mission with no cost record is reported as
+  having no cost record rather than as costing nothing, because zero is a
+  claim and an absent record is not. An outcome is definitive only when the
+  records make it so: an open run has no outcome, a finished run whose
+  contract was never settled is not given one, a run whose verifier said the
+  objective was not met is reported as `not-verified`, and a breach outranks a
+  completion. The audit chain is verified before anything is projected and a
+  chain that does not verify is refused with `PROJECTION_CHAIN_INVALID` rather
+  than projected around, and the acceptance proves it against a real tamper.
+  The same records project to the same hash, and a mission that was never run
+  or that carries two contracts is refused rather than guessed at.
+  `src/projection-acceptance.mjs` measures this rather than the prose:
+  sixteen stages, all passing. Evidence: `missionProjectionExercised: true`,
+  `projectionAssembledFromRecords: true`,
+  `projectionNamesItsSourceForEveryFact: true`,
+  `projectionReportsAbsenceRatherThanZero: true`,
+  `projectionRefusesBrokenChain: true`, `projectionReproducible: true`,
+  `summaryModelWritten: false`, `worldChecked: false`,
+  `externalChannelContacted: false`, `hostedVerified: false`, `modelCalls:
+  0`. The release gate records it as
+  `a-mission-is-projected-from-its-records-and-not-summarised`.
+  What this does not close: the projection reads the record and not the world,
+  so it can be right about the log and wrong about the cause; it is only as
+  good as the records behind it; there is no user identity behind it; the
+  chain is tamper-evident and not tamper-proof; and no model was called, no
+  hosted candidate was run and no external channel was contacted.
