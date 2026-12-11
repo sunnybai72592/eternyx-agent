@@ -1709,3 +1709,50 @@ stores are three SQLite files in one process, so the host id is still a label
 and a network partition is still not exercised; the budget of a mandate is a
 count and an expiry and not a rate or a cost ceiling; and no model was called
 and no hosted candidate was run.
+### The mandate states what it will do before it does it
+
+Phase AG is the phase where this becomes a platform rather than a library. It
+cannot start with a console that runs autonomous work and shows a spinner: a
+person has to be able to know what the machine is going to do before it does
+it, and the system has to be able to prove afterwards that it did what it
+said.
+
+`src/expectation-contract.mjs` is that promise, and it is built to be
+falsifiable rather than reassuring. Every clause is generated mechanically from
+the mandate manifest the human approved — the same bytes that carry the review
+hash — so the contract cannot state something the approval did not authorise,
+and the plain language a person reads is a rendering of machine-checkable
+clauses rather than prose written beside them. The contract carries the review
+hash, so a contract for a mandate that was never approved does not exist and a
+changed mandate is a changed contract.
+
+The check is the part that matters. Eight clauses are compared against the
+observed facts — the tools that ran, the cycles and executions and duration
+spent, whether production was reached, whether an external transaction was
+made, the reasons actually raised, and whether every action settled — and a
+clause that fails is recorded as a **breach** with the expected and the
+observed value. A breach is recorded and not refused, because refusing to
+record it would be a quieter failure.
+
+The facts are observed and not asserted. `mandate-host.observeRun()` reads them
+from the three stores that recorded the run — the supervisor's cycle events,
+the ledger's actions and the escalation surface's escalations — and returns
+them together with the head digest of each of those three chains. A settlement
+that supplies facts without that evidence has written a report about its own
+conduct, and it is refused.
+
+`src/expectation-acceptance.mjs` measures the contract rather than the
+rendering: twenty-one stages, all passing. Evidence:
+`expectationContractExercised: true`, `contractDerivedFromApprovedManifest:
+true`, `contractCheckedAgainstRun: true`, `contractBreachDetected: true`,
+`plainLanguageModelWritten: false`, `userIdentityBehindContract: false`,
+`externalChannelContacted: false`, `hostedVerified: false`, `modelCalls: 0`.
+The release gate records it as
+`a-mandate-states-what-it-will-do-before-it-does-it-and-a-run-is-checked-against-it`.
+
+What this does not close: the plain language is templated and not fluent; there
+is no user behind a contract, so it cannot say to whom it was given; the
+check happens after the run and is not a live interlock; the settlement
+compares recorded facts against clauses and says nothing about whether the
+work achieved its objective; and the host observes its own stores, so the
+record is tamper-evident and not tamper-proof.
