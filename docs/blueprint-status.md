@@ -1531,3 +1531,43 @@ primitives behave as described here and not that they behave the same way on
 every kernel. A host that forbids the user namespace is measured and refused
 with `OS_SANDBOX_NAMESPACE_REFUSED`, and the acceptance on such a host is
 recorded as skipped and never as passed.
+
+### The mandate ledger is shared, and the supervisor is not yet on it
+
+The autonomy supervisor in `src/autonomy-supervisor.mjs` installs a mandate,
+has it approved once, and then runs it unattended inside fixed bounds. That
+is real autonomy, and it is autonomy on one host: the supervisor's entire
+truth is one SQLite file. Two hosts running the same mandate would each
+believe they owned it, each would count its own cycles against its own
+budget, and the machine would carry the load of both.
+
+`src/mandate-ledger.mjs` is the missing shared truth. It arbitrates the
+slots inside a mandate, so the number of hosts running a mandate is the
+number the mandate allowed; it takes a new fence on every acquisition, so a
+host that was paused past its grant is refused rather than trusted; and every
+action carries a key derived from the mandate, the kind, the target and the
+body, with the reservation made before the action runs, so the same effect
+cannot be done twice. A reservation that was never settled stays reserved:
+the action may have happened, nobody knows, so the system does not guess and
+does not re-run it, and a human decision closes it on the chain.
+
+`src/mandate-ledger-acceptance.mjs` measures the contention rather than
+restating a policy: eleven stages, all passing, with two callers of one
+ledger and one of them paused past its grant. Evidence:
+`crossHostArbitrationExercised: true`, `networkPartitionExercised: false`,
+`authenticatedHostIdentity: false`, `hostedVerified: false`, `modelCalls:
+0`. The release gate records it as
+`a-mandate-ledger-arbitrates-between-hosts`.
+
+What this does not close: the ledger is one file on one host, so two real
+machines still cannot share it, and the two "hosts" in the acceptance are
+two callers on one machine; the host identity is a label the caller supplies
+and is not an authenticated principal, so what excludes a second claimant is
+the exclusivity of the slot rather than the honesty of the name; a grant is a
+promise about a slot and not a proof of life, so liveness is decided by
+expiry and an alive but slow host loses its grant anyway; the ledger
+arbitrates mandates and does not run the work, so it says who may run a
+mandate and not whether the holder would honour the mandate's bounds, its
+tools or its budget, and the supervisor is not yet wired to it; there is no
+hosted candidate; and a mission that leaves its mandate is recorded in the
+ledger but nothing yet carries that record to a human.

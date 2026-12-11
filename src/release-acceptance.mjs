@@ -26,6 +26,7 @@ import {createAutonomyRuntime} from './autonomy-runtime.mjs';
 import {defineCommand,createExecutionRuntime} from './execution-runtime.mjs';
 import {acceptOsSandboxEndToEnd} from './os-sandbox-acceptance.mjs';
 import {acceptGovernedBrowserEndToEnd} from './governed-browser-acceptance.mjs';
+import {acceptMandateLedgerEndToEnd} from './mandate-ledger-acceptance.mjs';
 import {createOsSandbox} from './os-sandbox.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
@@ -1806,6 +1807,51 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      assert.match(browserDoc,/What this does not close/);
      pass('a-governed-browser-is-confined-and-the-page-cannot-run',t);
      }
+    }
+   t=start();{
+    // Two hosts cannot both run the same mandate, and an uncertain action
+    // is never run again.
+    //
+    // The autonomy supervisor's whole truth is one file on one host, so two
+    // hosts running the same mandate each believe they own it. The ledger
+    // makes the multi-host contract executable: slots inside a mandate, a
+    // fence on every acquisition, and an action key that is derived rather
+    // than supplied so that the same effect cannot be done twice.
+    //
+    // This leg measures the contention rather than restating a policy: two
+    // callers of one ledger, one of them paused past its grant, and the
+    // answers they get.
+    const ledger=await acceptMandateLedgerEndToEnd({});
+    assert.equal(ledger.state,'passed');
+    assert.equal(ledger.acceptance.stages.length,11);
+    for(const stage of ledger.acceptance.stages)assert.equal(stage.state,'passed',JSON.stringify(stage));
+    // A slot is held by one host at a time and the mandate bound is enforced.
+    const slots=ledger.acceptance.stages.find(s=>s.id==='a-slot-is-held-by-one-host-at-a-time').detail;
+    assert.equal(slots.slotA,0);
+    assert.equal(slots.slotB,1);
+    // The fence increases on every acquisition and a stale fence is refused.
+    const fence=ledger.acceptance.stages.find(s=>s.id==='the-fence-increases-on-every-acquisition').detail;
+    assert.ok(fence.after>Math.max(...fence.before));
+    const stale=ledger.acceptance.stages.find(s=>s.id==='a-host-that-was-paused-past-its-grant-is-fenced-out').detail;
+    assert.ok(stale.takeoverFence>stale.staleFence);
+    assert.ok(stale.refusals.includes('FENCE_STALE'));
+    // The same action cannot be done twice, and an unsettled action is never
+    // retried.
+    const duplicate=ledger.acceptance.stages.find(s=>s.id==='two-hosts-cannot-both-do-the-same-action').detail;
+    assert.equal(duplicate.duplicateRefused,true);
+    const ambiguous=ledger.acceptance.stages.find(s=>s.id==='an-action-that-was-never-settled-is-never-run-again').detail;
+    assert.equal(ambiguous.state,'abandoned');
+    // The contention was exercised; the things that were not are named.
+    assert.equal(ledger.acceptance.evidence.crossHostArbitrationExercised,true);
+    assert.equal(ledger.acceptance.evidence.networkPartitionExercised,false);
+    assert.equal(ledger.acceptance.evidence.authenticatedHostIdentity,false);
+    assert.equal(ledger.acceptance.evidence.hostedVerified,false);
+    assert.equal(ledger.acceptance.evidence.modelCalls,0);
+    const ledgerSource=readFileSync(join(root,'src','mandate-ledger.mjs'),'utf8');
+    assert.match(ledgerSource,/What this does not close/);
+    const ledgerDoc=readFileSync(join(root,'docs','mandate-ledger.md'),'utf8');
+    assert.match(ledgerDoc,/What this does not close/);
+    pass('a-mandate-ledger-arbitrates-between-hosts',t);
     }
     t=start();{
      // One mission, one identity, one ledger.

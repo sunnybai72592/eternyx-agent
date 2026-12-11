@@ -1026,3 +1026,36 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   Linux host; and a host that forbids the user namespace is measured and
   refused with `OS_SANDBOX_NAMESPACE_REFUSED`, with the acceptance on such a
   host recorded as skipped and never as passed.
+
+- **Phase AF slice 1 — the shared mandate ledger.** `src/mandate-ledger.mjs`
+  makes the multi-host mandate contract executable. The autonomy supervisor's
+  whole truth is one file on one host, so two hosts running the same mandate
+  would each believe they owned it. The ledger arbitrates the slots inside a
+  mandate, so the number of hosts running it is the number the mandate
+  allowed; it takes a new fence on every acquisition, so a host that was
+  paused past its grant is refused with `FENCE_STALE` rather than trusted;
+  and every action carries a key derived from the mandate, the kind, the
+  target and the body, with the reservation made before the action runs, so
+  the same effect cannot be done twice — the second host is refused with
+  `DUPLICATE_ACTION` and the reservation that holds it. A reservation that was
+  never settled stays reserved: the action may have happened, nobody knows, so
+  the system does not guess and does not re-run it, and only a recorded human
+  decision closes it. Every event is appended to a hash-chained log with
+  append-only triggers, and the chain is recomputed and fails closed at the
+  first break. `src/mandate-ledger-acceptance.mjs` measures the contention
+  rather than restating a policy: eleven stages, all passing, with two callers
+  of one ledger and one of them paused past its grant. Evidence:
+  `crossHostArbitrationExercised: true`, `networkPartitionExercised: false`,
+  `authenticatedHostIdentity: false`, `hostedVerified: false`, `modelCalls:
+  0`. The release gate records it as
+  `a-mandate-ledger-arbitrates-between-hosts`. What this does not close: the
+  ledger is one file on one host, so two real machines still cannot share it
+  and a network partition is not exercised; the host identity is a label the
+  caller supplies and is not an authenticated principal; a grant is a promise
+  about a slot and not a proof of life, so liveness is decided by expiry and
+  an alive but slow host loses its grant anyway; the ledger arbitrates
+  mandates and does not run the work, so it says who may run a mandate and not
+  whether the holder would honour the mandate's bounds, and the supervisor is
+  not yet wired to it; there is no hosted candidate; and a mission that leaves
+  its mandate is recorded in the ledger but nothing yet carries that record to
+  a human.
