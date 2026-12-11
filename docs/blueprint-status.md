@@ -1872,3 +1872,51 @@ absence of a fact; there is no user identity behind it, so the operator scope
 is a scope and not a person; the chain is tamper-evident and not tamper-proof,
 and the refusal is a detection and not a prevention; and no model was called,
 no hosted candidate was run and no external channel was contacted.
+
+
+## The mission console
+
+Phase AG reaches the point where a person reads the system rather than its
+logs. The expectation contract says what the system promised before it did it,
+the mission projection says what happened and what it cost, and the decision
+explanation says why. Three surfaces that an operator has to open in turn are
+three chances to show half a story, so the console puts them on one screen.
+
+`src/mission-console.mjs` assembles that screen from the records and writes
+nothing. The promise shown is the contract's own rendering, verbatim, because
+a smoother sentence is a weaker claim. The progress and the cost are the
+projection's, with a missing cost record reported as an absence rather than as
+a zero. The reason is the explanation's, with every cited sentence carrying
+the chain entries it came from. A mission with no expectation contract shows
+the absence of a promise rather than an invented one; a mission that carries
+two contracts, and a mission that was never run, are refused rather than
+guessed at. The chain is verified before the promise is shown, so a broken
+chain yields nothing at all rather than a screen that argues with itself. A
+question the record cannot answer is marked before an answer is offered.
+
+`web/missions.html` and `web/missions.js` serve it at `/missions`, under the
+same content security policy as every other operator page and with no inline
+script. `src/mission-console-host.mjs` opens the four stores the console
+reads and never creates one, so the workspace cannot show an empty mission
+list as if it were the truth; the console is refused to the account preview,
+and a workspace with no console says so rather than answering with an empty
+list. A refusal reaches the browser by name rather than as a generic failure.
+
+`src/console-acceptance.mjs` measures this rather than the prose: sixteen
+stages, all passing. Evidence: `missionConsoleExercised: true`,
+`consoleAssembledFromRecords: true`,
+`consoleShowsPromiseProgressAndReasonTogether: true`,
+`consoleRefusesBrokenChain: true`, `consoleNamesWhatItCannotSay: true`,
+`summaryModelWritten: false`, `worldChecked: false`,
+`externalChannelContacted: false`, `hostedVerified: false`, `modelCalls: 0`.
+The release gate records it as
+`a-console-shows-the-promise-the-progress-and-the-reason-together`.
+
+What this does not close: the console reads the record and not the world, so
+it can be right about the log and wrong about the cause; the promise it shows
+is a statement of intent and not a guarantee it was met; there is no user
+identity behind it, so the operator scope is a scope and not a person and
+every actor named in the record is a label the caller supplied; the chain is
+tamper-evident and not tamper-proof, and the refusal is a detection and not a
+prevention; and no model was called, no hosted candidate was run and no
+external channel was contacted.

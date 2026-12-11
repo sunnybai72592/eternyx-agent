@@ -59,7 +59,7 @@ async function stopDriver(driver){
  try{process.kill(-child.pid,'SIGKILL');}catch{try{child.kill('SIGKILL');}catch{}}
  child.stdout.destroy();
 }
-export async function runBrowserAccessibilityLeg({origin,paths=['/','/operations','/specialists'],width=390}={}){
+export async function runBrowserAccessibilityLeg({origin,paths=['/','/operations','/specialists','/missions'],width=390}={}){
  const chrome=findChrome(),driverBinary=findChromeDriver();
  if(!chrome||!driverBinary)return {state:'skipped',reason:!chrome?'Chrome is not installed':'ChromeDriver is not installed'};
  const driver=await launchDriver(driverBinary);
@@ -149,7 +149,7 @@ export async function runBoundaryLeg({origin,accountOrigin}={}){
  if(isolation!==null)assert.equal(isolation,403,'the account preview must not expose the workspace');
  return {state:'passed',policy,isolationStatus:isolation};
 }
-export async function acceptWebBoundary({paths=['/','/operations','/specialists']}={}){
+export async function acceptWebBoundary({paths=['/','/operations','/specialists','/missions']}={}){
  const web=await startLocalWeb({port:0});
  let account=null;
  try{

@@ -11,7 +11,8 @@ import {fileURLToPath} from 'node:url';
 import {openEngineeringRegistry} from './engineering-registry.mjs';
 import {openEngineeringJournal} from './engineering-journal.mjs';
 import {openControlPlane} from './control-plane.mjs';
-let memoryStore=null,router=null,queueStore=null,cycleStore=null,engineeringRegistry=null,engineeringPipelineJournal=null,controlPlane=null;
+import {openMissionConsoleHost} from './mission-console-host.mjs';
+let memoryStore=null,router=null,queueStore=null,cycleStore=null,engineeringRegistry=null,engineeringPipelineJournal=null,controlPlane=null,consoleHost=null;
 // The control plane reads the same stores the operator's review CLIs read, so
 // the workspace can answer "is the system healthy" in one call.
 function controlPlaneKey(){
@@ -64,7 +65,19 @@ try {
  const specialistPath=process.env.ETERNYX_SPECIALIST_PATH?privatePath(process.env.ETERNYX_SPECIALIST_PATH):null;
  if(specialistPath&&(!memoryStore||specialistPath===privatePath(memoryPath)))throw Error('SPECIALIST_PRIVATE_STORE_REQUIRED');
   controlPlane=openControlPlane({env:process.env,key:controlPlaneKey()});
-  const web=await startLocalWeb({releaseDetectiveEnabled:process.env.ETERNYX_RELEASE_DETECTIVE==='1',releasePrivateConfig,specialistPath,modelRouter:router,memoryStore,queueStore,cycleStore,engineeringEnabled,engineeringRegistry,engineeringPipelineAdapter,engineeringPipelineJournal,missionDemoPath,controlPlane});
+  // The mission console reads the same records the operator's review CLIs read.
+  // It is opened only when every store it needs is already on disk, so the
+  // workspace never creates an empty database to show an empty mission list.
+  consoleHost=openMissionConsoleHost({
+   runtimePath:process.env.ETERNYX_OBJECTIVE_RUNTIME_PATH?privatePath(process.env.ETERNYX_OBJECTIVE_RUNTIME_PATH):null,
+   ledgerPath:process.env.ETERNYX_COST_LEDGER_PATH?privatePath(process.env.ETERNYX_COST_LEDGER_PATH):null,
+   contractPath:process.env.ETERNYX_EXPECTATION_CONTRACT_PATH?privatePath(process.env.ETERNYX_EXPECTATION_CONTRACT_PATH):null,
+   chainPath:process.env.ETERNYX_AUDIT_CHAIN_PATH?privatePath(process.env.ETERNYX_AUDIT_CHAIN_PATH):null,
+   key:controlPlaneKey(),
+   scope:{actor:process.env.ETERNYX_SCOPE_ACTOR??'local-operator',tenant:process.env.ETERNYX_SCOPE_TENANT??'local'}
+  });
+  console.log(consoleHost.console?'Mission console enabled over the configured local records.':'Mission console disabled. Configure the runtime, ledger, contract and audit chain paths, and the audit chain key, to enable it.');
+  const web=await startLocalWeb({releaseDetectiveEnabled:process.env.ETERNYX_RELEASE_DETECTIVE==='1',releasePrivateConfig,specialistPath,modelRouter:router,memoryStore,queueStore,cycleStore,engineeringEnabled,engineeringRegistry,engineeringPipelineAdapter,engineeringPipelineJournal,missionDemoPath,controlPlane,missionConsole:consoleHost.console});
  if(missionDemoEnabled)console.log('Mission Control background demo enabled. Start a separate demo worker to run approved samples.');
  console.log(engineeringEnabled?'Explicit local application engineering enabled. Synthetic fixtures only.':'Local application engineering disabled.');
  console.log(cycleStore?'Explicit local operating cycles enabled. Keep the database private.':'Local operating cycles disabled.');
@@ -72,5 +85,5 @@ try {
  console.log(router?'Local model planning enabled. Ensure Ollama cloud features are disabled.':'Local model planning disabled. Manual tools available.');
  console.log('ETERNYX local workspace: '+web.origin);
  console.log('Local trusted operator only. Do not expose this port or use a tunnel.');
- for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{router?.close();await web.close();memoryStore?.close();queueStore?.close();cycleStore?.close();engineeringRegistry?.close();engineeringPipelineJournal?.close();controlPlane?.close();process.exitCode=0;});
-}catch(error){memoryStore?.close();queueStore?.close();cycleStore?.close();engineeringRegistry?.close();engineeringPipelineJournal?.close();controlPlane?.close();console.error(error?.message==='INVALID_PRIVATE_RELEASE_CONFIG'?'Release Detective private access needs both the configured repository and a fine-grained token, and must be enabled.':'Unable to start local workspace. Check port 4173, model tag and optional private database paths.');process.exitCode=1;}
+ for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{router?.close();await web.close();consoleHost?.close();memoryStore?.close();queueStore?.close();cycleStore?.close();engineeringRegistry?.close();engineeringPipelineJournal?.close();controlPlane?.close();process.exitCode=0;});
+}catch(error){consoleHost?.close();memoryStore?.close();queueStore?.close();cycleStore?.close();engineeringRegistry?.close();engineeringPipelineJournal?.close();controlPlane?.close();console.error(error?.message==='INVALID_PRIVATE_RELEASE_CONFIG'?'Release Detective private access needs both the configured repository and a fine-grained token, and must be enabled.':'Unable to start local workspace. Check port 4173, model tag and optional private database paths.');process.exitCode=1;}
