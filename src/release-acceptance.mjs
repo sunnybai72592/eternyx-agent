@@ -33,6 +33,7 @@ import {acceptResumeEndToEnd} from './resume-acceptance.mjs';
 import {acceptExpectationEndToEnd} from './expectation-acceptance.mjs';
 import {acceptExplanationEndToEnd} from './explanation-acceptance.mjs';
 import {acceptProjectionEndToEnd} from './projection-acceptance.mjs';
+import {acceptConsoleEndToEnd} from './console-acceptance.mjs';
 import {createOsSandbox} from './os-sandbox.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
@@ -2291,6 +2292,99 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
     const projectionDoc=readFileSync(join(root,'docs','mission-projection.md'),'utf8');
     assert.match(projectionDoc,/What this does not close/);
     pass('a-mission-is-projected-from-its-records-and-not-summarised',t);
+    }
+   t=start();{
+    // The promise, the progress and the reason are read on one screen.
+    //
+    // The contract came before the work, the projection is the middle, and
+    // the explanation is the after. A person has to hold all three at once,
+    // and three separate surfaces mean three round trips and three chances
+    // to show half a story. This leg measures the console: one screen that
+    // assembles the three surfaces from the records, shows the contract's
+    // own rendering without rewriting it, names an absent record as an
+    // absence rather than a zero, refuses a broken chain rather than
+    // projecting around it, refuses an ambiguous mission rather than
+    // picking one, and marks a question the record cannot answer before it
+    // offers an answer.
+    const console=await acceptConsoleEndToEnd({});
+    assert.equal(console.state,'passed');
+    assert.equal(console.acceptance.stages.length,16);
+    for(const stage of console.acceptance.stages)assert.equal(stage.state,'passed',JSON.stringify(stage));
+    // One screen shows the promise, the progress and the reason.
+    const shown=console.acceptance.stages.find(s=>s.id==='one-screen-shows-the-promise-the-progress-and-the-reason').detail;
+    assert.equal(shown.steps,2);
+    assert.equal(shown.outcome,'completed');
+    assert.ok(shown.decisions>=2);
+    assert.equal(shown.sources,3);
+    // The promise shown is the contract's own rendering.
+    const promise=console.acceptance.stages.find(s=>s.id==='the-promise-shown-is-the-contracts-own-rendering').detail;
+    assert.ok(promise.attempt.length>0);
+    assert.ok(promise.clauses>0);
+    // The progress and the cost are the projection's.
+    const projected=console.acceptance.stages.find(s=>s.id==='the-progress-and-the-cost-are-the-projections').detail;
+    assert.equal(projected.spentMicro,1000000);
+    assert.equal(projected.ceilingMicro,5000000);
+    // The reason on the screen is the explanation's.
+    const reason=console.acceptance.stages.find(s=>s.id==='the-reason-on-the-screen-is-the-explanations').detail;
+    assert.equal(reason.grounds,2);
+    assert.equal(reason.ground,'mandate.approved');
+    // A mission with no contract shows the absence, not an invented promise.
+    const noContract=console.acceptance.stages.find(s=>s.id==='a-mission-with-no-contract-shows-the-absence').detail;
+    assert.equal(noContract.promise,null);
+    assert.ok(noContract.unknowns>0);
+    // A mission with no cost record shows the absence, not a zero.
+    const noCost=console.acceptance.stages.find(s=>s.id==='a-mission-with-no-cost-record-shows-the-absence').detail;
+    assert.equal(noCost.known,false);
+    assert.equal(noCost.spentMicro,null);
+    // A broken chain yields nothing at all.
+    const broken=console.acceptance.stages.find(s=>s.id==='a-broken-chain-yields-nothing-at-all').detail;
+    assert.equal(broken.refusal,'CONSOLE_CHAIN_INVALID');
+    // A mission that was never run is refused.
+    const unknown=console.acceptance.stages.find(s=>s.id==='a-mission-that-was-never-run-is-refused').detail;
+    assert.equal(unknown.refusal,'CONSOLE_MISSION_UNKNOWN');
+    // Two contracts for one mission are refused as ambiguous.
+    const ambiguous=console.acceptance.stages.find(s=>s.id==='two-contracts-for-one-mission-are-refused-as-ambiguous').detail;
+    assert.equal(ambiguous.refusal,'CONSOLE_AMBIGUOUS');
+    // A question the record cannot answer is marked before it is answered.
+    const marked=console.acceptance.stages.find(s=>s.id==='a-question-the-record-cannot-answer-is-marked-first').detail;
+    assert.equal(marked.answerable,false);
+    assert.ok(marked.reasons>0);
+    assert.ok(marked.refusedKinds>=1);
+    // A supported answer is cited.
+    const cited=console.acceptance.stages.find(s=>s.id==='the-answer-to-a-supported-question-is-cited').detail;
+    assert.ok(cited.recorded>0);
+    // An unknown decision is refused rather than answered.
+    const noDecision=console.acceptance.stages.find(s=>s.id==='an-unknown-decision-is-refused-rather-than-answered').detail;
+    assert.equal(noDecision.refusal,'DECISION_UNKNOWN');
+    // The same records show the same console.
+    const reproducible=console.acceptance.stages.find(s=>s.id==='the-same-records-show-the-same-console').detail;
+    assert.equal(reproducible.hash.length,64);
+    // The console names what it cannot show.
+    const unknowns=console.acceptance.stages.find(s=>s.id==='the-console-names-what-it-cannot-show').detail;
+    assert.ok(unknowns.unknowns>=3);
+    // And the report names what was and was not exercised.
+    assert.equal(console.acceptance.evidence.missionConsoleExercised,true);
+    assert.equal(console.acceptance.evidence.consoleAssembledFromRecords,true);
+    assert.equal(console.acceptance.evidence.consoleShowsPromiseProgressAndReasonTogether,true);
+    assert.equal(console.acceptance.evidence.consoleRefusesBrokenChain,true);
+    assert.equal(console.acceptance.evidence.consoleNamesWhatItCannotSay,true);
+    assert.equal(console.acceptance.evidence.summaryModelWritten,false);
+    assert.equal(console.acceptance.evidence.worldChecked,false);
+    assert.equal(console.acceptance.evidence.externalChannelContacted,false);
+    assert.equal(console.acceptance.evidence.hostedVerified,false);
+    assert.equal(console.acceptance.evidence.modelCalls,0);
+    const consoleSource=readFileSync(join(root,'src','mission-console.mjs'),'utf8');
+    assert.match(consoleSource,/What this does not close/);
+    const consoleDoc=readFileSync(join(root,'docs','mission-console.md'),'utf8');
+    assert.match(consoleDoc,/What this does not close/);
+    // The console is served as a page, and the page is under the same
+    // boundary as every other operator surface.
+    const consolePage=readFileSync(join(root,'web','missions.html'),'utf8');
+    assert.match(consolePage,/id="personalization"/);
+    assert.match(consolePage,/id="unknowns"/);
+    assert.ok(consolePage.includes('href="/missions"')||consolePage.includes('id="mission-select"'));
+    assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>[\s\S]*?\S[\s\S]*?<\/script>/.test(consolePage),'the console page carries no inline script');
+    pass('a-console-shows-the-promise-the-progress-and-the-reason-together',t);
     }
     t=start();{
      // One mission, one identity, one ledger.
