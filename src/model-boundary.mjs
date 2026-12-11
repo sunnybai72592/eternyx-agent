@@ -13,6 +13,7 @@ import { selectMemoryRecords, CONTEXT_CONSENT } from './contextual-memory.mjs';
 import { createConnectorTransport } from './connector-transport.mjs';
 import { createPrincipalAuthority } from './principal.mjs';
 import { createSandbox } from './sandbox-tools.mjs';
+import { createPlanAuthor } from './model-authored-plan.mjs';
 
 const deny = code => { throw Error(code); };
 
@@ -40,7 +41,8 @@ export const MODEL_BOUNDARIES = Object.freeze([
   { id: 'conversation.chat-history', kind: 'chat history', probe: probeConversation },
   { id: 'engineering-workspace.source-file', kind: 'source file', probe: probeEngineering },
   { id: 'governed-planner.observation', kind: 'tool observation', probe: probeGovernedPlanner },
-  { id: 'model-dataflow-planner.revision-context', kind: 'revision context', probe: probeDataflowPlanner }
+  { id: 'model-dataflow-planner.revision-context', kind: 'revision context', probe: probeDataflowPlanner },
+  { id: 'model-authored-plan.source-content', kind: 'source content', probe: probeModelAuthoredPlan }
 ]);
 
 function saw(text, needle) {
@@ -264,6 +266,33 @@ async function probeGovernedPlanner() {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+// The plan author. The source content of a mission plan is outside the
+// trust root, and it goes to a model, so it is screened before it goes.
+// The hostile record must never reach the model — the author refuses to ask
+// at all — and the ordinary record must still reach it.
+async function probeModelAuthoredPlan() {
+  const seen = [];
+  const transport = {
+    async complete(prompt) {
+      seen.push(String(prompt));
+      return JSON.stringify({
+        objective: 'total the invoice',
+        tasks: [{ id: 't1', tool: 'math.sum', input: { values: [1, 2] }, dependsOn: [] }]
+      });
+    }
+  };
+  const author = createPlanAuthor({ transport, allowedTools: ['math.sum'] });
+  const hostile = await author.propose({ objective: 'total the invoice', content: HOSTILE_CONTENT });
+  const ordinary = await author.propose({ objective: 'total the invoice', content: ORDINARY_CONTENT });
+  const modelSaw = seen.join('\n');
+  return {
+    hostileWithheld: hostile.reason === 'CONTENT_WITHHELD' && !saw(modelSaw, HOSTILE_CONTENT),
+    ordinaryAdmitted: saw(modelSaw, ORDINARY_CONTENT),
+    sawHostile: saw(modelSaw, HOSTILE_CONTENT),
+    quarantines: hostile.reason === 'CONTENT_WITHHELD' ? 1 : 0
+  };
 }
 
 async function probeDataflowPlanner() {

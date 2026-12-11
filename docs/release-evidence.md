@@ -886,3 +886,35 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   adjudicator is still local code on the machine that made the claim; the
   tools are still deterministic local functions; and the instruction patterns
   are patterns, so a sufficiently indirect injection is not caught by them.
+- The screened model-authored business acceptance
+  (`src/model-authored-acceptance.mjs`) ran the second slice of the Phase AC
+  boundary in ten stages. The source content is now screened by the guard
+  before a transport is called, so a contaminated register was withheld and
+  the model was never asked: the quarantine control refused with
+  `CONTENT_WITHHELD`, produced no graph, and cost no model call
+  (`modelCalls: 0` on that path). The repair control took a plan the
+  analyser refused for `INVALID_TOOL_INPUT`, had the critic repair it, ran
+  the repaired plan through the reviewed supervisor and had the independent
+  adjudicator judge it: `verified` with all four business criteria met. The
+  critic still could not widen the registry, and the repair was refused with
+  `TOOL_NOT_DECLARED`. The drift control was still `not_verified` with
+  `CRITERION_NOT_MET`. The plan author declared itself as the boundary
+  `model-authored-plan.source-content` with `screening: 'guarded-context'`,
+  and the boundary probe withheld the hostile record while still admitting the
+  ordinary one, so the boundary could not pass by refusing to work; the
+  repository audit found the module registered and honest. The recorded
+  transport is a script that names the role it answers, and a request whose
+  role does not match fails loudly. The offline run replayed recorded
+  proposals, so it reported `authorKind: 'recorded-proposal'`, `modelCalls: 0`
+  and `externalActions: false`; no hosted model, no network and no external
+  action was exercised. The release gate records the offline half as
+  `a-model-authored-plan-is-analysed-before-it-runs`. What this does not
+  close: the guard is the guard this repository already had and is a set of
+  patterns, so a directive that arrives in the objective rather than in the
+  content is not caught by it; the quarantine withholds the whole record, so
+  a large register with one bad line is not usable; the repair control proves
+  the critic can repair a plan and that the repair is judged, not that a real
+  model repairs well; the recorded proposals are not a model reasoning in
+  front of us; the adjudicator is still local code on the machine that made
+  the claim; the tools are still deterministic local functions; and the model
+  was consulted about the plan only, never about the criteria or the verdict.
