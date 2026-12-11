@@ -954,3 +954,34 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   execution runtime and the browser runtime still have their own egress paths
   and have not been moved onto the surface; and the action does not yet run
   inside a mission, because the supervisor runs core tools only.
+
+- **Phase AE slice 2 — the operating-system sandbox.** `src/os-sandbox.mjs`
+  confines a program with the kernel's own primitives: a user, mount, pid,
+  ipc, uts and network namespace, and `RLIMIT_CPU`, `RLIMIT_AS`,
+  `RLIMIT_NPROC`, `RLIMIT_NOFILE` and `RLIMIT_FSIZE`. The network namespace
+  removes the network rather than restricting it, and a pseudo-terminal is a
+  real pseudo-terminal with `isatty` true and a `/dev/pts/N` device. The
+  sandbox fails closed: a host without `unshare`, `prlimit` or `script` is
+  refused with `OS_SANDBOX_TOOL_MISSING` rather than degraded into a weaker
+  sandbox, and a pid limit at or below the host's current usage is refused
+  with `OS_SANDBOX_PID_LIMIT_UNSAFE` because the kernel counts that limit
+  for the whole real uid. `createExecutionRuntime` takes an optional
+  `sandbox`, freezes its declaration into the review manifest and spawns
+  through it, so the reviewed hash commits to the namespaces and the limits
+  and not only to the command. `src/os-sandbox-acceptance.mjs` measures the
+  kernel rather than asserting a policy: ten stages, all passing, each a
+  measurement of what a sandboxed program observed — the host's process
+  list, a loopback server the host can reach, the cpu clock, the address
+  space, the process budget, the terminal and the argument bytes. Evidence:
+  `kernelConfinementExercised: true`, `filesystemConfinementExercised:
+  false`, `networkExercised: false`, `hostedVerified: false`,
+  `modelCalls: 0`. The release gate records it as
+  `a-sandboxed-process-is-confined-by-the-kernel`. What this does not
+  close: the filesystem is not pivoted, so the program can still read what
+  the operator can read; the pid limit bounds the operator's processes and not
+  only the sandbox's; the user namespace is unprivileged and is a boundary
+  against a program trying to escape and not against the kernel; no seccomp
+  filter is applied; the mount tree is visible through `/proc/1/root` even
+  though the process list is not; and the acceptance ran on one Linux host,
+  so it proves the primitives behave as described here and not that they
+  behave the same way on every kernel.

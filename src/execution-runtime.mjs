@@ -53,16 +53,25 @@ export function defineCommand(spec={}){
 //
 // The money is committed before the process starts and charged after it ends,
 // and the receipt is a signed record of what actually ran.
-export function createExecutionRuntime({mode='locked',authority,clock=Date.now,audit,ledger,commands,root,binDirs=DEFAULT_BIN_DIRS,timeoutMs=10000,maxBytes=262144,maxRuns=64}={}){
- if(mode!=='local-rehearsal')deny('EXECUTION_RUNTIME_LOCKED');
- if(authority===undefined||typeof authority.verify!=='function')deny('EXECUTION_IDENTITY_REQUIRED');
- if(typeof clock!=='function')deny('INVALID_CLOCK');
- if(audit!==undefined&&audit!==null&&typeof audit.append!=='function')deny('INVALID_AUDIT_CONFIG');
- if(ledger!==undefined&&ledger!==null&&typeof ledger.reserve!=='function')deny('INVALID_LEDGER_CONFIG');
- if(!Array.isArray(commands)||commands.length<1||commands.length>32)deny('INVALID_EXECUTION_CONFIG');
- if(typeof root!=='string'||!isAbsolute(root)||root.includes('\0'))deny('INVALID_EXECUTION_CONFIG');
- if(!Array.isArray(binDirs)||binDirs.length<1||binDirs.length>8||!binDirs.every(d=>typeof d==='string'&&isAbsolute(d)&&!d.includes('\0')))deny('INVALID_EXECUTION_CONFIG');
- if(!integer(timeoutMs,100,30000)||!integer(maxBytes,1024,1048576)||!integer(maxRuns,1,256))deny('INVALID_EXECUTION_CONFIG');
+export function createExecutionRuntime({mode='locked',authority,clock=Date.now,audit,ledger,commands,root,binDirs=DEFAULT_BIN_DIRS,timeoutMs=10000,maxBytes=262144,maxRuns=64,sandbox=null}={}){
+  if(mode!=='local-rehearsal')deny('EXECUTION_RUNTIME_LOCKED');
+  if(authority===undefined||typeof authority.verify!=='function')deny('EXECUTION_IDENTITY_REQUIRED');
+  if(typeof clock!=='function')deny('INVALID_CLOCK');
+  if(audit!==undefined&&audit!==null&&typeof audit.append!=='function')deny('INVALID_AUDIT_CONFIG');
+  if(ledger!==undefined&&ledger!==null&&typeof ledger.reserve!=='function')deny('INVALID_LEDGER_CONFIG');
+  if(!Array.isArray(commands)||commands.length<1||commands.length>32)deny('INVALID_EXECUTION_CONFIG');
+  if(typeof root!=='string'||!isAbsolute(root)||root.includes('\0'))deny('INVALID_EXECUTION_CONFIG');
+  if(!Array.isArray(binDirs)||binDirs.length<1||binDirs.length>8||!binDirs.every(d=>typeof d==='string'&&isAbsolute(d)&&!d.includes('\0')))deny('INVALID_EXECUTION_CONFIG');
+  if(!integer(timeoutMs,100,30000)||!integer(maxBytes,1024,1048576)||!integer(maxRuns,1,256))deny('INVALID_EXECUTION_CONFIG');
+  // The sandbox is optional and it is the operator's choice, not the caller's.
+  // When it is present the runtime spawns through it, and its declaration
+  // goes into the review manifest so the reviewed hash commits to the
+  // confinement and not only to the command.
+  if(sandbox!==null&&sandbox!==undefined){
+   if(typeof sandbox!=='object')deny('INVALID_EXECUTION_CONFIG');
+   if(typeof sandbox.launcher!=='function'||typeof sandbox.describe!=='function')deny('INVALID_EXECUTION_CONFIG');
+  }
+  const confinement=sandbox===null||sandbox===undefined?null:Object.freeze(JSON.parse(JSON.stringify(sandbox.describe())));
  const dir=resolve(root);
  let anchor;
  try{anchor=lstatSync(dir,{bigint:true});if(!anchor.isDirectory()||realpathSync(dir)!==dir)deny('EXECUTION_ROOT_DENIED');}catch(e){if(e.message==='EXECUTION_ROOT_DENIED')throw e;deny('EXECUTION_ROOT_DENIED');}
@@ -196,11 +205,16 @@ export function createExecutionRuntime({mode='locked',authority,clock=Date.now,a
     }catch{try{child.kill('SIGKILL');}catch{/* the process is already gone */}}
    };
    const onAbort=()=>{reason??='EXECUTION_CANCELLED';kill();};
-   try{
-    checkRoot();
-    child=spawn(manifest.program,manifest.args,{cwd:manifest.cwd,env:childEnv(),shell:false,stdio:['ignore','pipe','pipe'],detached:process.platform!=='win32',windowsHide:true});
-    started=true;
-   }catch{finish({started:false,exitCode:null,signal:null,durationMs:0,stdout:'',stderr:'',stdoutBytes:0,stderrBytes:0,truncated:false,error:'EXECUTION_START_FAILED'});return;}
+    try{
+     checkRoot();
+     // The process is spawned through the operator's confinement when there
+     // is one. The confinement is not a caller's choice: it is the sandbox
+     // the operator installed, and its declaration is already committed to
+     // in the reviewed hash.
+     const launch=sandbox===null||sandbox===undefined?{program:manifest.program,args:manifest.args}:sandbox.launcher(manifest.program,manifest.args);
+     child=spawn(launch.program,launch.args,{cwd:manifest.cwd,env:childEnv(),shell:false,stdio:['ignore','pipe','pipe'],detached:process.platform!=='win32',windowsHide:true});
+     started=true;
+    }catch{finish({started:false,exitCode:null,signal:null,durationMs:0,stdout:'',stderr:'',stdoutBytes:0,stderrBytes:0,truncated:false,error:'EXECUTION_START_FAILED'});return;}
    const collect=(chunk,isOut)=>{
     bytes+=chunk.length;
     if(bytes>manifest.maxOutputBytes){
@@ -247,7 +261,7 @@ export function createExecutionRuntime({mode='locked',authority,clock=Date.now,a
   if(bound>ceiling)deny('COST_LIMIT_EXCEEDED');
   if(runs.size>=maxRuns)deny('EXECUTION_CAPACITY');
   const scope={actor:p.subject,tenant:p.tenant};
-  const manifest={schema:'eternyx-execution-review-v1',scope,missionId:contract.mission_id,tool,commandId:command.id,program:command.program,args:resolved.args,cwd,inputs:resolved.values,timeoutMs:command.timeout_ms,maxOutputBytes:command.max_output_bytes,costBoundMicro:bound,ceilingMicro:ceiling,principalId:p.tokenId};
+   const manifest={schema:'eternyx-execution-review-v1',scope,missionId:contract.mission_id,tool,commandId:command.id,program:command.program,args:resolved.args,cwd,inputs:resolved.values,timeoutMs:command.timeout_ms,maxOutputBytes:command.max_output_bytes,costBoundMicro:bound,ceilingMicro:ceiling,principalId:p.tokenId,confinement};
   const reviewHash=digest(JSON.stringify(manifest));
   const t=now();
   const run={id:randomUUID(),scope,manifest,reviewHash,state:'awaiting_review',createdAt:t,expiresAt:t+300000,controller:null,result:null,error:null};
