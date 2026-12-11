@@ -1,0 +1,275 @@
+import { createHash } from 'node:crypto';
+import { openAutonomySupervisor } from './autonomy-supervisor.mjs';
+import { openMandateLedger } from './mandate-ledger.mjs';
+import { openMandateEscalationBridge } from './mandate-escalation.mjs';
+
+// The mandate host.
+//
+// The supervisor, the ledger and the escalation surface were each built and
+// each measured on its own, and they were not joined. The supervisor decides
+// *whether* a mandate may run and *within what bounds*, but its truth is one
+// SQLite file on one host, so two hosts running the same mandate each
+// believe they own it. The ledger arbitrates *who* may run a mandate, but
+// nothing was running the work through it, so the fences and the action
+// keys were properties of a database rather than of a running system. And
+// both of them suspend quietly, so a mandate that stopped left a record and
+// no person.
+//
+// This module joins them into the thing that actually runs.
+//
+// The shape of the join:
+//
+//   1. One host, one identity. The host registers itself in the ledger and
+//      every action it takes is bound to the slot it holds and the fence it
+//      took with it.
+//
+//   2. A mandate is installed once, in both places, from the same manifest.
+//      The ledger's manifest hash is the supervisor's review hash, so the
+//      two records refer to the same approved bytes. The supervisor's UUID
+//      is the ledger's mandate id, and the human-approved label inside the
+//      mandate is the ledger's human-facing name.
+//
+//   3. A cycle is gated by the fence. Before any work item runs, the host
+//      reserves an action in the ledger under its current fence. If the
+//      fence is stale the host does not run the work: it is fenced out, it
+//      releases the slot and it escalates. It never runs an action with a
+//      fence the ledger has moved past.
+//
+//   4. A suspension is a release and an escalation. When the supervisor
+//      suspends, the host releases its slot so another host can take over
+//      immediately, and it raises the escalation, because a released slot
+//      with nobody told is a mandate that silently stopped.
+//
+// What this does not close: the ledger, the supervisor and the escalation
+// surface are three SQLite files on one host, so the "two hosts" here are
+// two instances in one process and a network partition is still not
+// exercised. The host id is a label and not an authenticated principal. No
+// external channel is contacted: the escalation transport is a local
+// outbox. The supervisor is still not yet able to *resume* a suspended
+// mandate on a resolution, so the escalation is a record of a decision and
+// not a trigger for one. And no model was called.
+const deny = code => { throw Error(code); };
+const sha = value => createHash('sha256').update(value).digest('hex');
+
+// The action kind a work item is reserved under. The ledger distinguishes
+// read, write, execute and external; a supervisor work item names a tool,
+// and a tool run is an execution. The kind is not guessed per tool: it is
+// the kind of thing the host is doing, and a host that needs a finer
+// distinction says so by using the ledger directly.
+const WORK_ITEM_ACTION_KIND = 'execute';
+
+export function openMandateHost({
+  supervisorPath,
+  ledgerPath,
+  escalationPath,
+  scope,
+  hostId,
+  clock = Date.now,
+  maxSlots = 1,
+  ttlMs = 60000,
+  transport = null
+} = {}) {
+  if (typeof hostId !== 'string' || !/^[A-Za-z0-9_.:-]{1,64}$/.test(hostId)) deny('INVALID_HOST_ID');
+  if (!Number.isSafeInteger(ttlMs) || ttlMs < 1000 || ttlMs > 3600000) deny('INVALID_HOST_TTL');
+
+  const supervisor = openAutonomySupervisor(supervisorPath, { mode: 'local-rehearsal', scope, clock });
+  const ledger = openMandateLedger(ledgerPath, { mode: 'local-rehearsal', scope, clock, maxSlots });
+  const bridge = openMandateEscalationBridge(escalationPath, { mode: 'local-rehearsal', scope, clock, transport });
+  const surface = bridge.surface;
+
+  let grant = null;
+  let installedMandateId = null;
+
+  function currentFence() {
+    if (!grant) deny('HOST_NO_GRANT');
+    return grant.fence;
+  }
+
+  // Register this host and install the active mandate in the ledger.
+  //
+  // The installation is idempotent and the manifest hash is the supervisor's
+  // review hash, so a second attempt with a different manifest is refused
+  // with MANDATE_CONFLICT rather than silently replacing the first.
+  function sync() {
+    ledger.registerHost({ hostId });
+    const active = supervisor.active();
+    if (!active) return { hostId, mandateId: null, grant: null, state: 'no-active-mandate' };
+    if (installedMandateId !== null && installedMandateId !== active.id) {
+      // A different mandate is now active. The old slot belongs to the old
+      // mandate and is released rather than carried over.
+      releaseSlot('MANDATE_REPLACED');
+    }
+    const installed = ledger.installMandate({
+      mandateId: active.id,
+      manifestHash: active.reviewHash,
+      level: active.mandate.level,
+      maxSlots,
+      expiresAt: active.expiresAt
+    });
+    installedMandateId = installed.mandateId;
+    return { hostId, mandateId: installed.mandateId, grant, state: 'synced' };
+  }
+
+  // Take a slot in the mandate. The fence that comes back is the only fence
+  // this host may act under.
+  function acquire() {
+    const active = supervisor.active();
+    if (!active) deny('HOST_NO_ACTIVE_MANDATE');
+    // A host that has not registered cannot claim a slot. The registration is
+    // idempotent and is done here rather than assumed, so a host that was
+    // started fresh and asked to acquire does the right thing.
+    ledger.registerHost({ hostId });
+    const installed = ledger.installMandate({
+      mandateId: active.id,
+      manifestHash: active.reviewHash,
+      level: active.mandate.level,
+      maxSlots,
+      expiresAt: active.expiresAt
+    });
+    installedMandateId = installed.mandateId;
+    grant = ledger.claim({ mandateId: active.id, hostId, ttlMs });
+    return grant;
+  }
+
+  function releaseSlot(reason) {
+    if (!grant) return { released: false, reason: 'HOST_NO_GRANT' };
+    const released = ledger.release({ mandateId: grant.mandateId, hostId, fence: grant.fence });
+    grant = null;
+    return { released: true, reason, slot: released.slot, fence: released.fence };
+  }
+
+  // Run one supervisor cycle with every action reserved in the ledger.
+  //
+  // The reservation happens before the work runs, so a second host that
+  // would do the same work is refused with the same key. The settlement
+  // happens after, so an action whose outcome is unknown stays reserved and
+  // is never retried.
+  async function cycle(request) {
+    if (!request || typeof request !== 'object') deny('INVALID_HOST_CYCLE');
+    const { scheduler, source, executor } = request;
+    if (!scheduler || typeof scheduler.claim !== 'function' || typeof scheduler.settle !== 'function') deny('INVALID_HOST_CYCLE');
+    if (!source || typeof source.ready !== 'function') deny('INVALID_HOST_CYCLE');
+    if (!executor || typeof executor.execute !== 'function') deny('INVALID_HOST_CYCLE');
+    const active = supervisor.active();
+    if (!active) deny('HOST_NO_ACTIVE_MANDATE');
+    if (!grant || grant.mandateId !== active.id) deny('HOST_NO_GRANT');
+
+    const fence = grant.fence;
+    const reservations = [];
+
+    // The guarded executor. Every action is reserved under the current
+    // fence before it runs.
+    const guarded = {
+      execute: async (claim, item) => {
+        const actionKey = sha(['mandate-host-v1', active.id, item.id, item.reviewHash].join('\u0000'));
+        const reserved = ledger.reserveAction({
+          mandateId: active.id,
+          hostId,
+          fence,
+          kind: WORK_ITEM_ACTION_KIND,
+          target: String(item.id).slice(0, 200),
+          bodyHash: sha(String(item.reviewHash))
+        });
+        if (!reserved.reserved) {
+          // The action is already reserved. It is not run again, and it is
+          // not the host's to settle.
+          reservations.push({ item: item.id, reserved: false, reason: reserved.reason, actionKey: reserved.action.actionKey });
+          return { outcome: 'skipped', detail: { reason: reserved.reason, actionKey: reserved.action.actionKey } };
+        }
+        reservations.push({ item: item.id, reserved: true, reason: null, actionKey: reserved.action.actionKey });
+        let outcome;
+        try {
+          outcome = await executor.execute(claim, item);
+        } catch (e) {
+          outcome = { outcome: 'interrupted', error: e instanceof Error ? e.message : 'EXECUTOR_FAILED' };
+        }
+        const resultHash = sha([outcome.outcome ?? 'unknown', JSON.stringify(outcome.detail ?? {})].join('\u0000'));
+        try {
+          ledger.settleAction({ actionKey: reserved.action.actionKey, hostId, fence, resultHash });
+        } catch (e) {
+          // The settlement failed, so the action stays reserved and its
+          // outcome is unknown. That is exactly the state the ledger is
+          // designed to hold, and it is escalated rather than retried.
+        }
+        return outcome;
+      }
+    };
+
+    let result;
+    try {
+      result = await supervisor.cycle({ scheduler, source, executor: guarded });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : 'CYCLE_FAILED';
+      // A refused cycle is still a mandate that stopped. The reason is
+      // mapped to an escalation when it is one the surface knows.
+      const escalated = bridge.fromSupervisor({ mandateId: active.id, reason, subject: `the cycle was refused with ${reason}` });
+      releaseSlot('CYCLE_REFUSED');
+      return {
+        outcome: 'refused',
+        reason,
+        escalated: escalated.raised,
+        escalationReason: escalated.reason,
+        reservations
+      };
+    }
+
+    if (result.suspended) {
+      const escalated = bridge.fromSupervisor({ mandateId: active.id, reason: result.reason, subject: `the mandate suspended with ${result.reason}` });
+      const released = releaseSlot('MANDATE_SUSPENDED');
+      return { ...result, escalated: escalated.raised, escalationReason: escalated.reason, released, reservations };
+    }
+
+    // The cycle is done. The slot is released so another host may take the
+    // mandate over without waiting for a lease to expire.
+    const released = releaseSlot('CYCLE_COMPLETE');
+    return { ...result, escalated: false, escalationReason: null, released, reservations };
+  }
+
+  // The actions the ledger is still holding open for this mandate. These are
+  // the actions whose outcome is unknown, and they are escalated rather than
+  // retried.
+  function uncertainActions() {
+    if (!installedMandateId) return [];
+    return ledger.actions(installedMandateId).filter(a => a.state === 'reserved');
+  }
+
+  function escalateUncertainActions() {
+    const escalated = [];
+    for (const action of uncertainActions()) {
+      const result = bridge.fromLedgerAction(action);
+      if (result.raised) escalated.push(result.escalation);
+    }
+    return escalated;
+  }
+
+  function verify() {
+    return {
+      supervisor: supervisor.verify(),
+      ledger: ledger.verify(),
+      escalation: surface.verify()
+    };
+  }
+
+  function close() {
+    try { supervisor.close(); } catch { /* the supervisor is closed with the host */ }
+    try { ledger.close(); } catch { /* the ledger is closed with the host */ }
+    try { bridge.close(); } catch { /* the escalation surface is closed with the host */ }
+  }
+
+  return Object.freeze({
+    hostId,
+    scope,
+    sync,
+    acquire,
+    releaseSlot,
+    cycle,
+    uncertainActions,
+    escalateUncertainActions,
+    verify,
+    close,
+    supervisor,
+    ledger,
+    surface,
+    currentFence
+  });
+}

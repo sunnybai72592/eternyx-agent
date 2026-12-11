@@ -28,6 +28,7 @@ import {acceptOsSandboxEndToEnd} from './os-sandbox-acceptance.mjs';
 import {acceptGovernedBrowserEndToEnd} from './governed-browser-acceptance.mjs';
 import {acceptMandateLedgerEndToEnd} from './mandate-ledger-acceptance.mjs';
 import {acceptEscalationEndToEnd} from './escalation-acceptance.mjs';
+import {acceptMandateHostEndToEnd} from './mandate-host-acceptance.mjs';
 import {createOsSandbox} from './os-sandbox.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
@@ -1898,6 +1899,68 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
     const escalationDoc=readFileSync(join(root,'docs','escalation-surface.md'),'utf8');
     assert.match(escalationDoc,/What this does not close/);
     pass('a-mandate-leaving-its-mandate-escalates-and-only-a-human-can-close-it',t);
+    }
+    t=start();{
+    // The supervisor, the ledger and the escalation surface are one system
+    // when a mandate runs.
+    //
+    // Each of the three was correct on its own and none of them were joined:
+    // the supervisor's truth was one file on one host, the ledger's fences
+    // and action keys were properties of a database rather than of a running
+    // system, and both of them suspended quietly. This leg measures the join
+    // — the same approved mandate in two stores, every action reserved under
+    // a fence before it runs, a fenced-out host that does not run the work,
+    // and a suspension that releases the slot and escalates.
+    const host=await acceptMandateHostEndToEnd({});
+    assert.equal(host.state,'passed');
+    assert.equal(host.acceptance.stages.length,10);
+    for(const stage of host.acceptance.stages)assert.equal(stage.state,'passed',JSON.stringify(stage));
+    // The approved mandate is the mandate the ledger arbitrates.
+    const installed=host.acceptance.stages.find(s=>s.id==='the-host-installs-the-approved-mandate-in-the-ledger').detail;
+    assert.equal(installed.manifestHashMatches,true);
+    assert.equal(installed.hosts,1);
+    // Acquiring a slot gives the host a fence.
+    const grant=host.acceptance.stages.find(s=>s.id==='acquiring-a-slot-gives-the-host-a-fence').detail;
+    assert.ok(grant.fence>=1);
+    assert.equal(grant.state,'held');
+    // Every action is reserved under the fence before it runs and settled after.
+    const reserved=host.acceptance.stages.find(s=>s.id==='every-action-is-reserved-under-the-fence-before-it-runs').detail;
+    assert.equal(reserved.state,'settled');
+    assert.equal(reserved.reservations,1);
+    // A second host cannot do the same work.
+    const duplicate=host.acceptance.stages.find(s=>s.id==='a-second-host-cannot-do-the-same-work').detail;
+    assert.equal(duplicate.duplicateRefused,true);
+    assert.equal(duplicate.reason,'DUPLICATE_ACTION');
+    // A fenced-out host does not run the work.
+    const fenced=host.acceptance.stages.find(s=>s.id==='a-fenced-out-host-does-not-run-the-work').detail;
+    assert.ok(fenced.newFence>fenced.oldFence);
+    assert.equal(fenced.refusal,'FENCE_STALE');
+    // A suspension releases the slot and escalates.
+    const suspended=host.acceptance.stages.find(s=>s.id==='a-suspension-releases-the-slot-and-escalates').detail;
+    assert.equal(suspended.reason,'TOOL_NOT_AUTHORIZED');
+    assert.equal(suspended.escalated,true);
+    assert.equal(suspended.slotReleased,true);
+    // An unknown outcome stays reserved and is escalated.
+    const uncertain=host.acceptance.stages.find(s=>s.id==='an-unknown-outcome-stays-reserved-and-is-escalated').detail;
+    assert.equal(uncertain.reason,'ACTION_UNCERTAIN');
+    assert.equal(uncertain.retryRefused,'DUPLICATE_ACTION');
+    // All three chains verify, and the report names what was not exercised.
+    const chains=host.acceptance.stages.find(s=>s.id==='all-three-chains-verify').detail;
+    assert.ok(chains.supervisorEntries>0);
+    assert.ok(chains.ledgerEntries>0);
+    assert.equal(chains.escalationValid,true);
+    assert.ok(chains.escalationEntries>=0);
+    assert.equal(host.acceptance.evidence.supervisorLedgerEscalationJoined,true);
+    assert.equal(host.acceptance.evidence.networkPartitionExercised,false);
+    assert.equal(host.acceptance.evidence.authenticatedHostIdentity,false);
+    assert.equal(host.acceptance.evidence.externalChannelContacted,false);
+    assert.equal(host.acceptance.evidence.hostedVerified,false);
+    assert.equal(host.acceptance.evidence.modelCalls,0);
+    const hostSource=readFileSync(join(root,'src','mandate-host.mjs'),'utf8');
+    assert.match(hostSource,/What this does not close/);
+    const hostDoc=readFileSync(join(root,'docs','mandate-host.md'),'utf8');
+    assert.match(hostDoc,/What this does not close/);
+    pass('the-supervisor-the-ledger-and-the-escalation-surface-are-one-system-when-a-mandate-runs',t);
     }
     t=start();{
      // One mission, one identity, one ledger.

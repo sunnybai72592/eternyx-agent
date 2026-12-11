@@ -1618,3 +1618,42 @@ reasons, so a mandate that stops for a reason it does not know raises
 nothing; the surface is not yet wired into a running supervisor, so an
 operator still has to watch the queue; and no evidence was rendered to a
 model.
+
+### The mandate host joins the three into something that runs
+
+The supervisor decided whether a mandate may run and within what bounds, but
+its truth was one file on one host. The ledger arbitrated who may run a
+mandate, but nothing was running work through it, so its fences and action
+keys were properties of a database rather than of a running system. The
+escalation surface carried a mandate leaving its mandate to a human, but
+nothing raised into it, so the queue stayed empty.
+
+`src/mandate-host.mjs` is the join. It registers the host in the ledger and
+installs the mandate in both stores from the same approval — the ledger's
+manifest hash is the supervisor's review hash, the hash of the exact bytes
+the human approved. Every work item is reserved in the ledger under the
+host's current fence before it runs and settled after, so a second host that
+would do the same work is refused with `DUPLICATE_ACTION` and an action
+whose outcome is unknown stays reserved and is never retried. A host whose
+fence has been moved past is refused with `FENCE_STALE` and does not run the
+work. And a suspension releases the slot, so another host may take over
+immediately, and raises the escalation, so a stopped mandate is never a
+silent one.
+
+`src/mandate-host-acceptance.mjs` measures the joins rather than the parts:
+ten stages, all passing. Evidence: `supervisorLedgerEscalationJoined: true`,
+`crossHostArbitrationExercised: true`, `networkPartitionExercised: false`,
+`authenticatedHostIdentity: false`, `externalChannelContacted: false`,
+`hostedVerified: false`, `modelCalls: 0`. The release gate records it as
+`the-supervisor-the-ledger-and-the-escalation-surface-are-one-system-when-a-mandate-runs`.
+
+What this does not close: the three stores are three SQLite files in one
+process, so the two hosts are two instances on one machine and a network
+partition is still not exercised; the host id is a label and not an
+authenticated principal; the work-item action kind is coarse, so every
+action the host takes is reserved as an execution; the scheduler, the source
+and the executor are injected, so the host joins the three systems around
+them and does not decide what the work is; no external channel is contacted;
+and a resolved escalation still does not resume anything, because the
+supervisor cannot resume a suspended mandate — that is the next thing to
+build.
