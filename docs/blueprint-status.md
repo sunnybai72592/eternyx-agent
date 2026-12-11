@@ -1756,3 +1756,61 @@ check happens after the run and is not a live interlock; the settlement
 compares recorded facts against clauses and says nothing about whether the
 work achieved its objective; and the host observes its own stores, so the
 record is tamper-evident and not tamper-proof.
+
+### A question about why is answered from the chain
+
+The promise comes before the work. The question that comes after the work is
+the one a person asks when the machine did something unexpected: *why did you
+do that?* The dangerous answer is a model narration, because a plausible story
+about somebody else's machine reads like a reason and is not one — it is
+unfalsifiable and it can be confidently wrong about the act it claims to
+explain.
+
+`src/decision-explanation.mjs` does not narrate. It **assembles**. Every
+sentence in an explanation is one of three things: a fact the chain records,
+carrying the sequence number of the entry it came from; a fact the chain does
+*not* record, named as an absence in plain language rather than filled in; or a
+mechanical consequence of the facts, marked as such. A decision that records no
+reason is answered with "the decision records no reason", and a `policy.set`
+entry that carries no field the surface can describe is answered with exactly
+that, not with an invented description of the policy.
+
+The chain must verify first, and a chain that does not verify is refused with
+`EXPLANATION_CHAIN_INVALID` before anything is said. The negative controls are
+the substance here: a citation that names no entry, a citation by an unknown
+hash, a ground that appeared *after* the decision it supposedly justified, an
+absent decision id and a repeated one are each refused. The acceptance proves
+the chain refusal against a real tamper — a writer with filesystem access drops
+the append-only trigger and rewrites a recorded payload, and the explanation
+refuses rather than reading the tampered record.
+
+Citations come in two strengths. A ground named by sequence can be re-pointed
+in a rewritten chain; a ground named by hash cannot, because the hash commits
+to the entry and the chain commits to the hash. When the same record is cited
+both ways, **both citations are kept** — a citation dropped for duplicating
+another is a citation the reader can no longer check.
+
+The console is told what it may not answer before it offers an answer. This
+surface answers questions about the record — what was decided, why it was
+decided, what it depended on, who the record names — and refuses questions
+about the world: was it right, what did they mean, what would have happened
+otherwise, who really is the actor.
+
+`src/explanation-acceptance.mjs` measures this rather than the prose:
+sixteen stages, all passing. Evidence: `decisionExplanationExercised: true`,
+`explanationAssembledFromChain: true`,
+`explanationCitesEveryRecordedFact: true`,
+`explanationNamesWhatItCannotSay: true`, `brokenChainRefused: true`,
+`narrationModelWritten: false`, `actorIdentityProven: false`,
+`externalChannelContacted: false`, `hostedVerified: false`, `modelCalls: 0`.
+The release gate records it as
+`a-question-about-why-is-answered-from-the-chain-and-never-narrated`.
+
+What this does not close: the chain records an actor as a label and not as an
+authenticated principal, so the explanation names who the record says acted
+and cannot prove who it was; it explains the record and not the world, so it
+can be right about the log and wrong about the cause; the chain is
+tamper-evident and not tamper-proof, and the refusal is a detection and not a
+prevention; the explanation is scoped to one mission and one decision id; and
+no model was called, no hosted candidate was run and no external channel was
+contacted.

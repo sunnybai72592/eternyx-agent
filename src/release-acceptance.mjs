@@ -31,6 +31,7 @@ import {acceptEscalationEndToEnd} from './escalation-acceptance.mjs';
 import {acceptMandateHostEndToEnd} from './mandate-host-acceptance.mjs';
 import {acceptResumeEndToEnd} from './resume-acceptance.mjs';
 import {acceptExpectationEndToEnd} from './expectation-acceptance.mjs';
+import {acceptExplanationEndToEnd} from './explanation-acceptance.mjs';
 import {createOsSandbox} from './os-sandbox.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
@@ -2124,6 +2125,82 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
     const expectationDoc=readFileSync(join(root,'docs','expectation-contract.md'),'utf8');
     assert.match(expectationDoc,/What this does not close/);
     pass('a-mandate-states-what-it-will-do-before-it-does-it-and-a-run-is-checked-against-it',t);
+    }
+    t=start();{
+    // A question about why is answered from the chain and never narrated.
+    //
+    // The expectation contract says what the system will do before it does it.
+    // The question that comes next is the one a person asks afterwards: why
+    // did you do that? The dangerous answer is a model narration, because a
+    // plausible story about somebody else's machine reads like a reason and
+    // is not one. This leg measures the alternative: an explanation assembled
+    // from the audit chain, where every recorded sentence is cited, every
+    // absence is named rather than filled in, and every broken chain is
+    // refused rather than narrated.
+    const explanation=await acceptExplanationEndToEnd({});
+    assert.equal(explanation.state,'passed');
+    assert.equal(explanation.acceptance.stages.length,16);
+    for(const stage of explanation.acceptance.stages)assert.equal(stage.state,'passed',JSON.stringify(stage));
+    // The explanation is assembled from the chain, and every recorded
+    // sentence carries a citation.
+    const assembled=explanation.acceptance.stages.find(s=>s.id==='an-explanation-is-assembled-from-the-chain').detail;
+    assert.ok(assembled.cited>0);
+    assert.ok(assembled.grounds>0);
+    // The grounds are traced in order of dependence, nearest first.
+    const ordered=explanation.acceptance.stages.find(s=>s.id==='the-grounds-are-traced-in-order').detail;
+    assert.equal(ordered.grounds,2);
+    assert.deepEqual(ordered.events,['mandate.approved','policy.set']);
+    // A ground cited by its hash resolves, and both citations survive.
+    const hashed=explanation.acceptance.stages.find(s=>s.id==='a-ground-cited-by-its-hash-resolves').detail;
+    assert.equal(hashed.citedBy,'seq+hash');
+    // A decision that records no reason says so rather than inventing one.
+    const noReason=explanation.acceptance.stages.find(s=>s.id==='a-decision-that-records-no-reason-says-so').detail;
+    assert.equal(noReason.absent,'The decision records no reason.');
+    // A decision that cites no grounds says so.
+    const noGrounds=explanation.acceptance.stages.find(s=>s.id==='a-decision-that-cites-no-grounds-says-so').detail;
+    assert.equal(noGrounds.grounds,0);
+    // Every broken citation is refused.
+    const missing=explanation.acceptance.stages.find(s=>s.id==='a-citation-that-names-nothing-is-refused').detail;
+    assert.equal(missing.refusal,'EXPLANATION_GROUND_MISSING');
+    const unknownHash=explanation.acceptance.stages.find(s=>s.id==='a-citation-by-an-unknown-hash-is-refused').detail;
+    assert.equal(unknownHash.refusal,'EXPLANATION_GROUND_HASH_UNKNOWN');
+    const after=explanation.acceptance.stages.find(s=>s.id==='a-ground-that-came-after-the-decision-is-refused').detail;
+    assert.equal(after.refusal,'EXPLANATION_GROUND_AFTER_DECISION');
+    // A tampered chain is refused rather than narrated.
+    const broken=explanation.acceptance.stages.find(s=>s.id==='a-broken-chain-is-refused-rather-than-narrated').detail;
+    assert.equal(broken.refusal,'EXPLANATION_CHAIN_INVALID');
+    assert.equal(broken.traceRefusal,'EXPLANATION_CHAIN_INVALID');
+    // An unknown and an ambiguous decision are refused.
+    const unknownDecision=explanation.acceptance.stages.find(s=>s.id==='an-unknown-decision-is-refused').detail;
+    assert.equal(unknownDecision.refusal,'DECISION_UNKNOWN');
+    const ambiguous=explanation.acceptance.stages.find(s=>s.id==='a-repeated-decision-id-is-refused').detail;
+    assert.equal(ambiguous.refusal,'DECISION_AMBIGUOUS');
+    // The trace lists every decision with its grounds.
+    const trace=explanation.acceptance.stages.find(s=>s.id==='the-trace-lists-every-decision-with-its-grounds').detail;
+    assert.equal(trace.decisions,3);
+    // The explanation names what it cannot say.
+    const cannotSay=explanation.acceptance.stages.find(s=>s.id==='the-explanation-names-what-it-cannot-say').detail;
+    assert.ok(cannotSay.unknowns>0);
+    // The console is told what it may not answer.
+    const console=explanation.acceptance.stages.find(s=>s.id==='the-console-is-told-what-it-may-not-answer').detail;
+    assert.equal(console.refused.includes('was-it-right'),true);
+    assert.ok(console.reasons>0);
+    // And the report names what was and was not exercised.
+    assert.equal(explanation.acceptance.evidence.decisionExplanationExercised,true);
+    assert.equal(explanation.acceptance.evidence.explanationAssembledFromChain,true);
+    assert.equal(explanation.acceptance.evidence.explanationCitesEveryRecordedFact,true);
+    assert.equal(explanation.acceptance.evidence.explanationNamesWhatItCannotSay,true);
+    assert.equal(explanation.acceptance.evidence.brokenChainRefused,true);
+    assert.equal(explanation.acceptance.evidence.narrationModelWritten,false);
+    assert.equal(explanation.acceptance.evidence.actorIdentityProven,false);
+    assert.equal(explanation.acceptance.evidence.externalChannelContacted,false);
+    assert.equal(explanation.acceptance.evidence.hostedVerified,false);
+    assert.equal(explanation.acceptance.evidence.modelCalls,0);
+    const explanationSource=readFileSync(join(root,'src','decision-explanation.mjs'),'utf8');
+    assert.match(explanationSource,/What this does not close/);
+    const explanationDoc=readFileSync(join(root,'docs','decision-explanation.md'),'utf8');
+    assert.match(explanationDoc,/What this does not close/);
+    pass('a-question-about-why-is-answered-from-the-chain-and-never-narrated',t);
     }
     t=start();{
      // One mission, one identity, one ledger.
