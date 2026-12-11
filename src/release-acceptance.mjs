@@ -63,6 +63,7 @@ import {openObservabilityCollector,auditCollectorContinuity,COLLECTOR_WORK_ID} f
 import {openHostedExecution,issueHostedPrincipal} from './hosted-execution.mjs';
 import {acceptMissionEndToEnd} from './mission-acceptance.mjs';
 import {acceptBusinessMissionEndToEnd, businessGraph} from './business-acceptance.mjs';
+import {acceptExternalBusinessMissionEndToEnd} from './external-business-acceptance.mjs';
 import {acceptModelAuthoredMissionEndToEnd, DECLARED_TOOLS, RECORDED_PROPOSALS} from './model-authored-acceptance.mjs';
 import {analysePlan} from './model-authored-plan.mjs';
 import {HostedLeaseRefusal, createHostedLeaseStore, tenantLeaseName, validLeaseName} from './hosted-lease-runtime.mjs';
@@ -1595,9 +1596,71 @@ export async function acceptLocalRelease(){
      assert.equal(business.acceptance.evidence.modelCalls,0);
      assert.equal(business.externalActions,false);
      assert.equal(business.hostedVerified,false);
-     pass('a-real-business-mission-is-verified-end-to-end',t);
+pass('a-real-business-mission-is-verified-end-to-end',t);
+     }
+    t=start();{
+     // One surface for every action that leaves the machine.
+     //
+     // The leg above proved that a real piece of business work is carried and
+     // judged independently of its tools, and it proved it by touching nothing
+     // outside this machine: its own evidence says `externalActions:false`.
+     // That is the right way to prove a thing that touches nothing, and it
+     // leaves the egress path unproven until something actually goes out.
+     //
+     // This leg runs the same reviewed mission, judged by the same
+     // independent adjudicator, and then publishes the verified outcome to an
+     // origin the operator declared, with a credential the operator bound,
+     // under a rate limit the operator set, after a review whose hash covers
+     // the exact body that goes out.
+     //
+     // The transport is a fixture. Nothing left this machine and no real
+     // origin was contacted, so the leg says `networkUsed:false` -- and it is
+     // false because it is true.
+     const external=await acceptExternalBusinessMissionEndToEnd({});
+     assert.equal(external.state,'passed');
+     assert.equal(external.acceptance.passed,true);
+     assert.equal(external.acceptance.stages.length,12);
+     for(const stage of external.acceptance.stages)assert.equal(stage.state,'passed',JSON.stringify(stage));
+     // The action carries a derived key, a receipt and an audit entry.
+     assert.match(external.acceptance.evidence.action.idempotencyKey,/^[0-9a-f]{64}$/);
+     assert.match(external.acceptance.evidence.action.responseHash,/^[0-9a-f]{64}$/);
+     assert.match(external.acceptance.evidence.action.resultHash,/^[0-9a-f]{64}$/);
+     assert.equal(external.acceptance.evidence.action.originId,'ledger-publisher');
+     assert.equal(external.acceptance.evidence.action.method,'POST');
+     assert.equal(external.acceptance.evidence.action.path,'/ledger');
+     assert.equal(external.acceptance.evidence.action.status,200);
+     // The outcome that was published was judged independently, and the
+     // drifted outcome was not published.
+     assert.equal(external.acceptance.evidence.verdict.state,'verified');
+     assert.equal(external.acceptance.evidence.verdict.met,4);
+     assert.equal(external.acceptance.evidence.verdict.notMet,0);
+     assert.equal(external.acceptance.evidence.driftControl.state,'not_verified');
+     assert.equal(external.acceptance.evidence.driftControl.reason,'CRITERION_NOT_MET');
+     // The origin was declared, with its paths, its methods and its limit.
+     assert.deepEqual(external.acceptance.evidence.declaredOrigin.paths,['/ledger']);
+     assert.deepEqual(external.acceptance.evidence.declaredOrigin.methods,['POST']);
+     assert.equal(external.acceptance.evidence.declaredOrigin.rateLimit.max,3);
+     // An external action happened, and no network and no hosted model was
+     // used, so none of them is claimed.
+     assert.equal(external.acceptance.evidence.externalActions,true);
+     assert.equal(external.acceptance.evidence.networkUsed,false);
+     assert.equal(external.acceptance.evidence.hostedVerified,false);
+     assert.equal(external.acceptance.evidence.modelCalls,0);
+     assert.equal(external.externalActions,true);
+     assert.equal(external.networkUsed,false);
+     assert.equal(external.hostedVerified,false);
+     // The surface puts the answer of an outside origin in front of a model,
+     // so it declares the boundary and the boundary is a probed one.
+     const surfaceSource=readFileSync(join(root,'src','external-action.mjs'),'utf8');
+     assert.match(surfaceSource,/export const MODEL_BOUNDARY/);
+     assert.match(surfaceSource,/id: 'external-action\.response'/);
+     assert.match(surfaceSource,/screening: 'guarded-context'/);
+     assert.match(surfaceSource,/What this does not close/);
+     const surfaceDoc=readFileSync(join(root,'docs','external-action-surface.md'),'utf8');
+     assert.match(surfaceDoc,/What this does not close/);
+     pass('an-external-action-carries-a-key-a-receipt-and-an-audit-entry',t);
     }
-   t=start();{
+    t=start();{
      // One mission, one identity, one ledger.
      //
      // Every subsystem below was correct on its own, and none of them could
@@ -2012,6 +2075,10 @@ export async function acceptLocalRelease(){
      assert.match(planDoc,/What this does not close/);
      pass('a-model-authored-plan-is-analysed-before-it-runs',t);
    }
-   return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedExecutionRehearsed:hostedExecutionRehearsed,productionReady:false,externalActions:false};
+    // `externalActions` is false at the gate level because no request left
+    // this machine: the external action leg drove a fixture transport. The
+    // rehearsal happened, so it is said so here rather than left to be
+    // inferred from the leg.
+    return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:false,externalActions:false};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}
 }

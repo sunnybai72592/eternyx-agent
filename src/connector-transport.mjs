@@ -45,7 +45,7 @@ export function createConnectorTransport({mode='locked',origins,clock=Date.now,a
  // receipt also carries the screened rendering that a model may be given.
  if(context===null)context=createContextScreener(createGuardedContext());
  if(typeof context.screen!=='function')deny('CONNECTOR_INVALID_CONFIG');
- const connectors=new Map(),runs=new Map(),events=new Map(),receipts=new Map();
+ const connectors=new Map(),runs=new Map(),events=new Map(),receipts=new Map(),bodies=new Map();
  let last=-1;
  function now(){const t=clock();if(!integer(t,0,Number.MAX_SAFE_INTEGER-300000)||t<last)deny('CONNECTOR_INVALID_CLOCK');last=t;return t;}
  // Only loopback origins are permitted in rehearsal mode. A public origin is
@@ -60,8 +60,11 @@ export function createConnectorTransport({mode='locked',origins,clock=Date.now,a
  function principalFor(token){return authority.verify(token);}
  function scopeOf(p){return {actor:p.subject,tenant:p.tenant};}
  function capabilityFor(method){return method==='GET'?'connect.read':'connect.write';}
+ // The path allowlist matches exactly, as the external action surface does.
+ // A prefix match would let a declared `/api/values` reach
+ // `/api/values/secret`, which is a path nobody reviewed.
  function pathAllowed(connector,path){
-  return connector.paths.some(p=>path===p||path.startsWith(p.endsWith('/')?p:p+'/'));
+  return connector.paths.includes(path);
  }
  // The request identity is derived, not supplied. The same caller asking for
  // the same call gets the same key, so a retry cannot become a second write.
@@ -97,6 +100,10 @@ export function createConnectorTransport({mode='locked',origins,clock=Date.now,a
   }
   const t=now(),run={id:randomUUID(),manifest,reviewHash,idempotencyKey:key,state:'awaiting_review',createdAt:t,expiresAt:t+300000,result:null};
   runs.set(run.id,run);events.set(key,run.id);
+  // The body is held apart from the manifest, so the manifest the reviewer
+  // approves carries the hash of the body rather than the body, and the body
+  // is the one thing that is actually sent.
+  bodies.set(run.id,body);
   if(audit)audit.append(scope,'connector.requested',{connectorId:connector.id,method,path:req.path});
   return structuredClone(run);
  }
@@ -128,7 +135,7 @@ export function createConnectorTransport({mode='locked',origins,clock=Date.now,a
    response=await fetchImpl(new Request(target,{
     method:run.manifest.method,
     headers:{'accept':'application/json','content-type':'application/json'},
-    body:run.manifest.bodyHash===null?undefined:run.manifest.body,
+    body:run.manifest.bodyHash===null?undefined:(bodies.get(run.id)??undefined),
     redirect:'error',
     signal:AbortSignal.timeout(timeoutMs)
    }));
@@ -149,6 +156,7 @@ export function createConnectorTransport({mode='locked',origins,clock=Date.now,a
   const receipt={...body,resultHash:digest(body)};
   receipts.set(run.idempotencyKey,receipt);
   run.state='completed';run.result=receipt;
+  bodies.delete(run.id);
   if(audit)audit.append(scopeOf(p),'connector.completed',{connectorId:connector.id,status:response.status});
   return structuredClone(run);
  }

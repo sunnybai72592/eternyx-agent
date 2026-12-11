@@ -918,3 +918,39 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   front of us; the adjudicator is still local code on the machine that made
   the claim; the tools are still deterministic local functions; and the model
   was consulted about the plan only, never about the criteria or the verdict.
+- The external action acceptance
+  (`src/external-business-acceptance.mjs`) ran the Phase AE boundary: the same
+  reviewed mission, under the same supervisor, judged by the same independent
+  adjudicator over the same reviewed register, with one external action
+  added. The outcome was `verified` with all four business criteria met, and
+  the publication carried a derived idempotency key, one receipt schema and
+  one audit entry. The refusals were refusals: an origin that was not
+  declared, a path that was not allowlisted, an action that was not approved,
+  an action whose credential could not be resolved, an action over the rate
+  limit, and an outcome that was not verified — the drift control put the
+  drifted outcome in front of the gate, and the gate refused it, so nothing
+  was published. A repeated action returned the first receipt and issued no
+  second request, so a retry did not become a second write. The credential
+  was attached to the request and appeared in no receipt, in no audit entry
+  and nowhere in the report. The transport was a fixture: nothing left this
+  machine and no real origin was contacted, so the run reported
+  `externalActions: true`, `networkUsed: false`, `hostedVerified: false` and
+  `modelCalls: 0`. The release gate records it as
+  `an-external-action-carries-a-key-a-receipt-and-an-audit-entry`. The same
+  slice found and fixed two defects in the path that already existed: the
+  connector transport never sent the request body, so every `POST` went out
+  empty, and it matched allowlisted paths by prefix, so a declared
+  `/api/values` also reached `/api/values/secret`; both surfaces now match
+  exactly and a test holds the outgoing body in place. What this does not
+  close: the transport is a fixture, so the egress path is exercised and not
+  proven against a real origin; the rate limit is per origin and per surface
+  instance, so it bounds neither the origin's capacity nor another surface's
+  use of the same origin; the gate hook is supplied by the caller, so the
+  surface proves that the gate was consulted and not that the gate was right;
+  the credential store is a local file with a local key, so an attacker with
+  both has the credentials, and it is not a defence against a compromised
+  process; the surface constrains what an action may be and not what the
+  origin does with it; the screening is a set of patterns; the connector, the
+  execution runtime and the browser runtime still have their own egress paths
+  and have not been moved onto the surface; and the action does not yet run
+  inside a mission, because the supervisor runs core tools only.

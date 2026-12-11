@@ -1331,3 +1331,83 @@ proves the boundary and the acceptance rather than the model's authorship;
 the adjudicator is still local code on the machine that made the claim; the
 tools are still deterministic local functions; and the model was consulted
 about the plan only, never about the criteria or the verdict.
+
+## Forty-first gap addressed after this review
+
+The system could carry a piece of business work and judge it independently,
+and it proved that by touching nothing at all. The stage was named
+`no-external-action-and-no-hosted-model`, `externalActions` was false, and it
+was false because nothing outside the machine was touched. That is the right
+way to prove a thing that touches nothing, and it left the egress path
+entirely unproven: the first publication to a real origin would have been the
+first publication to a real origin.
+
+There was no shared contract for the paths out. The connector transport had an
+idempotency key, a receipt and an audit entry, and so did the execution
+runtime and the browser runtime, and each had its own shape, its own review
+gate and its own idea of what was allowed. A system with three egress paths
+and no shared contract for them has three chances to get the fourth wrong.
+None of them carried a rate limit, none of them bound a credential to an
+origin, and none of them had a hook for a caller that must hold a verified
+outcome before it acts.
+
+Two defects were found in the path that already existed. The connector
+transport never sent the body: `run.manifest.body` was never assigned, so
+every `POST` went out empty and the origin received a write with no content.
+The existing tests never inspected the outgoing body, so nothing noticed. And
+the connector matched allowlisted paths by prefix, so a declared
+`/api/values` also reached `/api/values/secret` — a path nobody reviewed.
+
+`src/external-action.mjs` now owns the contract. Every action carries a
+derived idempotency key, one receipt schema, and one audit entry that names
+the action, the origin and the key and never the credential. The key is
+derived from the scope, the origin, the method, the path and the hash of the
+body, so the caller cannot make two different actions share one or one action
+look like two, and one tenant's action can never replay another's.
+
+The controls around it are the ones an egress path needs and does not usually
+have. Every origin is declared with its paths, its methods, its credential
+and a rate limit, and an origin without a limit is refused at configuration
+time; the limit is consumed by the request rather than by the review, so a
+refusal costs the caller nothing. The path match is exact, so a declared
+path does not reach a path under it. The credential is held in
+`src/credential-store.mjs`, sealed at rest with AES-256-GCM under a key bound
+to the scope and the credential's own identifier, and is resolved at the
+moment of use and attached to the request and to nothing else. The response
+of an origin is screened before it can be shown to a model, and a withheld
+response is carried as a hash rather than as text, so a receipt cannot put the
+injection back on the path the screening closed. Egress is denied by default;
+public egress needs an egress review, `https` and a bound credential.
+
+`src/external-business-acceptance.mjs` runs the same reviewed mission, under
+the same supervisor, judged by the same independent adjudicator over the same
+reviewed register, with one external action added. Twelve stages, and the
+ones that matter are the refusals: an undeclared origin, an undeclared path,
+an unapproved action, a repeated action, an action over the rate limit, an
+action whose credential cannot be resolved, and an outcome that is not
+verified. The drift control is the sharpest of them: the outcome that is
+standing when the gate is consulted is the drifted one, so the drifted
+outcome is not published. The identity that publishes is not the identity
+that runs the mission — the `operator` role may read a connection but not
+write one, so the publication is made by a `manager` token.
+
+The surface is a registered model boundary: `external-action.response`,
+screened by the guarded context, probed with the same corpus as every other
+boundary, so it passes only when the hostile record is withheld and the
+ordinary record still gets through.
+
+What this does not close: the transport is a fixture, so nothing left this
+machine and no real origin was contacted, and `networkUsed` is false because
+it is true; the rate limit is per origin and per surface instance, so it is
+not a limit on the origin's capacity and not a limit on another surface's use
+of the same origin; the gate hook is supplied by the caller, so the surface
+enforces that the gate was consulted and not that the gate was right; the
+credential store is a local file with a local key, so an attacker with both
+has the credentials, and it is not a defence against a compromised process;
+the surface constrains what an action may be, not what the origin does with
+it; the screening is a set of patterns and a sufficiently indirect injection
+is not caught by it; the surface is not yet the only way out, and the
+connector, the execution runtime and the browser runtime still have their own
+egress paths; the action does not yet run inside a mission, because the
+supervisor runs core tools only; and the business truth is still local code
+on the machine that made the claim.
