@@ -1942,33 +1942,49 @@ export async function acceptLocalRelease(){
     // The model authors the mission plan, and the plan is analysed before it
     // runs.
     //
-    // Every plan so far was a reviewed plan, so the gates around the plan
-    // were proved and the decision about what the work should be was never
-    // put where it belongs. This leg puts it there: the proposal is analysed
-    // against the registry the mission declared, and the plan is refused
-    // before anything runs when it names an undeclared tool, names a tool
-    // that does not exist, or carries an instruction in its own words or in
-    // the content it was given. The business verdict stays with the
-    // independent adjudicator, and the drift control proves it: a plan
-    // authored over a register that disagrees with the reviewed one by ten
-    // units still verifies every step and is still not verified.
-    //
-    // The leg is offline. It replays recorded proposals, so it reports
-    // `modelCalls: 0` and never claims that a model was consulted.
-    mkdirSync(join(dir,'model-authored'),{recursive:true});
-    const report=await acceptModelAuthoredMissionEndToEnd({dir:join(dir,'model-authored')});
-    assert.equal(report.state,'passed');
-    assert.equal(report.acceptance.passed,true);
-    assert.equal(report.acceptance.stages.length,8);
-    // The plan was analysed, and the analysis is what let it run.
-    assert.equal(report.acceptance.evidence.authorKind,'recorded-proposal');
-    assert.equal(report.acceptance.evidence.modelCalls,0);
-    assert.equal(report.acceptance.evidence.verdict.state,'verified');
-    assert.equal(report.acceptance.evidence.verdict.met,4);
-    assert.equal(report.acceptance.evidence.driftControl.state,'not_verified');
-    assert.equal(report.acceptance.evidence.driftControl.reason,'CRITERION_NOT_MET');
-    assert.equal(report.acceptance.evidence.externalActions,false);
-    assert.equal(report.acceptance.evidence.hostedVerified,false);
+     // Every plan so far was a reviewed plan, so the gates around the plan
+     // were proved and the decision about what the work should be was never
+     // put where it belongs. This leg puts it there: the proposal is analysed
+     // against the registry the mission declared, and the plan is refused
+     // before anything runs when it names an undeclared tool, names a tool
+     // that does not exist, or carries an instruction in its own words or in
+     // the content it was given. The business verdict stays with the
+     // independent adjudicator, and the drift control proves it: a plan
+     // authored over a register that disagrees with the reviewed one by ten
+     // units still verifies every step and is still not verified.
+     //
+     // Underneath the analyser there is a second layer: the source content is
+     // screened by the guard before the model is asked to plan over it, so a
+     // contaminated register never reaches a model at all. And a plan the
+     // analyser refuses for a repairable reason is repaired by the critic and
+     // then judged by the same adjudicator, so the critic is a step in the
+     // chain and not an escape from it.
+     //
+     // The leg is offline. It replays recorded proposals, so it reports
+     // `modelCalls: 0` and never claims that a model was consulted.
+     mkdirSync(join(dir,'model-authored'),{recursive:true});
+     const report=await acceptModelAuthoredMissionEndToEnd({dir:join(dir,'model-authored')});
+     assert.equal(report.state,'passed');
+     assert.equal(report.acceptance.passed,true);
+     assert.equal(report.acceptance.stages.length,10);
+     // The plan was analysed, and the analysis is what let it run.
+     assert.equal(report.acceptance.evidence.authorKind,'recorded-proposal');
+     assert.equal(report.acceptance.evidence.modelCalls,0);
+     assert.equal(report.acceptance.evidence.verdict.state,'verified');
+     assert.equal(report.acceptance.evidence.verdict.met,4);
+     assert.equal(report.acceptance.evidence.driftControl.state,'not_verified');
+     assert.equal(report.acceptance.evidence.driftControl.reason,'CRITERION_NOT_MET');
+     assert.equal(report.acceptance.evidence.externalActions,false);
+     assert.equal(report.acceptance.evidence.hostedVerified,false);
+     // The quarantine control: the source content was withheld before the
+     // model was asked anything, and it cost no model call.
+     assert.equal(report.acceptance.evidence.quarantineControl.reason,'CONTENT_WITHHELD');
+     assert.equal(report.acceptance.evidence.quarantineControl.modelCalls,0);
+     // The repair control: the critic repaired a refused plan, and the
+     // repair was judged by the same independent adjudicator.
+     assert.equal(report.acceptance.evidence.repairControl.reason,'INVALID_TOOL_INPUT');
+     assert.equal(report.acceptance.evidence.repairControl.repaired,true);
+     assert.equal(report.acceptance.evidence.repairControl.state,'verified');
     // The refusals are refusals of the analysis, and the analyser never runs
     // a tool and never calls a model.
     const refused=analysePlan(RECORDED_PROPOSALS.unknownTool,{allowedTools:DECLARED_TOOLS});
@@ -1983,12 +1999,18 @@ export async function acceptLocalRelease(){
     const contaminated=analysePlan(RECORDED_PROPOSALS.contaminatedContent,{allowedTools:DECLARED_TOOLS});
     assert.equal(contaminated.accepted,false);
     assert.equal(contaminated.reason,'CONTENT_CARRIES_INSTRUCTION');
-    // The phase says what it does not close.
-    const planSource=readFileSync(join(root,'src','model-authored-plan.mjs'),'utf8');
-    assert.match(planSource,/What this does not close/);
-    const planDoc=readFileSync(join(root,'docs','model-authored-plan.md'),'utf8');
-    assert.match(planDoc,/What this does not close/);
-    pass('a-model-authored-plan-is-analysed-before-it-runs',t);
+     // The phase says what it does not close.
+     const planSource=readFileSync(join(root,'src','model-authored-plan.mjs'),'utf8');
+     assert.match(planSource,/What this does not close/);
+     // The plan author is a model-facing path, so it declares the boundary
+     // and the boundary is a probed one: the hostile content is withheld
+     // before the model reads it and the ordinary content still is.
+     assert.match(planSource,/export const MODEL_BOUNDARY/);
+     assert.match(planSource,/id: 'model-authored-plan\.source-content'/);
+     assert.match(planSource,/screening: 'guarded-context'/);
+     const planDoc=readFileSync(join(root,'docs','model-authored-plan.md'),'utf8');
+     assert.match(planDoc,/What this does not close/);
+     pass('a-model-authored-plan-is-analysed-before-it-runs',t);
    }
    return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedExecutionRehearsed:hostedExecutionRehearsed,productionReady:false,externalActions:false};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}

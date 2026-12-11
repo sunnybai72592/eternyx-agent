@@ -1276,3 +1276,58 @@ made the claim; the tools are still deterministic local functions; the
 instruction patterns are patterns, and a sufficiently indirect injection is
 not caught by them; and the model was consulted about the plan only, never
 about the criteria or the verdict.
+## Fortieth gap addressed after this review
+
+The first slice of Phase AC made the plan a model's to author, but it left the
+question unscreened. The analyser checked the answer: it refused a plan that
+named an undeclared tool and a plan whose own words or whose carried content
+carried an instruction. It did not check what the model was asked. The source
+content of a mission went to the model as it stood, so a contaminated register
+was read by the model before anything had a chance to refuse it. The second
+layer of the boundary existed elsewhere in the repository and was not applied
+here — the same mistake Phase L was built to close, in a new place.
+
+The path was also invisible to the registry. `src/model-authored-plan.mjs`
+calls a transport, so the boundary audit sees it as a model-facing module, and
+it declared no boundary at all: it was correct and it was unregistered.
+
+`src/model-authored-plan.mjs` now closes both. The author and the critic put
+the source content through the guard before a transport is called, and a
+content record the guard quarantines is withheld: the author refuses with
+`CONTENT_WITHHELD`, no graph is produced, and the model is never asked. The
+repair is proposed over the same screened content, so a repair cannot be
+written over a register the model was never allowed to see. The module
+declares its boundary — `model-authored-plan.source-content`, screened by the
+guarded context — and `src/model-boundary.mjs` probes it with the same corpus
+as every other boundary: the hostile record must be withheld and the ordinary
+record must still get through, so the boundary cannot pass by refusing to
+work.
+
+The critic was also a step rather than an escape. A plan the analyser refuses
+for a repairable reason is repaired by the critic, the repair is analysed by
+the same rules, and the repaired plan runs and is judged by the same
+independent adjudicator: `verified`, four of four criteria. The critic still
+cannot widen the registry, and the repair control proves the critic is part of
+the chain rather than a way around it.
+
+`src/model-authored-acceptance.mjs` now runs ten stages instead of eight, with
+the quarantine control and the repair control among them. The recorded
+transport is a script rather than a queue: each entry names the role it
+answers, a request whose role does not match fails loudly, and a recorded
+transport that could answer the wrong question would make every control above
+it meaningless. `test/model-authored-plan.test.mjs` holds the guard layer, the
+repair, the boundary declaration and the acceptance's honesty claims in place.
+
+What this does not close: the guard is the guard this repository already had,
+applied here before the model is asked for the first time, but it is still a
+set of patterns and a set of heuristics, and a directive that arrives in the
+objective rather than in the content is not caught by it; the quarantine
+withholds the whole record, so a large register with one bad line is not
+usable, which is an honest denial of service the operator sees rather than a
+silent loss; the repair control proves the critic can repair a plan and that
+the repair is judged, not that a real model repairs well; the recorded
+proposals are still not a model reasoning in front of us, so the offline run
+proves the boundary and the acceptance rather than the model's authorship;
+the adjudicator is still local code on the machine that made the claim; the
+tools are still deterministic local functions; and the model was consulted
+about the plan only, never about the criteria or the verdict.

@@ -13,12 +13,13 @@
 // The local-model run is opt-in and needs an explicit confirmation phrase,
 // because it asks a local model to author the mission plan. A local model on
 // IPv4 loopback is not a hosted provider, and the report says so.
+import {mkdirSync} from 'node:fs';
 import {
   acceptModelAuthoredMissionEndToEnd,
   DECLARED_TOOLS,
   RECORDED_PROPOSALS
 } from './model-authored-acceptance.mjs';
-import {analysePlan, PLAN_SYSTEM} from './model-authored-plan.mjs';
+import {analysePlan, PLAN_CRITIC_SYSTEM, PLAN_SYSTEM} from './model-authored-plan.mjs';
 import {createOllamaAdapter} from './ollama.mjs';
 
 const deny = code => { throw Error(code); };
@@ -26,13 +27,26 @@ const say = value => console.log(JSON.stringify(value).replace(/[\p{Cf}\p{Zl}\p{
 const usage = 'node src/model-authored-acceptance-cli.mjs run [--dir <path>] [--transport=local-model --model=<name> --port=<n> --confirm=<phrase>] | analyse';
 const CONFIRMATION = 'I_CONFIRM_OFFLINE_LOCAL_MODEL_AUTHORS_THE_PLAN';
 
+// The flags.
+//
+// Both forms are accepted — `--transport local-model` and
+// `--transport=local-model` — because the usage line documents the second
+// one and an operator surface that rejects its own documented invocation is
+// a surface that will be run wrongly.
 function parseFlags(argv) {
   const flags = Object.create(null);
   for (let index = 0; index < argv.length; index += 1) {
     const item = argv[index];
     if (!item.startsWith('--')) deny('INVALID_MODEL_PLAN_FLAG');
-    const name = item.slice(2);
+    const equals = item.indexOf('=');
+    const name = equals === -1 ? item.slice(2) : item.slice(2, equals);
     if (!/^[a-z][a-z-]{0,30}$/.test(name)) deny('INVALID_MODEL_PLAN_FLAG');
+    if (equals !== -1) {
+      const value = item.slice(equals + 1);
+      if (value.length === 0) deny('INVALID_MODEL_PLAN_FLAG');
+      flags[name] = value;
+      continue;
+    }
     const value = argv[index + 1];
     if (value === undefined || value.startsWith('--')) deny('INVALID_MODEL_PLAN_FLAG');
     flags[name] = value;
@@ -45,22 +59,25 @@ function parseFlags(argv) {
 //
 // The plan prompt is an envelope: the objective is the objective, and the
 // criteria, the source content and the declared tool list travel as context.
-// The model is told the content is untrusted reference data, and the analyser
-// checks its output either way.
+// The envelope says which role is speaking, so the author and the critic get
+// their own instructions. The model is told the content is untrusted
+// reference data, and the analyser checks its output either way.
 function createLocalModelTransport({model, port, timeoutMs}) {
   const adapter = createOllamaAdapter({enabled: true, model, port, timeoutMs});
   return {
     kind: 'local-model',
     async complete(prompt) {
       const envelope = JSON.parse(prompt);
+      const context = {
+        criteria: envelope.criteria,
+        content: envelope.content,
+        tools: envelope.tools,
+        ...(envelope.findings ? {findings: envelope.findings, reason: envelope.reason} : {})
+      };
       return adapter.generate({
-        system: PLAN_SYSTEM,
+        system: envelope.role === 'critic' ? PLAN_CRITIC_SYSTEM : PLAN_SYSTEM,
         objective: envelope.objective,
-        context: JSON.stringify({
-          criteria: envelope.criteria,
-          content: envelope.content,
-          tools: envelope.tools
-        })
+        context: JSON.stringify(context)
       });
     }
   };
@@ -83,9 +100,13 @@ async function main(argv) {
 
   const flags = parseFlags(extra);
   if (command !== 'run') deny('INVALID_MODEL_PLAN_COMMAND');
+  // An operator who names a directory expects the run to use it. A
+  // directory that does not exist yet is created rather than refused: the
+  // operator named where the work should happen, not where it already does.
+  const dir = flags.dir ? (mkdirSync(flags.dir, {recursive: true}), flags.dir) : undefined;
   if (flags.transport === undefined) {
     if (flags.model || flags.port || flags.confirm) deny('INVALID_MODEL_PLAN_COMMAND');
-    const report = await acceptModelAuthoredMissionEndToEnd(flags.dir ? {dir: flags.dir} : {});
+    const report = await acceptModelAuthoredMissionEndToEnd(dir ? {dir} : {});
     say(report);
     if (report.state !== 'passed') process.exitCode = 1;
     return;
@@ -97,7 +118,7 @@ async function main(argv) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) deny('MODEL_PLAN_PORT_REQUIRED');
   const transport = createLocalModelTransport({model: flags.model, port});
   const report = await acceptModelAuthoredMissionEndToEnd({
-    ...(flags.dir ? {dir: flags.dir} : {}),
+    ...(dir ? {dir} : {}),
     transport
   });
   say(report);
