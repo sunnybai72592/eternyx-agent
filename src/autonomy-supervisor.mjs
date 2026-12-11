@@ -61,7 +61,11 @@ export const MANDATE_BOUNDS = Object.freeze({
   maxCycles: 1000,
   maxExecutions: 10000,
   maxDurationMs: 86400000,
-  maxTools: 64
+  maxTools: 64,
+  // How many times one mandate may be put back into unattended operation.
+  // A mandate that keeps failing and keeps being resumed is a loop, and the
+  // loop is closed here rather than by the patience of the operator.
+  maxResumes: 3
 });
 
 // The mandate states exactly what the supervisor may do unattended.
@@ -240,6 +244,54 @@ export function openAutonomySupervisor(path, { mode = 'locked', scope, clock = D
     });
   }
 
+  // Resume a suspended mandate.
+  //
+  // This is the one human decision that puts a mandate back into
+  // unattended operation, so it is bounded three ways.
+  //
+  //   1. It needs the same typed confirmation as the approval, bound to the
+  //      manifest that was approved. A resume is not a continuation of the
+  //      approval, it is a fresh decision to continue it, and it says so.
+  //
+  //   2. It does not grant more budget. The cycles and executions already
+  //      spent are still spent, and the expiry is the expiry the mandate
+  //      was approved with. A mandate that ran out of room cannot be
+  //      resumed into more room; a new mandate is installed and approved
+  //      for that.
+  //
+  //   3. The number of resumes is bounded. A mandate that fails, is
+  //      resumed, fails again and is resumed again is a mandate in a loop,
+  //      and an operator loop is still a loop. The count is derived from
+  //      the event chain rather than stored, so it cannot be edited.
+  //
+  // What resume does not do is decide whether it is safe. The supervisor
+  // does not know whether an action was left uncertain, so it cannot know
+  // that resuming would re-run it. That check belongs to the component that
+  // holds both records, and the mandate host makes it.
+  function resume(request) {
+    if (!exact(request, ['id', 'reviewHash', 'confirmation', 'reason'])) deny('INVALID_MANDATE_RESUME');
+    if (!label(request.id)) deny('INVALID_MANDATE_RESUME');
+    if (typeof request.reason !== 'string' || request.reason.length === 0 || request.reason.length > 200) deny('INVALID_MANDATE_RESUME');
+    return tx(() => {
+      const t = now();
+      const row = db.prepare('SELECT * FROM mandates WHERE id=?').get(request.id);
+      if (!row) deny('SUPERVISOR_UNKNOWN_MANDATE');
+      if (row.state !== 'suspended') deny('SUPERVISOR_MANDATE_INACTIVE');
+      if (request.reviewHash !== row.review_hash || request.confirmation !== 'RESUME ' + row.review_hash) deny('SUPERVISOR_APPROVAL_REQUIRED');
+      const body = JSON.parse(row.manifest);
+      if (hash(body) !== row.review_hash) deny('SUPERVISOR_INTEGRITY');
+      if (row.expires_at <= t) deny('MANDATE_EXPIRED');
+      const manifest = body.mandate;
+      if (row.cycles_run >= manifest.maxCycles) deny('MANDATE_CYCLE_BUDGET_EXHAUSTED');
+      if (row.executions >= manifest.maxExecutions) deny('MANDATE_EXECUTION_BUDGET_EXHAUSTED');
+      const resumes = db.prepare("SELECT count(*) AS n FROM supervisor_events WHERE mandate_id=? AND kind='resumed'").get(request.id).n;
+      if (resumes >= MANDATE_BOUNDS.maxResumes) deny('MANDATE_RESUME_BUDGET_EXHAUSTED');
+      db.prepare("UPDATE mandates SET state='active',consecutive_failures=0 WHERE id=?").run(request.id);
+      appendEvent(request.id, 'resumed', { reviewHash: row.review_hash, reason: request.reason, resumes: resumes + 1 });
+      return view(db.prepare('SELECT * FROM mandates WHERE id=?').get(request.id));
+    });
+  }
+
   // The active mandate, or null. Only one mandate may be active at a time:
   // two concurrent unattended mandates would make the bounds meaningless.
   function active() {
@@ -383,5 +435,5 @@ export function openAutonomySupervisor(path, { mode = 'locked', scope, clock = D
   }
 
   function close() { if (!closed) { db.close(); closed = true; } }
-  return Object.freeze({ install, approve, suspend, active, list, inspect, cycle, pump, events, verify, close, levels: CONTINUOUS_LEVELS });
+  return Object.freeze({ install, approve, suspend, resume, active, list, inspect, cycle, pump, events, verify, close, levels: CONTINUOUS_LEVELS });
 }

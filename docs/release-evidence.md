@@ -1114,3 +1114,36 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   scheduler, the source and the executor are injected; no external channel
   is contacted; and a resolved escalation does not resume anything, because
   the supervisor cannot resume a suspended mandate.
+- **Phase AF slice 4 — the safe unattended resume.** The escalation built in
+  slice 2 was a record of a human decision and not a trigger for one: a human
+  could resolve it and the mandate would still stay suspended. `src/mandate-host.mjs`
+  gained `resume` and `src/autonomy-supervisor.mjs` gained a bounded, typed
+  resume. Three things must be true before a mandate goes back to work, and
+  the host is the only component that can see all three: a human decided (the
+  escalation is `resolved`, which requires the operator key the automation does
+  not hold, so the machine that suspended the mandate cannot be the thing that
+  restarts it); nothing uncertain is left behind (the resume is refused with
+  `HOST_UNCERTAIN_ACTION_UNRESOLVED` while the ledger still holds a reserved
+  action, so an unknown outcome is never run twice); and the mandate still has
+  room (a resume grants no new budget — cycles, executions and expiry are
+  unchanged). Resuming is typed: the supervisor requires `RESUME <reviewHash>`
+  against the manifest a human approved and refuses anything else with
+  `SUPERVISOR_APPROVAL_REQUIRED`. The resume count is derived from the event
+  chain rather than from an editable counter and is capped at three, and the
+  mandate returns under a new fence, so a host that was fenced out cannot come
+  back under the old one.
+  `src/resume-acceptance.mjs` measures the resumes rather than the parts:
+  eleven stages, all passing. Evidence: `safeUnattendedResumeExercised: true`,
+  `resumeRequiresHumanDecision: true`, `resumeRefusesUncertainAction: true`,
+  `resumeGrantsNoNewBudget: true`, `resumeCountBounded: true`,
+  `networkPartitionExercised: false`, `authenticatedHostIdentity: false`,
+  `externalChannelContacted: false`, `hostedVerified: false`, `modelCalls: 0`.
+  The release gate records it as
+  `a-suspended-mandate-resumes-only-on-a-human-decision-and-with-nothing-uncertain-left-behind`.
+  What this does not close: the resume is still an explicit call, so nothing
+  watches for a resolved escalation and starts the mandate by itself; the
+  operator key is a single shared secret with no per-operator identity, no
+  rotation and no revocation; the three stores are three SQLite files in one
+  process, so the host id is still a label and a network partition is still not
+  exercised; a mandate's budget is a count and an expiry and not a rate or a
+  cost ceiling; and no model was called and no hosted candidate was run.

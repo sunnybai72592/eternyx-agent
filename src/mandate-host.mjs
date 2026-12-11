@@ -242,6 +242,67 @@ export function openMandateHost({
     return escalated;
   }
 
+  // Resume a suspended mandate, safely.
+  //
+  // Three things must be true before a mandate goes back into unattended
+  // operation, and the host is the only component that can see all three.
+  //
+  //   1. A human decided. The escalation for this mandate was resolved by
+  //      a holder of the operator key. The host checks the resolved
+  //      escalation and refuses to resume without one, so a mandate cannot
+  //      be restarted by the machine that stopped it.
+  //
+  //   2. Nothing is left uncertain. If the ledger still holds a reserved
+  //      action for this mandate, the outcome of that action is unknown,
+  //      and resuming would run it again. The host refuses until the
+  //      action has been resolved on the ledger.
+  //
+  //   3. The mandate still has room. The supervisor checks the cycles, the
+  //      executions and the expiry, and a resume grants no new budget.
+  //
+  // The slot is then re-acquired, which takes a new fence. The host that
+  // was fenced out cannot come back under the old fence, and the host that
+  // resumes is a holder of a current one.
+  async function resume(request) {
+    if (!request || typeof request !== 'object') deny('INVALID_HOST_RESUME');
+    const { escalationId, operatorKey, note } = request;
+    if (typeof escalationId !== 'string' || escalationId.length === 0) deny('INVALID_HOST_RESUME');
+    if (typeof operatorKey !== 'string' || operatorKey.length === 0) deny('INVALID_HOST_RESUME');
+    if (typeof note !== 'string' || note.length === 0 || note.length > 1000) deny('INVALID_HOST_RESUME');
+    const active = supervisor.active();
+    const suspended = supervisor.list().find(m => m.state === 'suspended');
+    const target = suspended ?? active;
+    if (!target) deny('HOST_NO_MANDATE_TO_RESUME');
+    // The escalation must have been resolved by a human. The surface refuses
+    // the resolution without the operator key, so reaching this point means a
+    // person decided.
+    const escalation = surface.inspect(escalationId);
+    if (escalation.state !== 'resolved') deny('HOST_ESCALATION_NOT_RESOLVED');
+    if (escalation.mandateId !== target.id) deny('HOST_ESCALATION_MISMATCH');
+    if (!surface.verify().valid) deny('HOST_ESCALATION_CHAIN_INVALID');
+    // Nothing uncertain may be left behind.
+    const uncertain = target.id ? ledger.actions(target.id).filter(a => a.state === 'reserved') : [];
+    if (uncertain.length > 0) deny('HOST_UNCERTAIN_ACTION_UNRESOLVED');
+    const resumed = supervisor.resume({
+      id: target.id,
+      reviewHash: target.reviewHash,
+      confirmation: 'RESUME ' + target.reviewHash,
+      reason: note
+    });
+    // Take a fresh slot under a fresh fence. The installation is idempotent
+    // and carries the same manifest hash, so a mandate that is already in
+    // the ledger is not replaced by a different one.
+    ledger.installMandate({
+      mandateId: target.id,
+      manifestHash: target.reviewHash,
+      level: target.mandate.level,
+      maxSlots,
+      expiresAt: target.expiresAt
+    });
+    grant = ledger.claim({ mandateId: target.id, hostId, ttlMs });
+    return { mandateId: target.id, state: resumed.state, fence: grant.fence, slot: grant.slot, resumedFromEscalation: escalationId };
+  }
+
   function verify() {
     return {
       supervisor: supervisor.verify(),
@@ -259,10 +320,12 @@ export function openMandateHost({
   return Object.freeze({
     hostId,
     scope,
+    escalationPath,
     sync,
     acquire,
     releaseSlot,
     cycle,
+    resume,
     uncertainActions,
     escalateUncertainActions,
     verify,
