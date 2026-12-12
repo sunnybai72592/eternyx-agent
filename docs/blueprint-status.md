@@ -2169,3 +2169,38 @@ caller-supplied label and not an authenticated person; this is a local
 rehearsal, one SQLite file in one process, with no network partition and no
 hosted surface; and no model was called, no hosted candidate was run and no
 external channel was contacted.
+
+## The regression catalogue
+
+`src/assurance-regressions.mjs` is the map from a published objective to the
+regression that names it. A gate that runs as part of a suite proves the
+objective held at the moment it ran; a regression says it is still held after
+the next change, and it says it where the change would be noticed — the test
+run.
+
+The map is checked against the tree and not trusted. Every published objective
+has to name a regression, and the regression names a test file and a test
+inside it: a file that was deleted fails the gate, and a test whose name was
+changed fails the gate too. A regression for an objective nobody published is
+refused with `ASSURANCE_REGRESSION_WITHOUT_OBJECTIVE`, and two regressions for
+one objective are refused with `DUPLICATE_ASSURANCE_REGRESSION`.
+
+The gate does not run the regressions it finds. The test runner runs them, and
+when it does not run, the regression proves nothing — the gate says so in its
+evidence as `regressionsRun: false` rather than implying that it executed
+them.
+
+`src/assurance-acceptance.mjs` measures this over twenty-two stages, all
+passing, and the last two are the regression coverage stage and its negative
+control. Evidence: `objectiveRegressionCovered: true`,
+`regressionGateCanFail: true`, `driftMeasured: false`, `modelCalls: 0`,
+`worldChecked: false`, `externalChannelContacted: false`,
+`hostedVerified: false`. The release gate records it as
+`every-published-objective-is-named-by-a-regression-that-is-still-there`.
+
+What this does not close: the gate checks that the regressions are present and
+named correctly rather than running them; the regression catalogue is
+hand-written rather than a census; the scope is a caller-supplied label and
+not an authenticated person; this is a local rehearsal, one SQLite file in one
+process, with no network partition and no hosted surface; and no model was
+called, no hosted candidate was run and no external channel was contacted.

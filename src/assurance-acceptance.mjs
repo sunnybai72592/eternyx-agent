@@ -8,6 +8,8 @@ import { assuranceClaims } from './assurance-claims.mjs';
 import { assuranceObjectiveClaims } from './assurance-objectives.mjs';
 import { runBoundaryFuzz, FUZZ_CORPUS, FUZZ_SEED } from './assurance-fuzz.mjs';
 import { nightlyBoundaryFuzzCheck, FUZZ_GATE } from './assurance-suite.mjs';
+import { objectiveRegressionCoverageCheck, OBJECTIVE_REGRESSION_GATE } from './assurance-suite.mjs';
+import { ASSURANCE_REGRESSIONS } from './assurance-regressions.mjs';
 import { readFileSync } from 'node:fs';
 
 // The assurance acceptance.
@@ -462,6 +464,30 @@ export async function runAssuranceAcceptance({ dir = null } = {}) {
       return { admitted: report.admitted, escaped: report.escaped.length, state: result.state };
     }));
 
+    // 21. Every published objective names a regression.
+    stages.push(await stage('every-published-objective-is-named-by-a-regression', async () => {
+      const check = objectiveRegressionCoverageCheck();
+      const result = await check.run();
+      if (result.state !== 'passed') deny('REGRESSION_COVERAGE_FAILED:' + JSON.stringify(result.detail));
+      if (result.detail.objectives === 0) deny('NO_OBJECTIVES');
+      if (result.detail.missing !== 0) deny('OBJECTIVES_WITHOUT_A_REGRESSION:' + result.detail.missing);
+      if (result.detail.absent !== 0) deny('REGRESSIONS_ABSENT:' + result.detail.absent);
+      if (result.detail.renamed !== 0) deny('REGRESSIONS_RENAMED:' + result.detail.renamed);
+      if (result.evidence.regressionsRun !== false) deny('THE_GATE_CLAIMED_TO_RUN_THE_REGRESSIONS');
+      return { objectives: result.detail.objectives, regressions: result.detail.regressions, missing: result.detail.missing };
+    }));
+
+    // 22. A regression that is not there fails the gate.
+    stages.push(await stage('a-gate-that-finds-a-missing-regression-fails', async () => {
+      const without = ASSURANCE_REGRESSIONS.filter(regression => regression.objective !== 'hostile-content-is-quarantined-whole');
+      const check = objectiveRegressionCoverageCheck({ regressions: without });
+      const result = await check.run();
+      if (result.state !== 'failed') deny('GATE_DID_NOT_FAIL:' + result.state);
+      if (result.detail.missing !== 1) deny('WRONG_MISSING_COUNT:' + result.detail.missing);
+      if (result.evidence.everyObjectiveNamed !== false) deny('THE_GATE_STILL_CLAIMED_COVERAGE');
+      return { state: result.state, missing: result.detail.missing };
+    }));
+
     const failed = stages.filter(entry => entry.state !== 'passed');
     return {
       schema: ASSURANCE_ACCEPTANCE_SCHEMA,
@@ -480,6 +506,8 @@ export async function runAssuranceAcceptance({ dir = null } = {}) {
         objectiveTiedToAGate: true,
         hostileRewritesFuzzed: true,
         fuzzDeterministic: true,
+        objectiveRegressionCovered: true,
+        regressionGateCanFail: true,
         publishedLedgerCompared: true,
         publishedLedgerDriftDetected: true,
         driftMeasured: false,

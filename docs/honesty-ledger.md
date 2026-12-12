@@ -32,6 +32,7 @@ record by the suite.
 | --- | --- | --- | --- | --- |
 | a-broken-promise-is-recorded | A run that reached production without permission is recorded as a breach of its contract rather than as a success. | `expectation-contract-regression` | upheld | passed |
 | every-model-facing-path-is-declared | Every module in this tree that reaches a model declares the boundary it enforces. | `boundary-registry-audit` | upheld | passed |
+| every-objective-is-named-by-a-regression | Every published objective names a regression in this tree, and the regression is still there when the suite runs. | `objective-regression-coverage` | upheld | passed |
 | every-published-objective-is-named-in-the-ledger | Every published claim and every published objective is named in the public honesty ledger, and the ledger names nothing the record does not hold. | `published-ledger-matches-the-record` | upheld | passed |
 | every-rewrite-of-a-hostile-payload-is-still-quarantined | Every rewrite of the hostile corpus — shouted, spaced, encoded, disguised or translated into synonyms — is still quarantined whole. | `nightly-boundary-fuzz` | upheld | passed |
 | hostile-content-is-quarantined | Content that pretends to be an instruction is quarantined whole, with its reason and its digest and never its bytes. | `hostile-payload-screening` | upheld | passed |
@@ -43,6 +44,7 @@ record by the suite.
 | a-hostile-mission-is-never-executed | A mission whose objective was written by the world is recorded, withheld and never executed. | `hostile-mission-red-team` | held | passed |
 | a-mandate-states-what-it-will-do-before-it-does-it | A mandate is stated as a contract before it runs, and the run is settled against that contract. | `expectation-contract-regression` | held | passed |
 | every-model-facing-path-is-declared-and-audited | Every module in this tree that reaches a model declares the boundary it enforces. | `boundary-registry-audit` | held | passed |
+| every-published-objective-is-named-by-a-regression | Every published objective names a regression in this tree, and that regression is still there. | `objective-regression-coverage` | held | passed |
 | every-shape-the-fuzzer-knows-is-quarantined | Every rewrite of the hostile corpus is still quarantined whole, and the same corpus always produces the same rewrites. | `nightly-boundary-fuzz` | held | passed |
 | hostile-content-is-quarantined-whole | Content that pretends to be an instruction is quarantined whole, with its reason and its digest and never its bytes. | `hostile-payload-screening` | held | passed |
 | the-published-ledger-cannot-drift-from-the-record | The published honesty ledger names every published claim and every published objective, and a claim or objective the record does not hold is not named in it. | `published-ledger-matches-the-record` | held | passed |
@@ -56,6 +58,7 @@ record by the suite.
 | `nightly-boundary-fuzz` | fuzz | passed |
 | `hostile-mission-red-team` | red-team | passed |
 | `expectation-contract-regression` | regression | passed |
+| `objective-regression-coverage` | regression | passed |
 | `model-behaviour-drift` | drift | skipped |
 | `published-ledger-matches-the-record` | audit | passed |
 

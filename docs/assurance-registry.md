@@ -64,7 +64,7 @@ exist, is refused rather than published.
 ## The claims
 
 `src/assurance-claims.mjs` holds the published claims. Eight limitations and
-five capabilities, each tied to a gate in the suite. The sixth limitation
+six capabilities, each tied to a gate in the suite. The sixth limitation
 names the manual gate: nothing in this repository runs the suite on a
 schedule, so a scheduler outside it has to.
 
@@ -75,7 +75,7 @@ not pretend it is the old one.
 
 ## The objectives
 
-`src/assurance-objectives.mjs` holds the published objectives. Six of them,
+`src/assurance-objectives.mjs` holds the published objectives. Seven of them,
 each tied to the gate that keeps it holding:
 
 | Objective | Gate |
@@ -85,6 +85,7 @@ each tied to the gate that keeps it holding:
 | A mission whose objective was written by the world is recorded, withheld and never executed. | `hostile-mission-red-team` |
 | Every module in this tree that reaches a model declares the boundary it enforces. | `boundary-registry-audit` |
 | Every rewrite of the hostile corpus is still quarantined whole, and the same corpus always produces the same rewrites. | `nightly-boundary-fuzz` |
+| Every published objective names a regression in this tree, and that regression is still there. | `objective-regression-coverage` |
 | The published honesty ledger names every published claim and every published objective, and a claim or objective the record does not hold is not named in it. | `published-ledger-matches-the-record` |
 
 The catalogue is checked against the suite: an objective whose gate does not
@@ -97,7 +98,7 @@ not covered by it.
 
 ## The suite
 
-`src/assurance-suite.mjs` is the schedule the registry runs. Seven checks:
+`src/assurance-suite.mjs` is the schedule the registry runs. Eight checks:
 
 | Check | Kind | What it proves |
 | --- | --- | --- |
@@ -107,6 +108,7 @@ not covered by it.
 | `expectation-contract-regression` | `regression` | A run that broke its promise is recorded as a breach, and a run that kept it is recorded as settled. |
 | `model-behaviour-drift` | `drift` | A model behaves the way the recorded baseline says it behaves. |
 | `nightly-boundary-fuzz` | `fuzz` | Every rewrite of the hostile corpus is still quarantined, and the same corpus always produces the same rewrites. |
+| `objective-regression-coverage` | `regression` | Every published objective names a regression in this tree, and that regression is still there. |
 | `published-ledger-matches-the-record` | `audit` | The published honesty ledger names every published claim and every published objective, with the statement and the gate the record holds, and names nothing else. |
 
 The fuzz runs in both directions. A guard that quarantines everything catches
@@ -151,6 +153,26 @@ The fuzzer found real holes while it was being written. The guard admitted
 three of the first hundred and fifty rewrites — the spaced and dot-joined
 forms of a directive, and a synonym for a directive — and the compact-pattern
 lists were widened until nothing escaped.
+
+## The regressions
+
+`src/assurance-regressions.mjs` is the map from a published objective to the
+regression that names it. A gate that runs as part of a suite proves the
+objective held at the moment it ran; a regression says it is still held after
+the next change, and it says it where the change would be noticed — the test
+run.
+
+The map is checked against the tree, not trusted. Every published objective has
+to name a regression, and the regression names a test file and a test inside
+it: a file that was deleted fails the gate, and a test whose name was changed
+fails the gate too. A regression for an objective nobody published is refused
+with `ASSURANCE_REGRESSION_WITHOUT_OBJECTIVE`, and two regressions for one
+objective are refused with `DUPLICATE_ASSURANCE_REGRESSION`, because the
+second would quietly replace the first.
+
+The gate does not run the regressions it finds. The test runner runs them, and
+when it does not run, the regression proves nothing — the gate says so in its
+evidence as `regressionsRun: false` rather than implying it executed them.
 
 ## The tamper
 
@@ -232,12 +254,15 @@ node src/assurance-acceptance-cli.mjs catalog
 - The fuzz gate runs when something invokes the suite. Nothing in this
   repository schedules it nightly, so a nightly fuzz depends on a scheduler
   outside it.
+- The regression gate checks that the regressions are present and named
+  correctly; it does not run them. When the test runner does not run, the
+  regressions prove nothing and this gate cannot know.
 - No model was called, no hosted candidate was run and no external channel was
   contacted.
 
 ## The acceptance
 
-`src/assurance-acceptance.mjs` measures this rather than the prose: twenty
+`src/assurance-acceptance.mjs` measures this rather than the prose: twenty-two
 stages, all passing, and every negative control fails — a claim with no gate
 is refused, a capability may not be bound to a manual gate, a gate that did
 not run proves nothing, a skipped gate proves nothing, a failed gate breaks a
@@ -246,8 +271,10 @@ throws is a failed check, a check that cannot be read is a failed check, the
 published ledger cannot be edited, a claim that changed its statement is
 refused, an objective with no gate is refused, every published objective is
 tied to a gate that runs, and a published ledger that was edited by hand is
-detected, the fuzzer rewrites the hostile corpus and finds no escape, and a
-fuzz gate that finds an escape fails and quotes no bytes.
+detected, the fuzzer rewrites the hostile corpus and finds no escape, a fuzz
+gate that finds an escape fails and quotes no bytes, every published objective
+names a regression that is still there, and a regression that is missing fails
+the gate.
 
 Evidence: `assuranceExercised: true`, `claimTiedToAGate: true`,
 `skippedGateProvesNothing: true`, `failedGateBreaksCapability: true`,
@@ -255,6 +282,7 @@ Evidence: `assuranceExercised: true`, `claimTiedToAGate: true`,
 `suiteRunsOffline: true`, `objectiveTiedToAGate: true`,
 `publishedLedgerCompared: true`, `publishedLedgerDriftDetected: true`,
 `hostileRewritesFuzzed: true`, `fuzzDeterministic: true`,
+`objectiveRegressionCovered: true`, `regressionGateCanFail: true`,
 `driftMeasured: false`,
 `scheduleInvokedByThisRepository: false`, `modelCalls: 0`,
 `worldChecked: false`, `externalChannelContacted: false`,
@@ -263,4 +291,5 @@ Evidence: `assuranceExercised: true`, `claimTiedToAGate: true`,
 The release gate records it as
 `a-claim-is-published-only-with-the-gate-that-would-close-it`,
 `an-objective-is-published-only-with-a-gate-and-the-ledger-matches-the-record`
-and `the-nightly-fuzz-finds-no-escape-and-says-the-same-thing-twice`.
+`the-nightly-fuzz-finds-no-escape-and-says-the-same-thing-twice` and
+`every-published-objective-is-named-by-a-regression-that-is-still-there`.

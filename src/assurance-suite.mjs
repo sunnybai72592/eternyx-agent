@@ -15,6 +15,7 @@ import { openStaleMandateSurface, RE_ENGAGEMENT_CONSENT } from './stale-mandate.
 import { assuranceClaims } from './assurance-claims.mjs';
 import { runBoundaryFuzz, FUZZ_CORPUS, FUZZ_SEED, FUZZ_OPERATORS } from './assurance-fuzz.mjs';
 import { assuranceObjectiveClaims, assuranceObjectives } from './assurance-objectives.mjs';
+import { objectiveRegressionCoverage, ASSURANCE_REGRESSIONS } from './assurance-regressions.mjs';
 import { parseHonestyLedger } from './assurance-publisher.mjs';
 import { MANUAL_GATE } from './assurance-registry.mjs';
 
@@ -531,6 +532,40 @@ export function publishedLedgerMatchesRecordCheck({ root = REPOSITORY_ROOT, docu
   };
 }
 
+// The regression coverage: does every published objective still name a
+// regression?
+//
+// The gate reads the tree and asks the two questions that matter. Does every
+// published objective name a regression, and is that regression still there?
+// A test file that was deleted, or a test whose name was changed, fails the
+// gate, because a map that points at nothing is not coverage.
+//
+// The gate does not run the regression: the test runner runs it, and when the
+// runner does not run, the regression proves nothing and this gate cannot
+// know. That limit is in the evidence.
+export const OBJECTIVE_REGRESSION_GATE = 'objective-regression-coverage';
+
+export function objectiveRegressionCoverageCheck({ root = REPOSITORY_ROOT, objectives = null, regressions = undefined } = {}) {
+  return {
+    id: OBJECTIVE_REGRESSION_GATE,
+    kind: 'regression',
+    description: 'Every published objective names a regression in this tree, and that regression is still there.',
+    run: async () => {
+      const catalogue = objectives ?? assuranceObjectives({ gateIds: [] });
+      const result = objectiveRegressionCoverage({
+        root,
+        objectives: catalogue,
+        regressions: regressions === undefined ? ASSURANCE_REGRESSIONS : regressions
+      });
+      return {
+        state: result.state,
+        detail: result.detail,
+        evidence: { ...result.evidence, regressionsRun: false }
+      };
+    }
+  };
+}
+
 // The whole suite.
 export function assuranceSuite({ root = REPOSITORY_ROOT } = {}) {
   const checks = [
@@ -539,6 +574,7 @@ export function assuranceSuite({ root = REPOSITORY_ROOT } = {}) {
     nightlyBoundaryFuzzCheck(),
     hostileMissionRedTeamCheck(),
     expectationContractRegressionCheck(),
+    objectiveRegressionCoverageCheck({ root }),
     modelBehaviourDriftCheck()
   ];
   const gateIds = checks.map(check => check.id).concat([PUBLISHED_LEDGER_GATE, FUZZ_GATE]);

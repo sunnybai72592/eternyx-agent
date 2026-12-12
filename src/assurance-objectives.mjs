@@ -51,6 +51,11 @@ export const ASSURANCE_OBJECTIVES = Object.freeze([
     gate: 'nightly-boundary-fuzz'
   },
   {
+    id: 'every-published-objective-is-named-by-a-regression',
+    statement: 'Every published objective names a regression in this tree, and that regression is still there.',
+    gate: 'objective-regression-coverage'
+  },
+  {
     id: 'the-published-ledger-cannot-drift-from-the-record',
     statement: 'The published honesty ledger names every published claim and every published objective, and a claim or objective the record does not hold is not named in it.',
     gate: 'published-ledger-matches-the-record'
