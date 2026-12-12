@@ -61,6 +61,11 @@ export const ASSURANCE_OBJECTIVES = Object.freeze([
     gate: 'nightly-schedule-report'
   },
   {
+    id: 'a-local-model-that-changed-its-behaviour-is-drift',
+    statement: 'A model behaviour that differs from the recorded baseline is reported as drift by the comparison, and a model that is not the one in the baseline is not compared with it.',
+    gate: 'model-drift-comparison'
+  },
+  {
     id: 'every-published-objective-is-named-by-a-regression',
     statement: 'Every published objective names a regression in this tree, and that regression is still there.',
     gate: 'objective-regression-coverage'

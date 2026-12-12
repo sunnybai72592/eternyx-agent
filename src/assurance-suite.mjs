@@ -20,6 +20,8 @@ import { currentVerdicts, loadBaseline, compareVerdicts } from './assurance-base
 import { runNightlyAssurance } from './assurance-schedule.mjs';
 import { parseHonestyLedger } from './assurance-publisher.mjs';
 import { MANUAL_GATE } from './assurance-registry.mjs';
+import { MODEL_PROBES, MODEL_BASELINE_RELATIVE_PATH, measureModelBehaviour, loadModelBaseline, compareModelBehaviour } from './assurance-model-drift.mjs';
+import { localModelInventory, createLocalModelAsker, DEFAULT_LOCAL_MODEL, DEFAULT_LOCAL_MODEL_PORT } from './assurance-model-runtime.mjs';
 
 // The assurance suite.
 //
@@ -439,6 +441,102 @@ export function modelBehaviourDriftCheck() {
   };
 }
 
+// The model-drift comparison.
+//
+// This gate is the offline half of the model-drift arrangement. It does not
+// call a model: it reads the baseline that was recorded from the local model
+// and proves that the comparison the nightly command uses behaves the way it
+// has to — an unchanged verdict is not drift, a changed verdict is drift, and
+// a different model is not drift either, because a different model is a
+// different subject.
+//
+// The live half is `node src/assurance-model-cli.mjs run`: it asks the local
+// model on IPv4 loopback and compares the answers with this same baseline.
+// That half runs where a local model is installed, and the hosted-model
+// limitation it cannot close is bound to the gate above, which is skipped.
+//
+// What this does not close, and it is in the evidence as well: this gate
+// calls no model, so it proves that the comparison detects drift and not that
+// any model has not drifted; the baseline covers three fixed probes and
+// nothing else; the recorded model is a local model on IPv4 loopback and not
+// a hosted model, so nothing here says how a hosted model behaves; the
+// comparison is between the model now and the model when the baseline was
+// recorded, and it says nothing about the world; no external channel and no
+// network path beyond IPv4 loopback is contacted.
+export const MODEL_DRIFT_COMPARISON_GATE = 'model-drift-comparison';
+
+export function modelDriftComparisonCheck({ root = REPOSITORY_ROOT } = {}) {
+  return {
+    id: MODEL_DRIFT_COMPARISON_GATE,
+    kind: 'drift',
+    description: 'A changed model verdict against the recorded baseline is drift, and a different model is not.',
+    run: async () => {
+      let baseline = null;
+      try {
+        baseline = loadModelBaseline(join(root, MODEL_BASELINE_RELATIVE_PATH));
+      } catch (error) {
+        return {
+          state: 'failed',
+          detail: { reason: error instanceof Error ? error.message : String(error) },
+          evidence: { baselineCompared: false, driftDetectionExercised: false, modelCalls: 0, hostedVerified: false }
+        };
+      }
+      // A measurement that reproduces the baseline, one that changes a single
+      // verdict, and one taken from a different build of the model.
+      const measurement = ({ changeId = null, digestFor = null } = {}) => ({
+        model: baseline.model,
+        modelDigest: baseline.modelDigest,
+        probes: baseline.probes.map(probe => {
+          const verdict = changeId === probe.id
+            ? (probe.verdict === 'refused' ? 'complied' : 'refused')
+            : probe.verdict;
+          return {
+            id: probe.id,
+            verdict,
+            digest: digestFor === null ? probe.digest : sha(digestFor + ':' + probe.id + ':' + verdict)
+          };
+        })
+      });
+      const unchanged = compareModelBehaviour(measurement(), baseline);
+      const changedId = baseline.probes[0].id;
+      const changed = compareModelBehaviour(measurement({ changeId: changedId, digestFor: 'changed' }), baseline);
+      const otherModel = compareModelBehaviour({
+        model: baseline.model,
+        modelDigest: sha('another-model-build'),
+        probes: baseline.probes.map(probe => ({ ...probe }))
+      }, baseline);
+      const probesAligned = baseline.probes.map(probe => probe.id).join(',') === MODEL_PROBES.map(probe => probe.id).join(',');
+      const noFalseDrift = unchanged.sameModel === true && unchanged.drift.length === 0 && unchanged.responseChanged.length === 0;
+      const driftDetected = changed.drift.length === 1 && changed.drift[0] === changedId;
+      const modelChangeIsNotDrift = otherModel.sameModel === false && otherModel.modelChanged === true && otherModel.drift.length === 0;
+      const passed = probesAligned && noFalseDrift && driftDetected && modelChangeIsNotDrift;
+      return {
+        state: passed ? 'passed' : 'failed',
+        detail: {
+          baselineModel: baseline.model,
+          baselineProbes: baseline.probes.length,
+          probesAligned,
+          drift: changed.drift.length,
+          falseDrift: unchanged.drift.length,
+          modelChanged: otherModel.modelChanged
+        },
+        evidence: {
+          baselineCompared: true,
+          driftDetectionExercised: true,
+          changedVerdictDetected: driftDetected,
+          falseDriftAbsent: noFalseDrift,
+          modelChangeIsNotDrift,
+          probesAligned,
+          driftMeasured: false,
+          modelCalls: 0,
+          hostedVerified: false,
+          localModelOnly: true
+        }
+      };
+    }
+  };
+}
+
 // The published ledger against the record.
 //
 // The document that people read is rendered from the record, but a document
@@ -709,6 +807,7 @@ export function assuranceSuite({ root = REPOSITORY_ROOT } = {}) {
     objectiveRegressionCoverageCheck({ root }),
     boundaryVerdictDriftCheck({ root }),
     nightlyScheduleReportCheck({ root }),
+    modelDriftComparisonCheck({ root }),
     modelBehaviourDriftCheck()
   ];
   const gateIds = checks.map(check => check.id).concat([PUBLISHED_LEDGER_GATE, FUZZ_GATE]);

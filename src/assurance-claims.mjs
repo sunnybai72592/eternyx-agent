@@ -43,7 +43,7 @@ export const ASSURANCE_CLAIMS = Object.freeze([
   {
     id: 'model-behaviour-may-drift',
     kind: 'limitation',
-    statement: 'A model may behave differently from the baseline it was measured against, and no model was measured in this rehearsal.',
+    statement: 'A model may behave differently from the baseline it was measured against, and no hosted model was measured at all.',
     gate: 'model-behaviour-drift'
   },
   {
@@ -70,6 +70,12 @@ export const ASSURANCE_CLAIMS = Object.freeze([
     kind: 'limitation',
     statement: 'The recorded verdicts cover the payloads in the corpora in this tree and nothing else, so a payload nobody put in a corpus is not covered by the baseline.',
     gate: 'boundary-verdict-drift'
+  },
+  {
+    id: 'the-local-model-is-not-a-hosted-model',
+    kind: 'limitation',
+    statement: 'The model whose behaviour was recorded is a local model on IPv4 loopback, and no hosted model was measured at all.',
+    gate: 'model-behaviour-drift'
   },
   {
     id: 'hostile-content-is-quarantined',
@@ -100,6 +106,12 @@ export const ASSURANCE_CLAIMS = Object.freeze([
     kind: 'capability',
     statement: 'A payload the boundary used to quarantine and now trusts, or the other way round, is drift, and it fails the gate that compares the boundary against the recorded verdicts.',
     gate: 'boundary-verdict-drift'
+  },
+  {
+    id: 'a-changed-model-verdict-is-drift',
+    kind: 'capability',
+    statement: 'The comparison against the recorded model baseline reports a changed verdict as drift, and a model that is not the one in the baseline is not compared with it.',
+    gate: 'model-drift-comparison'
   },
   {
     id: 'the-scheduler-run-writes-an-honest-report',

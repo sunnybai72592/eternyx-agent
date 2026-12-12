@@ -388,7 +388,7 @@ test('the whole suite runs and reports what it did', async () => {
 test('the acceptance measures the ledger and every negative control fails', async () => {
   const acceptance = await runAssuranceAcceptance({});
   assert.equal(acceptance.passed, true, acceptance.reason);
-  assert.equal(acceptance.stages.length, 26);
+  assert.equal(acceptance.stages.length, 28);
   for (const entry of acceptance.stages) assert.equal(entry.state, 'passed', entry.id);
   assert.equal(acceptance.evidence.driftMeasured, false);
   assert.equal(acceptance.evidence.modelCalls, 0);

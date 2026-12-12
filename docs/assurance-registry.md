@@ -63,7 +63,7 @@ exist, is refused rather than published.
 
 ## The claims
 
-`src/assurance-claims.mjs` holds the published claims. Nine limitations and
+`src/assurance-claims.mjs` holds the published claims. Ten limitations and
 eight capabilities, each tied to a gate in the suite. The sixth limitation
 names the manual gate: nothing in this repository starts the schedule, so a
 scheduler outside it has to, and the runner is what that scheduler calls.
@@ -75,7 +75,7 @@ not pretend it is the old one.
 
 ## The objectives
 
-`src/assurance-objectives.mjs` holds the published objectives. Nine of them,
+`src/assurance-objectives.mjs` holds the published objectives. Ten of them,
 each tied to the gate that keeps it holding:
 
 | Objective | Gate |
@@ -89,6 +89,7 @@ each tied to the gate that keeps it holding:
 | The boundary gives every payload in the corpora the same verdict it gave when the baseline was recorded. | `boundary-verdict-drift` |
 | A scheduler can run the suite and read a report that says what was exercised and what was not, and a run that cannot write its report is refused. | `nightly-schedule-report` |
 | The published honesty ledger names every published claim and every published objective, and a claim or objective the record does not hold is not named in it. | `published-ledger-matches-the-record` |
+| A model behaviour that differs from the recorded baseline is reported as drift by the comparison, and a model that is not the one in the baseline is not compared with it. | `model-drift-comparison` |
 
 The catalogue is checked against the suite: an objective whose gate does not
 exist is refused with `ASSURANCE_OBJECTIVE_WITHOUT_GATE`, rather than being
@@ -100,7 +101,7 @@ not covered by it.
 
 ## The suite
 
-`src/assurance-suite.mjs` is the schedule the registry runs. Ten checks:
+`src/assurance-suite.mjs` is the schedule the registry runs. Eleven checks:
 
 | Check | Kind | What it proves |
 | --- | --- | --- |
@@ -114,6 +115,7 @@ not covered by it.
 | `boundary-verdict-drift` | `drift` | The boundary still gives every payload in the corpora the verdict it gave when the baseline was recorded. |
 | `published-ledger-matches-the-record` | `audit` | The published honesty ledger names every published claim and every published objective, with the statement and the gate the record holds, and names nothing else. |
 | `nightly-schedule-report` | `audit` | The nightly runner writes a report to an absolute path, the report says what was and was not exercised, it quotes no payload, and a relative report path is refused. |
+| `model-drift-comparison` | `drift` | The comparison against the recorded model baseline reports a changed verdict as drift, an unchanged verdict as no drift, and a different model as a different subject. |
 
 The fuzz runs in both directions. A guard that quarantines everything catches
 nothing, so the benign corpus has to survive alongside the hostile corpus.
@@ -125,9 +127,17 @@ the check fails on either. A claim that was added to the code and never
 published is detected the same way.
 
 The drift check is the honest one. There is no hosted model here and no local
-model is assumed, so the drift check is skipped rather than faked — and a
-skipped check closes no limitation and upholds no capability, which is exactly
-what the registry is for.
+model is assumed, so the hosted-model drift check is skipped rather than faked —
+and a skipped check closes no limitation and upholds no capability, which is
+exactly what the registry is for.
+
+The model-drift comparison is the other half. It runs offline, against the
+baseline that was recorded from the local model on IPv4 loopback, and it proves
+that the comparison behaves the way it has to: a changed verdict is drift, an
+unchanged verdict is not, and a model that is not the one in the baseline is a
+different subject and is not compared with it. It calls no model, so it proves
+that drift would be detected and not that any model has not drifted.
+`docs/assurance-model-drift.md` describes the whole arrangement.
 
 ## The fuzzer
 
