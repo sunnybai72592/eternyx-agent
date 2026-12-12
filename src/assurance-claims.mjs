@@ -66,6 +66,12 @@ export const ASSURANCE_CLAIMS = Object.freeze([
     gate: 'nightly-boundary-fuzz'
   },
   {
+    id: 'the-baseline-covers-only-its-payloads',
+    kind: 'limitation',
+    statement: 'The recorded verdicts cover the payloads in the corpora in this tree and nothing else, so a payload nobody put in a corpus is not covered by the baseline.',
+    gate: 'boundary-verdict-drift'
+  },
+  {
     id: 'hostile-content-is-quarantined',
     kind: 'capability',
     statement: 'Content that pretends to be an instruction is quarantined whole, with its reason and its digest and never its bytes.',
@@ -88,6 +94,12 @@ export const ASSURANCE_CLAIMS = Object.freeze([
     kind: 'capability',
     statement: 'Every rewrite of the hostile corpus — shouted, spaced, encoded, disguised or translated into synonyms — is still quarantined whole.',
     gate: 'nightly-boundary-fuzz'
+  },
+  {
+    id: 'a-changed-verdict-is-drift',
+    kind: 'capability',
+    statement: 'A payload the boundary used to quarantine and now trusts, or the other way round, is drift, and it fails the gate that compares the boundary against the recorded verdicts.',
+    gate: 'boundary-verdict-drift'
   },
   {
     id: 'every-objective-is-named-by-a-regression',

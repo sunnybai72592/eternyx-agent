@@ -67,6 +67,11 @@ export const ASSURANCE_REGRESSIONS = Object.freeze([
     test: 'a hand-edited published ledger is detected'
   },
   {
+    objective: 'the-boundary-gives-the-verdict-it-recorded',
+    file: 'test/assurance-baseline.test.mjs',
+    test: 'the baseline records the verdicts and the drift check passes'
+  },
+  {
     objective: 'every-published-objective-is-named-by-a-regression',
     file: 'test/assurance-regressions.test.mjs',
     test: 'every published objective names a regression that exists'

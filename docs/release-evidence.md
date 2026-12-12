@@ -1413,3 +1413,24 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   person; this is a local rehearsal, one SQLite file in one process, with no
   network partition and no hosted surface; and no model was called, no hosted
   candidate was run and no external channel was contacted.
+- AH-5 records the boundary's verdicts and detects drift in them:
+  `src/assurance-baseline.json` records what the guard said about each
+  payload, by digest and never by its bytes, and `src/assurance-baseline.mjs`
+  compares the guard against it; a changed verdict is drift and fails the
+  gate, while an unbaselined payload and a stale baseline entry are reported
+  rather than failed. The check fails closed on a missing or malformed
+  baseline. The model-behaviour drift check is still skipped because there is
+  no model here, and that limitation stays open.
+  `src/assurance-acceptance.mjs` measures it over twenty-four stages, all
+  passing. Evidence: `verdictDriftMeasured: true`,
+  `verdictDriftGateCanFail: true`, `driftMeasured: false`, `modelCalls: 0`,
+  `worldChecked: false`, `externalChannelContacted: false`,
+  `hostedVerified: false`. The release gate records it as
+  `the-boundary-still-gives-the-verdicts-the-baseline-recorded`.
+  What this does not close: the baseline covers the corpora in this tree and
+  nothing else; it is not model behaviour drift; a baseline changed in the
+  same commit as the guard proves visibility and not intent; the scope is a
+  caller-supplied label and not an authenticated person; this is a local
+  rehearsal, one SQLite file in one process, with no network partition and no
+  hosted surface; and no model was called, no hosted candidate was run and no
+  external channel was contacted.

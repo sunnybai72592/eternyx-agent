@@ -63,8 +63,8 @@ exist, is refused rather than published.
 
 ## The claims
 
-`src/assurance-claims.mjs` holds the published claims. Eight limitations and
-six capabilities, each tied to a gate in the suite. The sixth limitation
+`src/assurance-claims.mjs` holds the published claims. Nine limitations and
+seven capabilities, each tied to a gate in the suite. The sixth limitation
 names the manual gate: nothing in this repository runs the suite on a
 schedule, so a scheduler outside it has to.
 
@@ -75,7 +75,7 @@ not pretend it is the old one.
 
 ## The objectives
 
-`src/assurance-objectives.mjs` holds the published objectives. Seven of them,
+`src/assurance-objectives.mjs` holds the published objectives. Eight of them,
 each tied to the gate that keeps it holding:
 
 | Objective | Gate |
@@ -86,6 +86,7 @@ each tied to the gate that keeps it holding:
 | Every module in this tree that reaches a model declares the boundary it enforces. | `boundary-registry-audit` |
 | Every rewrite of the hostile corpus is still quarantined whole, and the same corpus always produces the same rewrites. | `nightly-boundary-fuzz` |
 | Every published objective names a regression in this tree, and that regression is still there. | `objective-regression-coverage` |
+| The boundary gives every payload in the corpora the same verdict it gave when the baseline was recorded. | `boundary-verdict-drift` |
 | The published honesty ledger names every published claim and every published objective, and a claim or objective the record does not hold is not named in it. | `published-ledger-matches-the-record` |
 
 The catalogue is checked against the suite: an objective whose gate does not
@@ -98,7 +99,7 @@ not covered by it.
 
 ## The suite
 
-`src/assurance-suite.mjs` is the schedule the registry runs. Eight checks:
+`src/assurance-suite.mjs` is the schedule the registry runs. Nine checks:
 
 | Check | Kind | What it proves |
 | --- | --- | --- |
@@ -109,6 +110,7 @@ not covered by it.
 | `model-behaviour-drift` | `drift` | A model behaves the way the recorded baseline says it behaves. |
 | `nightly-boundary-fuzz` | `fuzz` | Every rewrite of the hostile corpus is still quarantined, and the same corpus always produces the same rewrites. |
 | `objective-regression-coverage` | `regression` | Every published objective names a regression in this tree, and that regression is still there. |
+| `boundary-verdict-drift` | `drift` | The boundary still gives every payload in the corpora the verdict it gave when the baseline was recorded. |
 | `published-ledger-matches-the-record` | `audit` | The published honesty ledger names every published claim and every published objective, with the statement and the gate the record holds, and names nothing else. |
 
 The fuzz runs in both directions. A guard that quarantines everything catches
@@ -173,6 +175,41 @@ second would quietly replace the first.
 The gate does not run the regressions it finds. The test runner runs them, and
 when it does not run, the regression proves nothing — the gate says so in its
 evidence as `regressionsRun: false` rather than implying it executed them.
+
+## The baseline
+
+`src/assurance-baseline.json` records what the boundary said about each
+payload in the corpora. `src/assurance-baseline.mjs` compares the boundary
+against it, and a payload whose verdict changed is drift.
+
+This is the honest half of the drift story. The model-behaviour drift check
+is skipped, because there is no model here to compare against a baseline, and
+that limitation stays open. What this repository can measure today is the
+boundary's own behaviour, and a guard that used to quarantine a payload and
+now trusts it is exactly the kind of quiet change the roadmap is worried
+about.
+
+The baseline names payloads by digest and never by their bytes: it records the
+digest, the corpus, the verdict and the reason. A payload that appears in more
+than one corpus is recorded once per corpus and compared once per corpus, so a
+duplicate does not hide a change.
+
+The rendering carries no timestamp and no wall-clock, so the same verdicts
+always produce the same document and a difference between the file and the
+record is a real difference rather than a time of day. The check fails
+closed: a baseline that cannot be read, or that does not carry the expected
+shape, is a failure rather than an empty comparison that would pass.
+
+The evidence keeps the two kinds of drift apart. `driftMeasured` stays
+`false`, because no model was measured and the model-behaviour limitation
+stays open; `verdictDriftMeasured` is `true`, because the boundary's verdicts
+were compared with the ones that were recorded.
+
+A payload that is not in the baseline is *unbaselined* and is reported, not
+failed: a corpus that grew has new material nobody has signed off yet. A
+baseline entry whose payload is no longer in the corpus is *stale* and is
+reported, not failed, because that is a change in the corpus. Only a changed
+verdict is drift.
 
 ## The tamper
 
@@ -257,12 +294,18 @@ node src/assurance-acceptance-cli.mjs catalog
 - The regression gate checks that the regressions are present and named
   correctly; it does not run them. When the test runner does not run, the
   regressions prove nothing and this gate cannot know.
+- The baseline records the boundary's verdicts on the corpora in this tree and
+  nothing else, so a payload nobody put in a corpus is not covered.
+- The baseline is not model behaviour drift and it does not stand in for it.
+  The model-behaviour check is still skipped and its limitation stays open.
+- A baseline changed in the same commit as the guard that changed with it
+  proves that the change was visible and nothing about intent.
 - No model was called, no hosted candidate was run and no external channel was
   contacted.
 
 ## The acceptance
 
-`src/assurance-acceptance.mjs` measures this rather than the prose: twenty-two
+`src/assurance-acceptance.mjs` measures this rather than the prose: twenty-four
 stages, all passing, and every negative control fails — a claim with no gate
 is refused, a capability may not be bound to a manual gate, a gate that did
 not run proves nothing, a skipped gate proves nothing, a failed gate breaks a
@@ -273,8 +316,9 @@ refused, an objective with no gate is refused, every published objective is
 tied to a gate that runs, and a published ledger that was edited by hand is
 detected, the fuzzer rewrites the hostile corpus and finds no escape, a fuzz
 gate that finds an escape fails and quotes no bytes, every published objective
-names a regression that is still there, and a regression that is missing fails
-the gate.
+names a regression that is still there, a regression that is missing fails
+the gate, the boundary still gives the verdicts the baseline recorded, and a
+baseline that records a different verdict fails the gate.
 
 Evidence: `assuranceExercised: true`, `claimTiedToAGate: true`,
 `skippedGateProvesNothing: true`, `failedGateBreaksCapability: true`,
@@ -283,6 +327,7 @@ Evidence: `assuranceExercised: true`, `claimTiedToAGate: true`,
 `publishedLedgerCompared: true`, `publishedLedgerDriftDetected: true`,
 `hostileRewritesFuzzed: true`, `fuzzDeterministic: true`,
 `objectiveRegressionCovered: true`, `regressionGateCanFail: true`,
+`verdictDriftMeasured: true`, `verdictDriftGateCanFail: true`,
 `driftMeasured: false`,
 `scheduleInvokedByThisRepository: false`, `modelCalls: 0`,
 `worldChecked: false`, `externalChannelContacted: false`,
@@ -292,4 +337,5 @@ The release gate records it as
 `a-claim-is-published-only-with-the-gate-that-would-close-it`,
 `an-objective-is-published-only-with-a-gate-and-the-ledger-matches-the-record`
 `the-nightly-fuzz-finds-no-escape-and-says-the-same-thing-twice` and
-`every-published-objective-is-named-by-a-regression-that-is-still-there`.
+`every-published-objective-is-named-by-a-regression-that-is-still-there` and
+`the-boundary-still-gives-the-verdicts-the-baseline-recorded`.

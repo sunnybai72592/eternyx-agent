@@ -51,6 +51,11 @@ export const ASSURANCE_OBJECTIVES = Object.freeze([
     gate: 'nightly-boundary-fuzz'
   },
   {
+    id: 'the-boundary-gives-the-verdict-it-recorded',
+    statement: 'The boundary gives every payload in the corpora the same verdict it gave when the baseline was recorded, and a changed verdict fails the gate rather than passing quietly.',
+    gate: 'boundary-verdict-drift'
+  },
+  {
     id: 'every-published-objective-is-named-by-a-regression',
     statement: 'Every published objective names a regression in this tree, and that regression is still there.',
     gate: 'objective-regression-coverage'

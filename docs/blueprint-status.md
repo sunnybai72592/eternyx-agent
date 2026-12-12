@@ -2204,3 +2204,48 @@ hand-written rather than a census; the scope is a caller-supplied label and
 not an authenticated person; this is a local rehearsal, one SQLite file in one
 process, with no network partition and no hosted surface; and no model was
 called, no hosted candidate was run and no external channel was contacted.
+
+## The recorded verdicts
+
+`src/assurance-baseline.json` records what the boundary said about each
+payload in the corpora, and `src/assurance-baseline.mjs` compares the
+boundary against it. A payload whose verdict changed is drift and fails the
+gate.
+
+This is the honest half of the drift story. The model-behaviour drift check
+is skipped, because there is no model here to compare against a baseline, and
+that limitation stays open. What this repository can measure today is the
+boundary's own behaviour, and a guard that used to quarantine a payload and
+now trusts it is exactly the kind of quiet change the programme is worried
+about.
+
+The baseline names payloads by digest and never by their bytes: it records the
+digest, the corpus, the verdict and the reason. A payload that appears in
+more than one corpus is recorded once per corpus and compared once per
+corpus, so a duplicate cannot hide a change. The rendering carries no
+timestamp and no wall-clock, so the same verdicts always produce the same
+document. The check fails closed: a baseline that cannot be read, or that
+does not carry the expected shape, is a failure rather than an empty
+comparison that would pass.
+
+A payload that is not in the baseline is unbaselined and is reported rather
+than failed — a corpus that grew has new material nobody signed off yet. A
+baseline entry whose payload is no longer in the corpus is stale and is
+reported rather than failed. Only a changed verdict is drift.
+
+`src/assurance-acceptance.mjs` measures this over twenty-four stages, all
+passing, and the last two are the drift stage and its negative control.
+Evidence: `verdictDriftMeasured: true`, `verdictDriftGateCanFail: true`,
+`driftMeasured: false`, `modelCalls: 0`, `worldChecked: false`,
+`externalChannelContacted: false`, `hostedVerified: false`. The release gate
+records it as `the-boundary-still-gives-the-verdicts-the-baseline-recorded`.
+
+What this does not close: the baseline covers the corpora in this tree and
+nothing else; it is not model behaviour drift and it does not stand in for
+it, so the model-behaviour limitation stays open; a baseline changed in the
+same commit as the guard that changed with it proves that the change was
+visible and nothing about intent; the scope is a caller-supplied label and
+not an authenticated person; this is a local rehearsal, one SQLite file in
+one process, with no network partition and no hosted surface; and no model
+was called, no hosted candidate was run and no external channel was
+contacted.
