@@ -25,6 +25,7 @@
     "enterprise:offline": "node src/enterprise-review-cli.mjs",
     "commerce:offline": "node src/commerce-review-cli.mjs",
     "accept:release-local": "node src/release-acceptance-cli.mjs",
+    "accept:stale-mandate": "node src/stale-mandate-acceptance-cli.mjs run",
     "accept:recovery": "node src/recovery-drill-cli.mjs",
     "accept:performance": "node src/release-performance-cli.mjs",
     "governance": "node src/governance-cli.mjs",

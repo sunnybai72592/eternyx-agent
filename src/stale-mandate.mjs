@@ -356,6 +356,7 @@ export function openStaleMandateSurface(path, {
   // This is a read. It writes nothing, it contacts nobody, and it returns
   // the reason each mandate is or is not being re-engaged.
   function assess() {
+    open();
     const src = requireSources();
     const chains = {
       supervisor: chainState(src.supervisor),
@@ -527,6 +528,7 @@ export function openStaleMandateSurface(path, {
 
   // The records this store holds.
   function list(filter = {}) {
+    open();
     if (filter === null || typeof filter !== 'object' || Array.isArray(filter)) deny('INVALID_STALE_MANDATE_REQUEST');
     const keys = Object.keys(filter);
     if (keys.length > 1 || (keys.length === 1 && keys[0] !== 'state')) deny('INVALID_STALE_MANDATE_REQUEST');
@@ -541,10 +543,12 @@ export function openStaleMandateSurface(path, {
 
   // The records a human still has to answer.
   function pending() {
+    open();
     return db.prepare("SELECT * FROM reengagements WHERE state<>'resolved' ORDER BY created_at").all().map(recordView);
   }
 
   function inspect(id) {
+    open();
     if (!label(id)) deny('INVALID_STALE_MANDATE_REQUEST');
     const row = db.prepare('SELECT * FROM reengagements WHERE id=?').get(id);
     if (!row) deny('STALE_MANDATE_UNKNOWN');
@@ -592,6 +596,7 @@ export function openStaleMandateSurface(path, {
 
   // Recompute the chain. Verification fails closed at the first break.
   function verify() {
+    open();
     const rows = db.prepare('SELECT * FROM stale_events ORDER BY seq').all();
     let prev = GENESIS;
     for (const row of rows) {
@@ -607,6 +612,7 @@ export function openStaleMandateSurface(path, {
   }
 
   function events(limit = 200) {
+    open();
     if (!integer(limit, 1, 1000)) deny('INVALID_STALE_MANDATE_REQUEST');
     return db.prepare('SELECT seq,at,reengagement_id,mandate_id,kind,detail,entry_hash,prev_hash FROM stale_events ORDER BY seq DESC LIMIT ?').all(limit)
       .map(row => ({ ...row, detail: JSON.parse(row.detail) }));
@@ -614,12 +620,13 @@ export function openStaleMandateSurface(path, {
 
   // What was actually exercised, stated plainly.
   function evidence() {
+    open();
     const total = db.prepare('SELECT count(*) AS n FROM reengagements').get().n;
-    const open = db.prepare("SELECT count(*) AS n FROM reengagements WHERE state<>'resolved'").get().n;
+    const openCount = db.prepare("SELECT count(*) AS n FROM reengagements WHERE state<>'resolved'").get().n;
     return {
       staleMandateExercised: true,
       reEngagementsRecorded: total,
-      reEngagementsOpen: open,
+      reEngagementsOpen: openCount,
       activityDerivedFromRecords: true,
       chainsVerifiedBeforeDeriving: true,
       reEngagementPerformsAnAction: false,

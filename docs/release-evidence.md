@@ -1290,3 +1290,33 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   chain is tamper-evident and not tamper-proof; and no model was called, no
   hosted candidate was run and no external channel was contacted.
 
+- A quiet mandate is noticed, and a human is asked about it. The watcher in
+  `src/stale-mandate.mjs` derives quiet from the recorded events of the
+  supervisor, the ledger and the escalation surface, and never from an idle
+  look, so a mandate cannot look busy by looking; the three chains are
+  verified before anything is derived, and a broken chain yields no
+  assessment and no record at all; the record commits to the three chain
+  heads it was computed from, and a record edited underneath the index is
+  refused with `STALE_MANDATE_TAMPERED`; the ask is derived from the facts
+  and never authored, and a hostile objective is withheld whole with its
+  reason and digest and never its bytes; a re-engagement records that a human
+  is being asked something and performs no action, and only a holder of the
+  operator key can close one, so the machine that raised it cannot close it.
+  `src/stale-mandate-acceptance.mjs` measures this rather than the prose:
+  twenty-one stages, all passing. Evidence: `staleMandateExercised: true`,
+  `quietMandateNoticed: true`, `reEngagementRecorded: true`,
+  `askDerivedFromFacts: true`, `activityDerivedFromRecords: true`,
+  `chainsVerifiedBeforeDeriving: true`, `recordCommitsToChainHeads: true`,
+  `machineCannotCloseItsOwnRecord: true`, `hostileObjectiveWithheld: true`,
+  `reEngagementPerformsAnAction: false`, `externalChannelContacted: false`,
+  `worldChecked: false`, `hostedVerified: false`, `modelCalls: 0`. The
+  release gate records it as
+  `a-quiet-mandate-is-noticed-and-a-human-is-asked-about-it`.
+  What this does not close: the scope is a caller-supplied label and not an
+  authenticated person; the watcher reads the record and not the world, so it
+  can be right about the log and wrong about the cause; a quiet window is a
+  threshold and not a diagnosis; this is a local rehearsal, one SQLite file
+  in one process, with no network partition and no hosted surface; the chain
+  is tamper-evident and not tamper-proof; and no model was called, no hosted
+  candidate was run and no external channel was contacted, so a re-engagement
+  record is not a page, not a message and not a notification.

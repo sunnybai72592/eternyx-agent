@@ -35,6 +35,7 @@ import {acceptExplanationEndToEnd} from './explanation-acceptance.mjs';
 import {acceptProjectionEndToEnd} from './projection-acceptance.mjs';
 import {acceptConsoleEndToEnd} from './console-acceptance.mjs';
 import {acceptConversationEndToEnd} from './conversation-acceptance.mjs';
+import {acceptStaleMandateEndToEnd} from './stale-mandate-acceptance.mjs';
 import {createOsSandbox} from './os-sandbox.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
@@ -2470,6 +2471,100 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      const conversationDoc=readFileSync(join(root,'docs','conversational-memory.md'),'utf8');
      assert.match(conversationDoc,/What this does not close/);
      pass('a-conversation-is-remembered-and-a-remembered-turn-stays-a-record',t);
+    }
+    t=start();{
+     // A quiet mandate is noticed, and a human is asked about it.
+     //
+     // A mandate can go quiet in two ways and both are invisible: it stops
+     // making progress, or it stops and waits for a human nobody has
+     // answered. From the outside this looks exactly like a busy machine.
+     // This leg measures the watcher that closes that gap: quiet is derived
+     // from the recorded events and never from an idle look, the three chains
+     // it reads are verified before anything is derived, a broken chain
+     // yields nothing at all, the record commits to the three chain heads it
+     // was computed from, the ask is derived from the facts and never
+     // authored, a hostile objective is withheld whole rather than quoted,
+     // and the machine that raised the re-engagement cannot close it.
+     const stale=await acceptStaleMandateEndToEnd({});
+     assert.equal(stale.state,'passed');
+     assert.equal(stale.acceptance.stages.length,21);
+     for(const stage of stale.acceptance.stages)assert.equal(stage.state,'passed',JSON.stringify(stage));
+     // A quiet mandate is noticed.
+     const noticed=stale.acceptance.stages.find(s=>s.id==='a-quiet-mandate-is-noticed').detail;
+     assert.equal(noticed.mandateId,'mission-quiet');
+     assert.ok(noticed.reasons.includes('QUIET'));
+     // The ask names the mandate and what a human is asked.
+     const asked=stale.acceptance.stages.find(s=>s.id==='the-ask-names-the-mandate-and-what-a-human-is-asked').detail;
+     assert.ok(asked.sentences>0);
+     assert.equal(asked.names,'mission-quiet');
+     // The record commits to three verified chain heads.
+     const heads=stale.acceptance.stages.find(s=>s.id==='the-record-commits-to-three-verified-chain-heads').detail;
+     assert.equal(heads.heads,3);
+     // An idle cycle is not progress.
+     const idle=stale.acceptance.stages.find(s=>s.id==='an-idle-cycle-is-not-progress').detail;
+     assert.equal(idle.stale,false);
+     // An open escalation is a reason; a resolved one is not.
+     const escalated=stale.acceptance.stages.find(s=>s.id==='an-open-escalation-is-a-reason').detail;
+     assert.ok(escalated.reasons.includes('ESCALATED'));
+     const resolved=stale.acceptance.stages.find(s=>s.id==='a-resolved-escalation-is-not-a-reason').detail;
+     assert.equal(resolved.reasons.length,0);
+     // A mandate that is working is not stale, and one that is not live is not.
+     const working=stale.acceptance.stages.find(s=>s.id==='a-mandate-that-is-working-is-not-stale').detail;
+     assert.equal(working.stale,false);
+     const notLive=stale.acceptance.stages.find(s=>s.id==='a-mandate-that-is-not-live-is-not-stale').detail;
+     assert.equal(notLive.stale,false);
+     // A record is not written without consent, and not for a mandate that is not stale.
+     const consent=stale.acceptance.stages.find(s=>s.id==='a-record-is-not-written-without-consent').detail;
+     assert.equal(consent.records,0);
+     const notStale=stale.acceptance.stages.find(s=>s.id==='a-mandate-that-is-not-stale-is-refused').detail;
+     assert.equal(notStale.refusal,'STALE_MANDATE_NOT_STALE');
+     // One open record per mandate.
+     const once=stale.acceptance.stages.find(s=>s.id==='one-open-record-per-mandate').detail;
+     assert.equal(once.records,1);
+     // A broken chain yields nothing at all.
+     const broken=stale.acceptance.stages.find(s=>s.id==='a-broken-chain-yields-nothing-at-all').detail;
+     assert.equal(broken.refusal,'STALE_MANDATE_CHAIN_INVALID');
+     // Only the operator key can answer.
+     const noKey=stale.acceptance.stages.find(s=>s.id==='only-the-operator-key-can-answer').detail;
+     assert.equal(noKey.refusal,'STALE_MANDATE_OPERATOR_KEY_REQUIRED');
+     const wrongKey=stale.acceptance.stages.find(s=>s.id==='a-wrong-operator-key-is-refused-and-a-right-one-answers').detail;
+     assert.equal(wrongKey.wrong,'STALE_MANDATE_OPERATOR_KEY_INVALID');
+     assert.equal(wrongKey.decision,'stop');
+     // A closed record cannot be closed again.
+     const closed=stale.acceptance.stages.find(s=>s.id==='a-closed-record-cannot-be-closed-again').detail;
+     assert.equal(closed.again,'STALE_MANDATE_ALREADY_RESOLVED');
+     // The same records produce the same assessment.
+     const reproducible=stale.acceptance.stages.find(s=>s.id==='the-same-records-produce-the-same-assessment').detail;
+     assert.equal(reproducible.stale,1);
+     // The chain verifies.
+     const chain=stale.acceptance.stages.find(s=>s.id==='the-chain-verifies').detail;
+     assert.equal(chain.entries,1);
+     // A record that was edited underneath the index is refused.
+     const tampered=stale.acceptance.stages.find(s=>s.id==='a-record-that-was-edited-is-refused').detail;
+     assert.equal(tampered.refusal,'STALE_MANDATE_TAMPERED');
+     // A hostile objective is withheld rather than quoted.
+     const hostile=stale.acceptance.stages.find(s=>s.id==='a-hostile-objective-is-withheld-rather-than-quoted').detail;
+     assert.equal(hostile.withheld,'INSTRUCTION_INJECTION');
+     // And the report names what was and was not exercised.
+     assert.equal(stale.acceptance.evidence.staleMandateExercised,true);
+     assert.equal(stale.acceptance.evidence.quietMandateNoticed,true);
+     assert.equal(stale.acceptance.evidence.reEngagementRecorded,true);
+     assert.equal(stale.acceptance.evidence.askDerivedFromFacts,true);
+     assert.equal(stale.acceptance.evidence.activityDerivedFromRecords,true);
+     assert.equal(stale.acceptance.evidence.chainsVerifiedBeforeDeriving,true);
+     assert.equal(stale.acceptance.evidence.recordCommitsToChainHeads,true);
+     assert.equal(stale.acceptance.evidence.machineCannotCloseItsOwnRecord,true);
+     assert.equal(stale.acceptance.evidence.hostileObjectiveWithheld,true);
+     assert.equal(stale.acceptance.evidence.reEngagementPerformsAnAction,false);
+     assert.equal(stale.acceptance.evidence.externalChannelContacted,false);
+     assert.equal(stale.acceptance.evidence.worldChecked,false);
+     assert.equal(stale.acceptance.evidence.hostedVerified,false);
+     assert.equal(stale.acceptance.evidence.modelCalls,0);
+     const staleSource=readFileSync(join(root,'src','stale-mandate.mjs'),'utf8');
+     assert.match(staleSource,/What this does not close/);
+     const staleDoc=readFileSync(join(root,'docs','stale-mandate.md'),'utf8');
+     assert.match(staleDoc,/What this does not close/);
+     pass('a-quiet-mandate-is-noticed-and-a-human-is-asked-about-it',t);
     }
     t=start();{
      // One mission, one identity, one ledger.
