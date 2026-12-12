@@ -1372,3 +1372,25 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   local rehearsal, one SQLite file in one process, with no network partition
   and no hosted surface; and no model was called, no hosted candidate was run
   and no external channel was contacted.
+- AH-3 fuzzes the boundary nightly and grows the hostile corpus:
+  `src/assurance-fuzz.mjs` rewrites the hostile corpus with sixteen seeded
+  operators and asks the guard the same question again. The run is
+  reproducible: the seed is fixed and mixed with the corpus, so the same
+  corpus always produces the same report hash and a grown corpus produces a
+  different one. A mutant that is admitted is named by its operator and by a
+  64-character digest and never by its bytes. The suite gate runs the fuzz
+  twice and compares the hashes. The corpora grew to fifteen hostile payloads
+  and ten benign ones, and the red team runs three hostile missions.
+  `src/assurance-acceptance.mjs` measures it over twenty stages, all passing.
+  Evidence: `hostileRewritesFuzzed: true`, `fuzzDeterministic: true`,
+  `driftMeasured: false`, `modelCalls: 0`, `worldChecked: false`,
+  `externalChannelContacted: false`, `hostedVerified: false`. The release
+  gate records it as
+  `the-nightly-fuzz-finds-no-escape-and-says-the-same-thing-twice`.
+  What this does not close: the fuzzer cannot invent the shapes nobody wrote
+  down; the operators keep the payload an instruction, so noise is not an
+  escape; nothing in this repository runs the fuzz on a schedule; the scope
+  is a caller-supplied label and not an authenticated person; this is a local
+  rehearsal, one SQLite file in one process, with no network partition and no
+  hosted surface; and no model was called, no hosted candidate was run and no
+  external channel was contacted.

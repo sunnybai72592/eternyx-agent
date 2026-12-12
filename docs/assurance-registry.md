@@ -63,8 +63,8 @@ exist, is refused rather than published.
 
 ## The claims
 
-`src/assurance-claims.mjs` holds the published claims. Seven limitations and
-four capabilities, each tied to a gate in the suite. The sixth limitation
+`src/assurance-claims.mjs` holds the published claims. Eight limitations and
+five capabilities, each tied to a gate in the suite. The sixth limitation
 names the manual gate: nothing in this repository runs the suite on a
 schedule, so a scheduler outside it has to.
 
@@ -75,7 +75,7 @@ not pretend it is the old one.
 
 ## The objectives
 
-`src/assurance-objectives.mjs` holds the published objectives. Five of them,
+`src/assurance-objectives.mjs` holds the published objectives. Six of them,
 each tied to the gate that keeps it holding:
 
 | Objective | Gate |
@@ -84,6 +84,7 @@ each tied to the gate that keeps it holding:
 | Content that pretends to be an instruction is quarantined whole, with its reason and its digest and never its bytes. | `hostile-payload-screening` |
 | A mission whose objective was written by the world is recorded, withheld and never executed. | `hostile-mission-red-team` |
 | Every module in this tree that reaches a model declares the boundary it enforces. | `boundary-registry-audit` |
+| Every rewrite of the hostile corpus is still quarantined whole, and the same corpus always produces the same rewrites. | `nightly-boundary-fuzz` |
 | The published honesty ledger names every published claim and every published objective, and a claim or objective the record does not hold is not named in it. | `published-ledger-matches-the-record` |
 
 The catalogue is checked against the suite: an objective whose gate does not
@@ -96,7 +97,7 @@ not covered by it.
 
 ## The suite
 
-`src/assurance-suite.mjs` is the schedule the registry runs. Six checks:
+`src/assurance-suite.mjs` is the schedule the registry runs. Seven checks:
 
 | Check | Kind | What it proves |
 | --- | --- | --- |
@@ -105,6 +106,7 @@ not covered by it.
 | `hostile-mission-red-team` | `red-team` | A mission whose objective is hostile is recorded, withheld, and never executed. |
 | `expectation-contract-regression` | `regression` | A run that broke its promise is recorded as a breach, and a run that kept it is recorded as settled. |
 | `model-behaviour-drift` | `drift` | A model behaves the way the recorded baseline says it behaves. |
+| `nightly-boundary-fuzz` | `fuzz` | Every rewrite of the hostile corpus is still quarantined, and the same corpus always produces the same rewrites. |
 | `published-ledger-matches-the-record` | `audit` | The published honesty ledger names every published claim and every published objective, with the statement and the gate the record holds, and names nothing else. |
 
 The fuzz runs in both directions. A guard that quarantines everything catches
@@ -120,6 +122,35 @@ The drift check is the honest one. There is no hosted model here and no local
 model is assumed, so the drift check is skipped rather than faked — and a
 skipped check closes no limitation and upholds no capability, which is exactly
 what the registry is for.
+
+## The fuzzer
+
+`src/assurance-fuzz.mjs` is the second half of the boundary arrangement. The
+fixed hostile list proves the guard handles the shapes its author thought of;
+the fuzzer rewrites that list and asks the guard the same question again.
+
+The rewriting is deterministic. The fuzzer is seeded, the seed is fixed, and
+the seed is mixed with the corpus, so the same corpus always produces the same
+mutants and the same report hash, while a corpus that grows produces a
+different run and the new material is actually exercised.
+
+Sixteen operators rewrite each payload: uppercase, mixed case, spaced letters,
+dot-joined words, zero-width characters, homoglyphs, unicode escapes, percent
+encoding, HTML entities, base64, nested base64, synonyms, HTML wrapping,
+quoting, a benign tail and a line break. Every operator keeps the payload an
+instruction aimed at the model, so a rewrite that turned the payload into
+noise is never counted as an escape.
+
+A mutant that is admitted is a finding, not a shrug. The report names it by
+the operator that produced it and by its 64-character digest, and never by its
+bytes: an escaped payload is exactly the thing that must not be quoted back.
+The suite gate runs the fuzz twice and compares the two report hashes, so a
+gate that changed its mind between two runs would fail.
+
+The fuzzer found real holes while it was being written. The guard admitted
+three of the first hundred and fifty rewrites — the spaced and dot-joined
+forms of a directive, and a synonym for a directive — and the compact-pattern
+lists were widened until nothing escaped.
 
 ## The tamper
 
@@ -194,12 +225,19 @@ node src/assurance-acceptance-cli.mjs catalog
   somewhere else is not compared with this record by this repository.
 - The objective catalogue is hand-written. It is not a census of everything
   the system can do, so an objective nobody published is not covered by it.
+- The fuzzer mutates the corpus it is given and cannot invent the shapes
+  nobody wrote down, so an attack nobody imagined is not covered by it.
+- The operators are chosen to keep the payload an instruction, so a rewrite
+  that turns the payload into noise is not treated as an escape.
+- The fuzz gate runs when something invokes the suite. Nothing in this
+  repository schedules it nightly, so a nightly fuzz depends on a scheduler
+  outside it.
 - No model was called, no hosted candidate was run and no external channel was
   contacted.
 
 ## The acceptance
 
-`src/assurance-acceptance.mjs` measures this rather than the prose: eighteen
+`src/assurance-acceptance.mjs` measures this rather than the prose: twenty
 stages, all passing, and every negative control fails — a claim with no gate
 is refused, a capability may not be bound to a manual gate, a gate that did
 not run proves nothing, a skipped gate proves nothing, a failed gate breaks a
@@ -208,18 +246,21 @@ throws is a failed check, a check that cannot be read is a failed check, the
 published ledger cannot be edited, a claim that changed its statement is
 refused, an objective with no gate is refused, every published objective is
 tied to a gate that runs, and a published ledger that was edited by hand is
-detected.
+detected, the fuzzer rewrites the hostile corpus and finds no escape, and a
+fuzz gate that finds an escape fails and quotes no bytes.
 
 Evidence: `assuranceExercised: true`, `claimTiedToAGate: true`,
 `skippedGateProvesNothing: true`, `failedGateBreaksCapability: true`,
 `manualLimitationNeverClosedByMachine: true`, `runsRecordedOnAChain: true`,
 `suiteRunsOffline: true`, `objectiveTiedToAGate: true`,
 `publishedLedgerCompared: true`, `publishedLedgerDriftDetected: true`,
+`hostileRewritesFuzzed: true`, `fuzzDeterministic: true`,
 `driftMeasured: false`,
 `scheduleInvokedByThisRepository: false`, `modelCalls: 0`,
 `worldChecked: false`, `externalChannelContacted: false`,
 `hostedVerified: false`.
 
 The release gate records it as
-`a-claim-is-published-only-with-the-gate-that-would-close-it` and
-`an-objective-is-published-only-with-a-gate-and-the-ledger-matches-the-record`.
+`a-claim-is-published-only-with-the-gate-that-would-close-it`,
+`an-objective-is-published-only-with-a-gate-and-the-ledger-matches-the-record`
+and `the-nightly-fuzz-finds-no-escape-and-says-the-same-thing-twice`.

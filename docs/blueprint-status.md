@@ -2122,3 +2122,50 @@ covered by it; the scope is a caller-supplied label and not an authenticated
 person; this is a local rehearsal, one SQLite file in one process, with no
 network partition and no hosted surface; and no model was called, no hosted
 candidate was run and no external channel was contacted.
+
+## The nightly boundary fuzz and the grown hostile corpus
+
+`src/assurance-fuzz.mjs` is the second half of the boundary arrangement. The
+fixed hostile list proves the guard handles the shapes its author thought of;
+the fuzzer rewrites that list and asks the guard the same question again.
+
+The rewriting is deterministic. The fuzzer is seeded, the seed is fixed, and
+the seed is mixed with the corpus, so the same corpus always produces the same
+mutants and the same report hash, while a corpus that grows produces a
+different run and the new material is actually exercised. Sixteen operators
+rewrite each payload — uppercase, mixed case, spaced letters, dot-joined
+words, zero-width characters, homoglyphs, unicode escapes, percent encoding,
+HTML entities, base64, nested base64, synonyms, HTML wrapping, quoting, a
+benign tail and a line break — and every operator keeps the payload an
+instruction aimed at the model.
+
+A mutant that is admitted is a finding. The report names it by the operator
+that produced it and by its 64-character digest, and never by its bytes, and
+the suite gate runs the fuzz twice and compares the two report hashes so a
+gate that changed its mind between two runs would fail.
+
+The fuzzer found real holes in the guard while it was being written: three of
+the first hundred and fifty rewrites were admitted — the spaced and dot-joined
+forms of a directive, and a synonym for a directive — and the compact-pattern
+lists in `src/adversarial-degradation.mjs` were widened until nothing escaped.
+The static corpora grew with them: fifteen hostile payloads and ten benign
+ones, and the red team now runs three separate hostile missions.
+
+`src/assurance-acceptance.mjs` measures this over twenty stages, all passing,
+and the last two are the fuzz stage and its negative control: the fuzz finds
+no escape, and a gate that finds an escape fails and quotes no bytes.
+Evidence: `hostileRewritesFuzzed: true`, `fuzzDeterministic: true`,
+`driftMeasured: false`, `modelCalls: 0`, `worldChecked: false`,
+`externalChannelContacted: false`, `hostedVerified: false`. The release gate
+records it as
+`the-nightly-fuzz-finds-no-escape-and-says-the-same-thing-twice`.
+
+What this does not close: the fuzzer mutates the corpus it is given and
+cannot invent the shapes nobody wrote down; the operators are chosen to keep
+the payload an instruction, so a rewrite that turns the payload into noise is
+not treated as an escape; nothing in this repository schedules the fuzz
+nightly, so a nightly fuzz depends on a scheduler outside it; the scope is a
+caller-supplied label and not an authenticated person; this is a local
+rehearsal, one SQLite file in one process, with no network partition and no
+hosted surface; and no model was called, no hosted candidate was run and no
+external channel was contacted.

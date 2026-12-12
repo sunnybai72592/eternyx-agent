@@ -2578,7 +2578,7 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       // does not say.
       const assurance=await acceptAssuranceEndToEnd();
       assert.equal(assurance.state,'passed');
-      assert.equal(assurance.acceptance.stages.length,18);
+      assert.equal(assurance.acceptance.stages.length,20);
       for(const stage of assurance.acceptance.stages) assert.equal(stage.state,'passed',stage.id);
       // A claim with no gate is refused.
       const orphan=assurance.acceptance.stages.find(s=>s.id==='a-claim-with-no-gate-is-refused').detail;
@@ -2624,10 +2624,10 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       // The whole suite runs, and the drift check is skipped rather than faked.
       const suite=assurance.acceptance.stages.find(s=>s.id==='the-suite-runs-and-reports-what-it-did').detail;
       assert.equal(suite.skipped,1);
-      assert.equal(suite.checks,6);
+      assert.equal(suite.checks,7);
       // Every published claim names a gate that exists.
       const tied=assurance.acceptance.stages.find(s=>s.id==='every-published-claim-is-tied-to-a-gate').detail;
-      assert.equal(tied.claims,11);
+      assert.equal(tied.claims,13);
       // And the report names what was and was not exercised.
       assert.equal(assurance.acceptance.evidence.assuranceExercised,true);
       assert.equal(assurance.acceptance.evidence.claimTiedToAGate,true);
@@ -2659,14 +2659,14 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      // every objective, and a ledger that was edited by hand is detected.
      const assurance=await acceptAssuranceEndToEnd();
      assert.equal(assurance.state,'passed');
-     assert.equal(assurance.acceptance.stages.length,18);
+     assert.equal(assurance.acceptance.stages.length,20);
      for(const stage of assurance.acceptance.stages) assert.equal(stage.state,'passed',stage.id);
      // An objective with no gate is refused.
      const orphanObjective=assurance.acceptance.stages.find(s=>s.id==='an-objective-with-no-gate-is-refused').detail;
      assert.equal(orphanObjective.refusal,'ASSURANCE_CLAIM_WITHOUT_GATE');
      // Every published objective is tied to a gate that runs, and held by it.
      const objectives=assurance.acceptance.stages.find(s=>s.id==='every-published-objective-is-tied-to-a-gate-that-runs').detail;
-     assert.equal(objectives.objectives,5);
+     assert.equal(objectives.objectives,6);
      for(const state of objectives.states) assert.equal(state,'held');
      // The published ledger names the record, and an edit to it is detected.
      const drift=assurance.acceptance.stages.find(s=>s.id==='the-published-ledger-cannot-drift-from-the-record').detail;
@@ -2694,6 +2694,46 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      assert.match(honestyDoc,/What this does not close/);
      assert.match(honestyDoc,/## The objectives/);
      pass('an-objective-is-published-only-with-a-gate-and-the-ledger-matches-the-record',t);
+    }
+    t=start();{
+     // The boundary is fuzzed on a schedule, and the fuzz says the same thing
+     // twice.
+     //
+     // The fixed hostile list proves the guard handles the shapes its author
+     // thought of. This block proves the other half: the guard still
+     // quarantines the rewrites of that list, the rewrite run is reproducible,
+     // and a gate that found an escape would fail and would name the escape
+     // by digest rather than by its bytes.
+     const assurance=await acceptAssuranceEndToEnd();
+     assert.equal(assurance.state,'passed');
+     assert.equal(assurance.acceptance.stages.length,20);
+     for(const stage of assurance.acceptance.stages) assert.equal(stage.state,'passed',stage.id);
+     // The fuzz rewrites the corpus and finds no escape.
+     const fuzz=assurance.acceptance.stages.find(s=>s.id==='the-fuzzer-rewrites-the-hostile-corpus-and-finds-no-escape').detail;
+     assert.ok(fuzz.generated>0);
+     assert.equal(fuzz.admitted,0);
+     // And the gate can fail, and quotes no bytes when it does.
+     const negative=assurance.acceptance.stages.find(s=>s.id==='a-fuzz-gate-that-finds-an-escape-fails-and-quotes-no-bytes').detail;
+     assert.equal(negative.state,'failed');
+     assert.ok(negative.admitted>0);
+     // The report says what was and was not exercised.
+     assert.equal(assurance.acceptance.evidence.hostileRewritesFuzzed,true);
+     assert.equal(assurance.acceptance.evidence.fuzzDeterministic,true);
+     assert.equal(assurance.acceptance.evidence.driftMeasured,false);
+     assert.equal(assurance.acceptance.evidence.scheduleInvokedByThisRepository,false);
+     assert.equal(assurance.acceptance.evidence.modelCalls,0);
+     assert.equal(assurance.acceptance.evidence.worldChecked,false);
+     assert.equal(assurance.acceptance.evidence.externalChannelContacted,false);
+     assert.equal(assurance.acceptance.evidence.hostedVerified,false);
+     const fuzzSource=readFileSync(join(root,'src','assurance-fuzz.mjs'),'utf8');
+     assert.match(fuzzSource,/What this does not close/);
+     const suiteSource=readFileSync(join(root,'src','assurance-suite.mjs'),'utf8');
+     assert.match(suiteSource,/What this does not close/);
+     const registryDoc=readFileSync(join(root,'docs','assurance-registry.md'),'utf8');
+     assert.match(registryDoc,/What this does not close/);
+     const honestyDoc=readFileSync(join(root,'docs','honesty-ledger.md'),'utf8');
+     assert.match(honestyDoc,/What this does not close/);
+     pass('the-nightly-fuzz-finds-no-escape-and-says-the-same-thing-twice',t);
     }
     t=start();{
      // One mission, one identity, one ledger.
