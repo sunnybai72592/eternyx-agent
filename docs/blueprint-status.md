@@ -1970,3 +1970,56 @@ deterministic rather than a semantic understanding of an attack; nothing is
 forgotten, as there is no retention window, expiry or deletion path; the chain
 is tamper-evident and not tamper-proof; and no model was called, no hosted
 candidate was run and no external channel was contacted.
+
+## The stale mandate watcher
+
+A mandate can go quiet in two ways, and both of them are invisible: it stops
+making progress, or it stops and waits for a human nobody has answered. From
+the outside a busy supervisor and a stalled one look the same, and a console
+that only shows missions says nothing about either. The escalation surface
+already named the problem: the operator cannot tell "nothing to do" apart
+from "stopped and waiting for a decision it will never make on its own".
+
+`src/stale-mandate.mjs` is the answer. It watches the recorded state of the
+mandates and, when a mandate has gone quiet, it writes down that it has gone
+quiet and what a human is being asked to decide. Quiet is derived from the
+recorded events and never from an idle look, so a mandate cannot look busy by
+looking; the supervisor's chain, the ledger's chain and the escalation
+surface's chain are each verified before anything is derived, and a broken
+chain yields no assessment and no record; the record commits to the three
+chain heads it was computed from, and a record edited underneath the index is
+refused with `STALE_MANDATE_TAMPERED`; the ask is a template filled from the
+facts, and no model wrote it and no caller supplied it. A re-engagement
+records that a human is being asked something and does nothing else: it does
+not resume a mandate, widen a budget, deliver a message or contact anybody,
+and only a holder of the operator key can close one, so the machine that
+raised it can never close it.
+
+The watcher works in the human mandate label rather than in the supervisor's
+opaque UUID, because that is the name the console shows and the name a human
+can answer to, and it resolves the other two identities through the
+supervisor's own record rather than guessing. The console reads the records
+as an optional source and lists, on one screen, everything a human is being
+asked across every mission.
+
+`src/stale-mandate-acceptance.mjs` measures this rather than the prose:
+twenty-one stages, all passing. Evidence: `staleMandateExercised: true`,
+`quietMandateNoticed: true`, `reEngagementRecorded: true`,
+`askDerivedFromFacts: true`, `activityDerivedFromRecords: true`,
+`chainsVerifiedBeforeDeriving: true`, `recordCommitsToChainHeads: true`,
+`machineCannotCloseItsOwnRecord: true`, `hostileObjectiveWithheld: true`,
+`reEngagementPerformsAnAction: false`, `externalChannelContacted: false`,
+`worldChecked: false`, `hostedVerified: false`, `modelCalls: 0`. The release
+gate records it as `a-quiet-mandate-is-noticed-and-a-human-is-asked-about-it`.
+
+What this does not close: the scope is a caller-supplied label and not an
+authenticated person; the watcher reads the record and not the world, so it
+can be right about the log and wrong about the cause; a quiet window is a
+threshold and not a diagnosis, so a mandate that is genuinely working slowly
+is reported the same way as one that is stuck; this is a local rehearsal, one
+SQLite file in one process, with no network partition and no hosted surface;
+the chain is tamper-evident and not tamper-proof; the guard is lexical and
+deterministic rather than a semantic understanding of an attack; and no model
+was called, no hosted candidate was run and no external channel was
+contacted, so a re-engagement record is not a page, not a message and not a
+notification.
