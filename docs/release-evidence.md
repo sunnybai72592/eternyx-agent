@@ -1253,37 +1253,40 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   good as the records behind it; there is no user identity behind it; the
   chain is tamper-evident and not tamper-proof; and no model was called, no
   hosted candidate was run and no external channel was contacted.
-- The promise, the progress and the reason are read on one screen. The
-  mission console assembles the expectation contract, the mission projection
-  and the decision explanation into a single view and writes nothing. The
-  promise shown is the contract's own rendering, verbatim, because a smoother
-  sentence is a weaker claim; the progress and the cost are the projection's,
-  with a missing cost record reported as an absence rather than as a zero; the
-  reason is the explanation's, with every cited sentence carrying the chain
-  entries it came from. A mission with no contract shows the absence of a
-  promise rather than an invented one; a mission that carries two contracts
-  and a mission that was never run are refused rather than guessed at. The
-  chain is verified before the promise is shown, so a broken chain yields
-  nothing at all rather than a screen that argues with itself, and the
-  acceptance proves that against a real tamper. A question the record cannot
-  answer is marked before an answer is offered. `web/missions.html` and
-  `web/missions.js` serve the console at `/missions` under the same content
-  security policy as every other operator page, and
-  `src/mission-console-host.mjs` never creates a store, so the workspace
-  cannot show an empty mission list as if it were the truth.
-  `src/console-acceptance.mjs` measures this rather than the prose: sixteen
-  stages, all passing. Evidence: `missionConsoleExercised: true`,
-  `consoleAssembledFromRecords: true`,
-  `consoleShowsPromiseProgressAndReasonTogether: true`,
-  `consoleRefusesBrokenChain: true`, `consoleNamesWhatItCannotSay: true`,
+- What was said is remembered, and a remembered turn stays a record. The
+  conversational memory is a durable, scoped store of the turns of a
+  conversation, both the operator's and the system's, each recorded with a
+  digest and a place on a hash chain. A remembered turn is content and never an
+  instruction: the guard screens each turn on its own, so one hostile turn
+  does not cost the operator the rest of the conversation, and then screens
+  the survivors as a group, because a directive split across two turns is
+  only visible when the two are read together. A hostile turn is withheld
+  whole — its reason and digest remain and its bytes do not — and if nothing
+  survives, the selection is refused rather than returned empty. A memory
+  confers no authority: the returned context carries `authority: 'none'` and
+  `executionAuthorized: false`, and cannot approve a mandate, widen a budget,
+  resume a suspended run or close an escalation. Two consents gate the two
+  privileged acts, `RECORD_CONVERSATION_TURN` for writing a turn and
+  `USE_REMEMBERED_TURNS_ONCE` for carrying remembered turns into a model.
+  Recall is by meaning, through the same reviewed concept projection the
+  semantic memory uses. The chain is verified before any selection, so a
+  broken chain yields no selection at all, and a turn edited underneath the
+  index is refused with `CONVERSATION_TURN_TAMPERED`.
+  `src/conversation-acceptance.mjs` measures this rather than the prose:
+  sixteen stages, all passing. Evidence: `conversationalMemoryExercised: true`,
+  `recallByMeaning: true`, `selectedTurnsScreened: true`,
+  `hostileTurnWithheldWhole: true`, `memoryConfersAuthority: false`,
   `summaryModelWritten: false`, `worldChecked: false`,
   `externalChannelContacted: false`, `hostedVerified: false`, `modelCalls:
   0`. The release gate records it as
-  `a-console-shows-the-promise-the-progress-and-the-reason-together`.
-  What this does not close: the console reads the record and not the world,
-  so it can be right about the log and wrong about the cause; the promise it
-  shows is a statement of intent and not a guarantee it was met; there is no
-  user identity behind it, so the operator scope is a scope and not a person
-  and every actor named in the record is a label the caller supplied; the
+  `a-conversation-is-remembered-and-a-remembered-turn-stays-a-record`.
+  What this does not close: a remembered turn is only as true as the turn it
+  came from; the scope is a caller-supplied label and not an authenticated
+  person; this is a local rehearsal, one SQLite file in one process, with no
+  network partition and no hosted surface; the memory is not yet carried into
+  a live conversation by the web console; the guard is lexical and
+  deterministic rather than a semantic understanding of an attack; nothing is
+  forgotten, as there is no retention window, expiry or deletion path; the
   chain is tamper-evident and not tamper-proof; and no model was called, no
   hosted candidate was run and no external channel was contacted.
+

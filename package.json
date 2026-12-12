@@ -74,6 +74,7 @@
     "accept:explanation": "node src/explanation-acceptance-cli.mjs run",
     "accept:projection": "node src/projection-acceptance-cli.mjs run",
     "accept:console": "node src/console-acceptance-cli.mjs run",
+    "accept:conversation": "node src/conversation-acceptance-cli.mjs run",
     "hosted:apply:rehearsal": "node scripts/apply-hosted-migration.mjs --target=rehearsal",
     "hosted:apply:supabase": "node scripts/apply-hosted-migration.mjs --target=supabase",
     "hosted:rehearse:managed": "node scripts/apply-hosted-migration.mjs --target=rehearsal --reset",
