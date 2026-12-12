@@ -73,6 +73,7 @@ try {
    ledgerPath:process.env.ETERNYX_COST_LEDGER_PATH?privatePath(process.env.ETERNYX_COST_LEDGER_PATH):null,
    contractPath:process.env.ETERNYX_EXPECTATION_CONTRACT_PATH?privatePath(process.env.ETERNYX_EXPECTATION_CONTRACT_PATH):null,
    chainPath:process.env.ETERNYX_AUDIT_CHAIN_PATH?privatePath(process.env.ETERNYX_AUDIT_CHAIN_PATH):null,
+   reEngagementPath:process.env.ETERNYX_STALE_MANDATE_PATH?privatePath(process.env.ETERNYX_STALE_MANDATE_PATH):null,
    key:controlPlaneKey(),
    scope:{actor:process.env.ETERNYX_SCOPE_ACTOR??'local-operator',tenant:process.env.ETERNYX_SCOPE_TENANT??'local'}
   });

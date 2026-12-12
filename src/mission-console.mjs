@@ -12,6 +12,10 @@ import { openDecisionExplanation, DECISION_EXPLANATION_SCHEMA } from './decision
 //      it cost, and how did it end?              (the mission projection)
 //   3. Why did it do that?                       (the decision explanation)
 //
+// and, when the re-engagement record is connected:
+//
+//   4. What is a human being asked about it?    (the stale mandate record)
+//
 // Reading them separately means three round trips, three shapes and three
 // chances to show half a story. The console is the surface that puts them on
 // one screen, so that the promise, the progress and the reason can be read
@@ -62,6 +66,10 @@ export function openMissionConsole(sources, { mode = 'locked', scope } = {}) {
   if (!hasMethods(sources.ledger, ['state', 'charges'])) deny('INVALID_CONSOLE_SOURCE');
   if (!hasMethods(sources.contracts, ['list', 'get'])) deny('INVALID_CONSOLE_SOURCE');
   if (!hasMethods(sources.chain, ['verify', 'missionEntries'])) deny('INVALID_CONSOLE_SOURCE');
+  // The re-engagement record is an optional source. A console without it can
+  // still show the promise, the progress and the reason, and it says so
+  // rather than pretending that nothing is waiting for a human.
+  if (sources.reengagements !== undefined && sources.reengagements !== null && !hasMethods(sources.reengagements, ['list'])) deny('INVALID_CONSOLE_SOURCE');
 
   const projection = openMissionProjection(sources, { mode: 'local-rehearsal', scope });
   const explanation = openDecisionExplanation(sources.chain, { mode: 'local-rehearsal' });
@@ -87,6 +95,30 @@ export function openMissionConsole(sources, { mode = 'locked', scope } = {}) {
       limits: [...contract.rendering.limits],
       clauses: contract.clauses.length,
       kept: contract.settlement ? contract.settlement.kept : null
+    };
+  }
+
+  // What is waiting for a human about this mission.
+  //
+  // The re-engagement record is read, not written. The console shows the
+  // record the watcher made and says nothing more about it than the record
+  // says, because the record is the only thing here that knows what a human
+  // is being asked.
+  function reEngagementFor(missionId) {
+    if (!sources.reengagements) return null;
+    const open = sources.reengagements.list().filter(record => record && record.mandateId === missionId && record.state !== 'resolved');
+    if (open.length > 1) deny('CONSOLE_AMBIGUOUS');
+    if (open.length === 0) return null;
+    const record = open[0];
+    const facts = record.facts && typeof record.facts === 'object' ? record.facts : {};
+    return {
+      id: record.id,
+      mandateId: record.mandateId,
+      state: record.state,
+      reasons: Array.isArray(facts.reasons) ? facts.reasons : [],
+      quietMs: typeof facts.quietMs === 'number' ? facts.quietMs : null,
+      waitingMs: typeof facts.waitingMs === 'number' ? facts.waitingMs : null,
+      ask: Array.isArray(record.ask) ? record.ask : []
     };
   }
 
@@ -119,6 +151,7 @@ export function openMissionConsole(sources, { mode = 'locked', scope } = {}) {
     if (!promise) unknowns.push('No expectation contract was stated for this mission, so the console cannot show what it was promised.');
     if (trace.decisions.length === 0) unknowns.push('The record holds no decision for this mission, so the console cannot show why anything was done.');
     if (!projected.outcome.promiseChecked) unknowns.push('The contract was never settled, so what the system promised and what it did have not been compared.');
+    if (!sources.reengagements) unknowns.push('No re-engagement record is connected to this console, so it cannot show what is waiting for a human.');
 
     const body = {
       missionId,
@@ -127,9 +160,12 @@ export function openMissionConsole(sources, { mode = 'locked', scope } = {}) {
       cost: projected.cost,
       outcome: projected.outcome,
       decisions: trace.decisions,
+      reEngagement: reEngagementFor(missionId),
       evidence: projected.evidence,
       unknowns,
-      sources: ['expectation-contract', 'mission-projection', 'decision-explanation']
+      sources: sources.reengagements
+        ? ['expectation-contract', 'mission-projection', 'decision-explanation', 'stale-mandate']
+        : ['expectation-contract', 'mission-projection', 'decision-explanation']
     };
     const consoleHash = sha(['mission-console-v1', JSON.stringify(body)].join('\u0000'));
     return Object.freeze({
@@ -162,6 +198,38 @@ export function openMissionConsole(sources, { mode = 'locked', scope } = {}) {
     return sources.runtime.runs(1000).map(run => run.id);
   }
 
+  // Everything a human is being asked, across every mission.
+  //
+  // The console reads the re-engagement records and does not produce them. It
+  // cannot say whether the watcher has run, so when the records are connected
+  // it still names that as something it cannot know.
+  function waiting() {
+    if (!sources.reengagements) {
+      return {
+        connected: false,
+        waiting: [],
+        unknowns: ['No re-engagement record is connected to this console, so it cannot show what is waiting for a human.']
+      };
+    }
+    const records = sources.reengagements.list().filter(record => record && record.state !== 'resolved');
+    return {
+      connected: true,
+      waiting: records.map(record => {
+        const facts = record.facts && typeof record.facts === 'object' ? record.facts : {};
+        return {
+          id: record.id,
+          mandateId: record.mandateId,
+          state: record.state,
+          reasons: Array.isArray(facts.reasons) ? facts.reasons : [],
+          quietMs: typeof facts.quietMs === 'number' ? facts.quietMs : null,
+          waitingMs: typeof facts.waitingMs === 'number' ? facts.waitingMs : null,
+          ask: Array.isArray(record.ask) ? record.ask : []
+        };
+      }),
+      unknowns: ['The console shows the re-engagement records it was given. It cannot show whether the watcher that writes them has run.']
+    };
+  }
+
   function evidence() {
     return {
       missionConsoleExercised: true,
@@ -169,6 +237,7 @@ export function openMissionConsole(sources, { mode = 'locked', scope } = {}) {
       consoleShowsPromiseProgressAndReasonTogether: true,
       consoleRefusesBrokenChain: true,
       consoleNamesWhatItCannotSay: true,
+      consoleSurfacesWhatIsWaitingForAHuman: sources.reengagements !== undefined && sources.reengagements !== null,
       summaryModelWritten: false,
       worldChecked: false,
       userIdentityBehindConsole: false,
@@ -182,6 +251,7 @@ export function openMissionConsole(sources, { mode = 'locked', scope } = {}) {
     view,
     ask,
     missions,
+    waiting,
     evidence,
     schema: MISSION_CONSOLE_SCHEMA,
     refusals: CONSOLE_REFUSALS

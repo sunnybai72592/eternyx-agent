@@ -4,6 +4,7 @@ import { openCostLedger } from './cost-ledger.mjs';
 import { openExpectationContract } from './expectation-contract.mjs';
 import { openAuditChain } from './audit-chain.mjs';
 import { openMissionConsole } from './mission-console.mjs';
+import { openStaleMandateSurface } from './stale-mandate.mjs';
 
 // The mission console host.
 //
@@ -49,6 +50,7 @@ export function openMissionConsoleHost({
   ledgerPath = null,
   contractPath = null,
   chainPath = null,
+  reEngagementPath = null,
   key = null,
   scope = { actor: 'local-operator', tenant: 'local' },
   clock = Date.now
@@ -58,6 +60,11 @@ export function openMissionConsoleHost({
   if (!configured) return { schema: MISSION_CONSOLE_HOST_SCHEMA, console: null, reason: 'MISSION_CONSOLE_NOT_CONFIGURED', close: () => {} };
   if (!Object.values(paths).every(usablePath)) return { schema: MISSION_CONSOLE_HOST_SCHEMA, console: null, reason: 'MISSION_CONSOLE_STORE_MISSING', close: () => {} };
   if (!Buffer.isBuffer(key) || key.length < 32) return { schema: MISSION_CONSOLE_HOST_SCHEMA, console: null, reason: 'MISSION_CONSOLE_STORE_UNREADABLE', close: () => {} };
+  // The re-engagement record is optional. When it is configured it must be
+  // there, exactly like the other stores: the host never creates a store, and
+  // it never opens a half-written one.
+  if (reEngagementPath !== null && (typeof reEngagementPath !== 'string' || reEngagementPath.length === 0)) return { schema: MISSION_CONSOLE_HOST_SCHEMA, console: null, reason: 'MISSION_CONSOLE_NOT_CONFIGURED', close: () => {} };
+  if (reEngagementPath !== null && !usablePath(reEngagementPath)) return { schema: MISSION_CONSOLE_HOST_SCHEMA, console: null, reason: 'MISSION_CONSOLE_STORE_MISSING', close: () => {} };
 
   const opened = [];
   try {
@@ -69,7 +76,14 @@ export function openMissionConsoleHost({
     opened.push(contracts);
     const chain = openAuditChain(chainPath, { key, clock });
     opened.push(chain);
-    const console = openMissionConsole({ runtime, ledger, contracts, chain }, { mode: 'local-rehearsal', scope });
+    // The console reads the re-engagement records; it never watches for
+    // them. The watcher is a separate thing with its own verified sources,
+    // and a console that watched would be a console that could write.
+    const reengagements = reEngagementPath === null
+      ? null
+      : openStaleMandateSurface(reEngagementPath, { mode: 'local-rehearsal', scope, clock });
+    if (reengagements) opened.push(reengagements);
+    const console = openMissionConsole({ runtime, ledger, contracts, chain, reengagements }, { mode: 'local-rehearsal', scope });
     return {
       schema: MISSION_CONSOLE_HOST_SCHEMA,
       console,

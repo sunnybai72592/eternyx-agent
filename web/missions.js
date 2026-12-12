@@ -31,6 +31,8 @@ function clearScreen(){
  show('answer','No mission selected.');
  show('evidence','No mission selected.');
  show('facts','No mission selected.');
+ show('re-engagement','No mission selected.');
+ $('waiting').replaceChildren(Object.assign(document.createElement('li'),{textContent:'No mission selected.'}));
  $('unknowns').replaceChildren(Object.assign(document.createElement('li'),{textContent:'No mission selected.'}));
  $('decision-select').replaceChildren(Object.assign(document.createElement('option'),{value:'',textContent:'No decision selected'}));
 }
@@ -65,6 +67,33 @@ function renderUnknowns(unknowns){
  if(!unknowns.length){list.append(Object.assign(document.createElement('li'),{textContent:'The console names no unknown for this mission.'}));return;}
  for(const unknown of unknowns)list.append(Object.assign(document.createElement('li'),{textContent:unknown}));
 }
+function renderReEngagement(reEngagement){
+ if(!reEngagement){show('re-engagement','Nothing is waiting for a human about this mission, on the records this console was given.');return;}
+ show('re-engagement',[reEngagement.mandateId+' \u00b7 '+(reEngagement.reasons&&reEngagement.reasons.length?reEngagement.reasons.join(', '):'no reason recorded'),reEngagement.ask&&reEngagement.ask.length?reEngagement.ask.join('\n'):'The record carries no ask.'].join('\n'));
+}
+function renderWaiting(report){
+ const list=$('waiting');
+ list.replaceChildren();
+ if(!report||report.connected!==true){
+  const reason=report&&report.unknowns&&report.unknowns.length?report.unknowns[0]:'No re-engagement record is connected to this console.';
+  list.append(Object.assign(document.createElement('li'),{textContent:reason}));
+  return;
+ }
+ if(!report.waiting.length){
+  list.append(Object.assign(document.createElement('li'),{textContent:'No re-engagement is open.'}));
+  return;
+ }
+ for(const item of report.waiting){
+  list.append(Object.assign(document.createElement('li'),{textContent:item.mandateId+' \u00b7 '+(item.ask&&item.ask.length?item.ask.join(' '):'no ask recorded')}));
+ }
+}
+async function loadWaiting(){
+ try{
+  renderWaiting(await post('/api/re-engagements',{}));
+ }catch(error){
+  renderWaiting({connected:false,unknowns:[error.message+'. The console refused rather than showing half an answer.']});
+ }
+}
 function renderView(next){
  view=next;
  renderPromise(next.promise);
@@ -73,6 +102,7 @@ function renderView(next){
  renderOutcome(next.outcome);
  renderDecisions(next.decisions);
  renderUnknowns(next.unknowns);
+ renderReEngagement(next.reEngagement);
  show('evidence',['Audit chain valid: '+(next.evidence.chain.valid?'yes':'no'),'Chain entries: '+next.evidence.chain.entries,'Entries for this mission: '+next.evidence.chain.missionEntries,'Runtime state: '+next.evidence.runtime.state,'Contract state: '+(next.evidence.contract?next.evidence.contract.state:'none'),'Ledger state: '+(next.evidence.ledger?next.evidence.ledger.state:'none'),'Console hash: '+next.consoleHash,'Derived from: '+next.derivedFrom].join('\n'));
  show('facts',next.facts.map(fact=>fact.label+': '+fact.value+' · source '+fact.source+' · evidence '+fact.evidence).join('\n'));
 }
@@ -88,6 +118,7 @@ async function refreshMissions(){
  }
  if(result.missions.includes(previous))select.value=previous;
  show('console-status',result.missions.length+' mission(s) in the local runtime records.');
+ await loadWaiting();
  return result.missions;
 }
 async function loadMission(missionId){
@@ -133,6 +164,6 @@ try{
  token=session.token;
  enabled=session.missionsEnabled===true;
  if(!enabled){show('console-status','The mission console is not configured. Set the runtime, ledger, contract and audit chain paths and the audit chain key before launching the workspace.');}
- else{const missions=await refreshMissions();if(missions.length)await loadMission(missions[0]);else show('console-status','No missions in the local runtime records.');}
+ else{const missions=await refreshMissions();if(missions.length)await loadMission(missions[0]);else show('console-status','No missions in the local runtime records.');await loadWaiting();}
 }catch{token=null;show('console-status','Local runtime unavailable.');}
 controls();
