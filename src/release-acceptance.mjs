@@ -2849,7 +2849,7 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      assert.match(scheduleCli,/What this does not close/);
      const workflow=readFileSync(join(root,'.github','workflows','nightly-assurance.yml'),'utf8');
      assert.match(workflow,/schedule:/);
-     assert.match(workflow,/nightly-assurance-cli\.mjs/);
+     assert.match(workflow,/assurance-schedule-cli\.mjs/);
      const registryDoc=readFileSync(join(root,'docs','assurance-registry.md'),'utf8');
      assert.match(registryDoc,/What this does not close/);
      const honestyDoc=readFileSync(join(root,'docs','honesty-ledger.md'),'utf8');

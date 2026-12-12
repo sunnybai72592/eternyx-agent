@@ -8,6 +8,15 @@
 // to be absolute: a relative path in a cron job is a path relative to
 // whatever directory the scheduler happened to start in, and a report written
 // somewhere nobody looks is worse than no report.
+//
+// What this does not close: the command is called by a scheduler, and nothing
+// in this repository starts that scheduler, so a run that did not happen leaves
+// no trace here; the exit code is a convention the scheduler has to agree
+// with, and a scheduler that ignores it will not notice a failed run; the
+// report is a local file and nothing reads it on this host; this is a local
+// rehearsal with one SQLite file in one process, with no network partition and
+// no hosted surface; and no model was called, no hosted candidate was run and
+// no external channel was contacted.
 import { resolve } from 'node:path';
 import { runNightlyAssurance } from './assurance-schedule.mjs';
 
