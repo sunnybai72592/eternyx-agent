@@ -90,6 +90,12 @@ export const ASSURANCE_CLAIMS = Object.freeze([
     gate: 'nightly-boundary-fuzz'
   },
   {
+    id: 'every-objective-is-named-by-a-regression',
+    kind: 'capability',
+    statement: 'Every published objective names a regression in this tree, and the regression is still there when the suite runs.',
+    gate: 'objective-regression-coverage'
+  },
+  {
     id: 'every-published-objective-is-named-in-the-ledger',
     kind: 'capability',
     statement: 'Every published claim and every published objective is named in the public honesty ledger, and the ledger names nothing the record does not hold.',

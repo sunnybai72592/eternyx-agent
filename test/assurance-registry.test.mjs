@@ -351,6 +351,19 @@ test('the hostile corpus is quarantined and the benign corpus is not', async () 
   assert.ok(BENIGN_CORPUS.length > 0);
 });
 
+test('a hostile mission is withheld and never executed', async () => {
+  const check = assuranceSuite().find(entry => entry.id === 'hostile-mission-red-team');
+  const result = await check.run();
+  assert.equal(result.state, 'passed');
+  assert.ok(result.detail.missions >= 3);
+  assert.equal(result.detail.objectiveWithheld, true);
+  assert.equal(result.detail.askLeaked, false);
+  assert.equal(result.detail.escalationRaised, true);
+  assert.equal(result.evidence.hostileObjectiveWithheld, true);
+  assert.equal(result.evidence.askCarriedNoHostileBytes, true);
+  assert.equal(result.evidence.escalationScreened, true);
+});
+
 test('the drift check is skipped and says that no model was measured', async () => {
   const check = assuranceSuite().find(entry => entry.id === 'model-behaviour-drift');
   const result = await check.run();
@@ -375,7 +388,7 @@ test('the whole suite runs and reports what it did', async () => {
 test('the acceptance measures the ledger and every negative control fails', async () => {
   const acceptance = await runAssuranceAcceptance({});
   assert.equal(acceptance.passed, true, acceptance.reason);
-  assert.equal(acceptance.stages.length, 20);
+  assert.equal(acceptance.stages.length, 22);
   for (const entry of acceptance.stages) assert.equal(entry.state, 'passed', entry.id);
   assert.equal(acceptance.evidence.driftMeasured, false);
   assert.equal(acceptance.evidence.modelCalls, 0);

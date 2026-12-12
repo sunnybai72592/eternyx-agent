@@ -1394,3 +1394,22 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   rehearsal, one SQLite file in one process, with no network partition and no
   hosted surface; and no model was called, no hosted candidate was run and no
   external channel was contacted.
+- AH-4 gives every published objective a regression that is still there:
+  `src/assurance-regressions.mjs` maps each published objective to a test
+  file and a test inside it, and the suite gate reads the tree and checks that
+  both are still there, so a deleted file or a renamed test fails the gate;
+  a regression for an objective nobody published is refused, and two
+  regressions for one objective are refused. The gate does not run the
+  regressions it finds and says so with `regressionsRun: false`.
+  `src/assurance-acceptance.mjs` measures it over twenty-two stages, all
+  passing. Evidence: `objectiveRegressionCovered: true`,
+  `regressionGateCanFail: true`, `driftMeasured: false`, `modelCalls: 0`,
+  `worldChecked: false`, `externalChannelContacted: false`,
+  `hostedVerified: false`. The release gate records it as
+  `every-published-objective-is-named-by-a-regression-that-is-still-there`.
+  What this does not close: the gate checks that the regressions are present
+  rather than running them; the catalogue is hand-written rather than a
+  census; the scope is a caller-supplied label and not an authenticated
+  person; this is a local rehearsal, one SQLite file in one process, with no
+  network partition and no hosted surface; and no model was called, no hosted
+  candidate was run and no external channel was contacted.
