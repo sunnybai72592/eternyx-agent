@@ -5,9 +5,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openAssuranceLedger, ASSURANCE_SCHEMA, ASSURANCE_CHECK_KINDS, CLAIM_KINDS, CLAIM_STATES, MANUAL_GATE, ASSURANCE_REFUSALS } from '../src/assurance-registry.mjs';
-import { assuranceSuite, HOSTILE_CORPUS, BENIGN_CORPUS } from '../src/assurance-suite.mjs';
+import { assuranceSuite, HOSTILE_CORPUS, BENIGN_CORPUS, publishedLedgerMatchesRecordCheck, PUBLISHED_LEDGER_GATE, REPOSITORY_ROOT } from '../src/assurance-suite.mjs';
 import { assuranceClaims, ASSURANCE_CLAIMS } from '../src/assurance-claims.mjs';
+import { ASSURANCE_OBJECTIVES, assuranceObjectives, assuranceObjectiveClaims } from '../src/assurance-objectives.mjs';
+import { renderHonestyLedger, parseHonestyLedger, HONESTY_PUBLISHER_SCHEMA } from '../src/assurance-publisher.mjs';
 import { runAssuranceAcceptance, acceptAssuranceEndToEnd } from '../src/assurance-acceptance.mjs';
+import { readFileSync } from 'node:fs';
 
 const scope = { actor: 'assurance-operator', tenant: 'local' };
 
@@ -27,12 +30,12 @@ const LIMITATION = { id: 'the-limitation', kind: 'limitation', statement: 'a lim
 const CAPABILITY = { id: 'the-capability', kind: 'capability', statement: 'a capability the gate can prove', gate: 'the-gate' };
 
 // A ledger in a temporary directory.
-async function withLedger(fn, { checks = [], claims = [], clock } = {}) {
+async function withLedger(fn, { checks = [], claims = [], objectives = [], clock } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'eternyx-assurance-test-'));
   const path = join(root, 'assurance.db');
   let ledger = null;
   try {
-    ledger = openAssuranceLedger(path, { mode: 'local-rehearsal', scope, clock, checks, claims });
+    ledger = openAssuranceLedger(path, { mode: 'local-rehearsal', scope, clock, checks, claims, objectives });
     return await fn({ ledger, path, root });
   } finally {
     if (ledger) ledger.close();
@@ -372,7 +375,7 @@ test('the whole suite runs and reports what it did', async () => {
 test('the acceptance measures the ledger and every negative control fails', async () => {
   const acceptance = await runAssuranceAcceptance({});
   assert.equal(acceptance.passed, true, acceptance.reason);
-  assert.equal(acceptance.stages.length, 15);
+  assert.equal(acceptance.stages.length, 18);
   for (const entry of acceptance.stages) assert.equal(entry.state, 'passed', entry.id);
   assert.equal(acceptance.evidence.driftMeasured, false);
   assert.equal(acceptance.evidence.modelCalls, 0);
@@ -394,4 +397,92 @@ test('the registry publishes its schema, its kinds and its refusals', async () =
     assert.ok(ledger.refusals.includes('ASSURANCE_LEDGER_TAMPERED'));
     assert.ok(ASSURANCE_REFUSALS.includes('ASSURANCE_CLAIM_WITHOUT_GATE'));
   }, { checks: [passingCheck()], claims: [] });
+});
+
+test('every published objective names a gate that exists', () => {
+  const ids = new Set(assuranceSuite().map(check => check.id));
+  for (const objective of ASSURANCE_OBJECTIVES) {
+    assert.ok(ids.has(objective.gate), objective.id + ' names a gate that does not exist');
+    assert.equal(typeof objective.statement, 'string');
+    assert.ok(objective.statement.length > 0);
+  }
+});
+
+test('the objective catalogue refuses an objective with no gate', () => {
+  assert.throws(() => assuranceObjectives({ gateIds: ['some-other-gate'] }), /ASSURANCE_OBJECTIVE_WITHOUT_GATE/);
+  assert.equal(assuranceObjectives({ gateIds: [] }).length, ASSURANCE_OBJECTIVES.length);
+});
+
+test('the objectives are published as claims of their own kind', async () => {
+  await withLedger(async ({ ledger }) => {
+    const published = ledger.objectives();
+    assert.equal(published.length, assuranceObjectiveClaims().length);
+    for (const entry of published) assert.equal(entry.kind, 'objective');
+    assert.equal(ledger.ledger().filter(entry => entry.kind === 'objective').length, published.length);
+  }, { checks: assuranceSuite(), claims: assuranceClaims(), objectives: assuranceObjectiveClaims() });
+});
+
+test('an objective with no gate is refused when the ledger opens', async () => {
+  await assert.rejects(
+    withLedger(() => {}, { checks: [passingCheck()], objectives: [{ id: 'orphan-objective', statement: 'an objective with nothing behind it', gate: 'no-such-gate' }] }),
+    /ASSURANCE_CLAIM_WITHOUT_GATE/
+  );
+});
+
+test('an objective is held only while its gate passes', async () => {
+  await withLedger(async ({ ledger }) => {
+    await ledger.run();
+    const entry = ledger.ledger().find(item => item.kind === 'objective');
+    assert.equal(entry.state, 'held');
+  }, { checks: [passingCheck()], objectives: [{ id: 'the-objective', statement: 'an objective the gate keeps holding', gate: 'the-gate' }] });
+  await withLedger(async ({ ledger }) => {
+    await ledger.run();
+    const entry = ledger.ledger().find(item => item.kind === 'objective');
+    assert.equal(entry.state, 'open');
+  }, { checks: [failingCheck()], objectives: [{ id: 'the-objective', statement: 'an objective the gate keeps holding', gate: 'the-gate' }] });
+});
+
+test('the published ledger is rendered and read back', () => {
+  const document = renderHonestyLedger({
+    claims: [{ id: 'the-limitation', kind: 'limitation', statement: 'a limitation the gate can close', gate: 'the-gate', state: 'closed', gateState: 'passed' }],
+    objectives: [{ id: 'the-objective', kind: 'objective', statement: 'an objective the gate keeps holding', gate: 'the-gate', state: 'held', gateState: 'passed' }],
+    gates: [{ id: 'the-gate', kind: 'audit', state: 'passed' }]
+  });
+  assert.ok(document.includes('## What this does not close'));
+  const parsed = parseHonestyLedger(document);
+  assert.equal(parsed.limitations.length, 1);
+  assert.equal(parsed.limitations[0].id, 'the-limitation');
+  assert.equal(parsed.limitations[0].gate, 'the-gate');
+  assert.equal(parsed.objectives.length, 1);
+  assert.equal(parsed.objectives[0].state, 'held');
+  assert.equal(parsed.gates.length, 1);
+});
+
+test('the published ledger in this tree names every claim and every objective', async () => {
+  const document = readFileSync(join(REPOSITORY_ROOT, 'docs', 'honesty-ledger.md'), 'utf8');
+  const result = await publishedLedgerMatchesRecordCheck({ document, gateIds: assuranceSuite().map(check => check.id) }).run();
+  assert.equal(result.state, 'passed', JSON.stringify(result.detail));
+  assert.equal(result.evidence.everyClaimNamed, true);
+  assert.equal(result.evidence.everyObjectiveNamed, true);
+});
+
+test('a hand-edited published ledger is detected', async () => {
+  const document = readFileSync(join(REPOSITORY_ROOT, 'docs', 'honesty-ledger.md'), 'utf8');
+  const check = publishedLedgerMatchesRecordCheck({ document, gateIds: assuranceSuite().map(check => check.id) });
+  const renamed = await check.run.call(null);
+  assert.equal(renamed.state, 'passed');
+  const drifted = await publishedLedgerMatchesRecordCheck({ document: document.replace('| hostile-content-is-quarantined |', '| a-claim-the-record-does-not-hold |'), gateIds: assuranceSuite().map(check => check.id) }).run();
+  assert.equal(drifted.state, 'failed');
+  assert.equal(drifted.detail.missing, 1);
+  assert.equal(drifted.detail.extra, 1);
+  const dropped = await publishedLedgerMatchesRecordCheck({ document: document.split('\n').filter(line => !line.includes('| hostile-content-is-quarantined |')).join('\n'), gateIds: assuranceSuite().map(check => check.id) }).run();
+  assert.equal(dropped.state, 'failed');
+  assert.equal(dropped.detail.missing, 1);
+});
+
+test('the publisher names its schema and carries no wall-clock', () => {
+  assert.equal(HONESTY_PUBLISHER_SCHEMA, 'eternyx-honesty-publisher-v1');
+  const first = renderHonestyLedger({ claims: [], objectives: [], gates: [] });
+  const second = renderHonestyLedger({ claims: [], objectives: [], gates: [] });
+  assert.equal(first, second);
 });

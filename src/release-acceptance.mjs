@@ -2578,7 +2578,7 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       // does not say.
       const assurance=await acceptAssuranceEndToEnd();
       assert.equal(assurance.state,'passed');
-      assert.equal(assurance.acceptance.stages.length,15);
+      assert.equal(assurance.acceptance.stages.length,18);
       for(const stage of assurance.acceptance.stages) assert.equal(stage.state,'passed',stage.id);
       // A claim with no gate is refused.
       const orphan=assurance.acceptance.stages.find(s=>s.id==='a-claim-with-no-gate-is-refused').detail;
@@ -2624,10 +2624,10 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       // The whole suite runs, and the drift check is skipped rather than faked.
       const suite=assurance.acceptance.stages.find(s=>s.id==='the-suite-runs-and-reports-what-it-did').detail;
       assert.equal(suite.skipped,1);
-      assert.equal(suite.checks,5);
+      assert.equal(suite.checks,6);
       // Every published claim names a gate that exists.
       const tied=assurance.acceptance.stages.find(s=>s.id==='every-published-claim-is-tied-to-a-gate').detail;
-      assert.equal(tied.claims,9);
+      assert.equal(tied.claims,11);
       // And the report names what was and was not exercised.
       assert.equal(assurance.acceptance.evidence.assuranceExercised,true);
       assert.equal(assurance.acceptance.evidence.claimTiedToAGate,true);
@@ -2649,6 +2649,52 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       assert.match(honestyDoc,/What this does not close/);
       pass('a-claim-is-published-only-with-the-gate-that-would-close-it',t);
      }
+    t=start();{
+     // An objective is published only with a gate, and the published ledger
+     // cannot drift from the record.
+     //
+     // This block proves the AH-2 additions: an objective with no gate is
+     // refused, every published objective is held only while the gate behind
+     // it runs and passes, the published honesty ledger names every claim and
+     // every objective, and a ledger that was edited by hand is detected.
+     const assurance=await acceptAssuranceEndToEnd();
+     assert.equal(assurance.state,'passed');
+     assert.equal(assurance.acceptance.stages.length,18);
+     for(const stage of assurance.acceptance.stages) assert.equal(stage.state,'passed',stage.id);
+     // An objective with no gate is refused.
+     const orphanObjective=assurance.acceptance.stages.find(s=>s.id==='an-objective-with-no-gate-is-refused').detail;
+     assert.equal(orphanObjective.refusal,'ASSURANCE_CLAIM_WITHOUT_GATE');
+     // Every published objective is tied to a gate that runs, and held by it.
+     const objectives=assurance.acceptance.stages.find(s=>s.id==='every-published-objective-is-tied-to-a-gate-that-runs').detail;
+     assert.equal(objectives.objectives,5);
+     for(const state of objectives.states) assert.equal(state,'held');
+     // The published ledger names the record, and an edit to it is detected.
+     const drift=assurance.acceptance.stages.find(s=>s.id==='the-published-ledger-cannot-drift-from-the-record').detail;
+     assert.equal(drift.honest,'passed');
+     assert.equal(drift.renamed.missing,1);
+     assert.equal(drift.renamed.extra,1);
+     assert.equal(drift.dropped.missing,1);
+     // And the report says what was and was not exercised.
+     assert.equal(assurance.acceptance.evidence.objectiveTiedToAGate,true);
+     assert.equal(assurance.acceptance.evidence.publishedLedgerCompared,true);
+     assert.equal(assurance.acceptance.evidence.publishedLedgerDriftDetected,true);
+     assert.equal(assurance.acceptance.evidence.driftMeasured,false);
+     assert.equal(assurance.acceptance.evidence.scheduleInvokedByThisRepository,false);
+     assert.equal(assurance.acceptance.evidence.modelCalls,0);
+     assert.equal(assurance.acceptance.evidence.worldChecked,false);
+     assert.equal(assurance.acceptance.evidence.externalChannelContacted,false);
+     assert.equal(assurance.acceptance.evidence.hostedVerified,false);
+     const objectivesSource=readFileSync(join(root,'src','assurance-objectives.mjs'),'utf8');
+     assert.match(objectivesSource,/What this does not close/);
+     const publisherSource=readFileSync(join(root,'src','assurance-publisher.mjs'),'utf8');
+     assert.match(publisherSource,/What this does not close/);
+     const objectivesDoc=readFileSync(join(root,'docs','assurance-registry.md'),'utf8');
+     assert.match(objectivesDoc,/What this does not close/);
+     const honestyDoc=readFileSync(join(root,'docs','honesty-ledger.md'),'utf8');
+     assert.match(honestyDoc,/What this does not close/);
+     assert.match(honestyDoc,/## The objectives/);
+     pass('an-objective-is-published-only-with-a-gate-and-the-ledger-matches-the-record',t);
+    }
     t=start();{
      // One mission, one identity, one ledger.
      //

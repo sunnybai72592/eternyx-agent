@@ -1,3 +1,8 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openAssuranceLedger } from './assurance-registry.mjs';
+
 // The honesty ledger publisher.
 //
 // The public honesty ledger is a document, and a document that is written by
@@ -132,6 +137,34 @@ export function renderHonestyLedger({ claims = [], objectives = [], gates = [] }
   lines.push(READING);
   lines.push(LIMITS);
   return lines.join('\n') + '\n';
+}
+
+// Build the document from a real run.
+//
+// The document is rendered from a ledger that actually ran the gates, in a
+// temporary store that is thrown away, so the states in the document are the
+// states the run produced rather than states someone typed.
+//
+// What this does not close: the store is one SQLite file in one process and
+// the run is one run, so the document describes a moment rather than a
+// standing condition; no model was called and no external channel was
+// contacted.
+export async function buildPublishedLedger({ checks = [], claims = [], objectives = [], scope = { actor: 'local-operator', tenant: 'local' } } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'eternyx-honesty-publisher-'));
+  let ledger = null;
+  try {
+    ledger = openAssuranceLedger(join(root, 'ledger.db'), { mode: 'local-rehearsal', scope, checks, claims, objectives });
+    await ledger.run();
+    const entries = ledger.ledger();
+    return renderHonestyLedger({
+      claims: entries.filter(entry => entry.kind !== 'objective'),
+      objectives: entries.filter(entry => entry.kind === 'objective'),
+      gates: ledger.gates()
+    });
+  } finally {
+    if (ledger) ledger.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 }
 
 // Read the document back.

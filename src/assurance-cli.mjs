@@ -1,6 +1,11 @@
 import { openAssuranceLedger, ASSURANCE_SCHEMA, ASSURANCE_REFUSALS, ASSURANCE_CHECK_KINDS, CLAIM_KINDS, CLAIM_STATES, MANUAL_GATE } from './assurance-registry.mjs';
 import { assuranceSuite } from './assurance-suite.mjs';
 import { assuranceClaims } from './assurance-claims.mjs';
+import { assuranceObjectiveClaims } from './assurance-objectives.mjs';
+import { buildPublishedLedger, HONESTY_PUBLISHER_SCHEMA } from './assurance-publisher.mjs';
+import { writeFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 
 // Operator CLI for the assurance registry and the public honesty ledger.
 //
@@ -12,8 +17,10 @@ import { assuranceClaims } from './assurance-claims.mjs';
 //   run       run every registered gate and record the run
 //   ledger    print the published ledger, with the state of every claim
 //   claims    print the claims as they were registered
+//   objectives print the objectives as they were registered
 //   verify    recompute the chain of runs
 //   catalog   print the checks, the claim kinds and the refusals
+//   publish   render docs/honesty-ledger.md from a real run of the suite
 //
 // The path comes from the environment:
 //
@@ -23,7 +30,10 @@ import { assuranceClaims } from './assurance-claims.mjs';
 // repository has to invoke it.
 const deny = code => { throw Error(code); };
 const say = value => console.log(JSON.stringify(value).replace(/[\p{Cf}\p{Zl}\p{Zp}\u007f-\u009f]/gu, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')));
-const usage = 'node src/assurance-cli.mjs run | ledger | claims | verify | catalog';
+const usage = 'node src/assurance-cli.mjs run | ledger | claims | objectives | verify | catalog | publish';
+
+// The root of this repository, which is where the published ledger lives.
+const REPOSITORY_ROOT = fileURLToPath(new URL('../', import.meta.url));
 
 function env(name) {
   const value = process.env[name];
@@ -45,7 +55,8 @@ async function withLedger(fn) {
     mode: 'local-rehearsal',
     scope: scope(),
     checks: assuranceSuite(),
-    claims: assuranceClaims()
+    claims: assuranceClaims(),
+    objectives: assuranceObjectiveClaims()
   });
   try {
     return await fn(ledger);
@@ -76,6 +87,33 @@ async function main(argv) {
     say({ schema: ASSURANCE_SCHEMA, claims });
     return;
   }
+  if (command === 'objectives') {
+    const objectives = await withLedger(ledger => ledger.objectives());
+    say({ schema: ASSURANCE_SCHEMA, objectives });
+    return;
+  }
+  if (command === 'publish') {
+    // The document is rendered twice.
+    //
+    // The first pass writes a document that describes a run in which the
+    // published-ledger check had not yet passed, because the document it
+    // compared against was the previous one. The second pass renders against
+    // the document the first pass wrote, so the states it publishes are the
+    // states of the document that is actually in the tree.
+    const target = join(REPOSITORY_ROOT, 'docs', 'honesty-ledger.md');
+    let document = '';
+    for (let pass = 0; pass < 2; pass += 1) {
+      document = await buildPublishedLedger({
+        checks: assuranceSuite(),
+        claims: assuranceClaims(),
+        objectives: assuranceObjectiveClaims(),
+        scope: scope()
+      });
+      writeFileSync(target, document);
+    }
+    say({ schema: HONESTY_PUBLISHER_SCHEMA, path: target, bytes: document.length });
+    return;
+  }
   if (command === 'verify') {
     const verified = await withLedger(ledger => ledger.verify());
     say({ schema: ASSURANCE_SCHEMA, ...verified });
@@ -87,6 +125,7 @@ async function main(argv) {
     say({
       schema: ASSURANCE_SCHEMA,
       checks,
+      objectives: assuranceObjectiveClaims(),
       checkKinds: ASSURANCE_CHECK_KINDS,
       claimKinds: CLAIM_KINDS,
       claimStates: CLAIM_STATES,
