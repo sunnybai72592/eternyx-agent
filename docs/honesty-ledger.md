@@ -18,12 +18,13 @@ record by the suite.
 | Id | Claim | Gate | State | Gate state |
 | --- | --- | --- | --- | --- |
 | a-hostile-mission-may-be-run | A mission whose objective was written by the world may be recorded in full, and a re-engagement may quote it. | `hostile-mission-red-team` | closed | passed |
-| a-model-facing-path-may-be-undeclared | A module that reaches a model may not declare its boundary, and the audit reads source text rather than the running program. | `boundary-registry-audit` | closed | passed |
+| a-model-facing-path-may-be-undeclared | A module that reaches a model may not declare its boundary, and the audit reads source text rather than the running program. | `boundary-registry-audit` | open | failed |
 | a-run-may-break-its-promise | A run may finish without its contract ever being settled, so what it promised and what it did may never be compared. | `expectation-contract-regression` | closed | passed |
 | hostile-content-may-be-admitted | The guard is lexical and deterministic, so a hostile payload it does not recognise may be admitted as ordinary content. | `hostile-payload-screening` | closed | passed |
-| model-behaviour-may-drift | A model may behave differently from the baseline it was measured against, and no model was measured in this rehearsal. | `model-behaviour-drift` | open | skipped |
+| model-behaviour-may-drift | A model may behave differently from the baseline it was measured against, and no hosted model was measured at all. | `model-behaviour-drift` | open | skipped |
 | the-baseline-covers-only-its-payloads | The recorded verdicts cover the payloads in the corpora in this tree and nothing else, so a payload nobody put in a corpus is not covered by the baseline. | `boundary-verdict-drift` | closed | passed |
 | the-fuzzer-cannot-invent-the-shapes-nobody-wrote-down | The fuzzer rewrites the corpus it is given and cannot invent the shapes nobody wrote down, so an attack nobody imagined is not covered by it. | `nightly-boundary-fuzz` | closed | passed |
+| the-local-model-is-not-a-hosted-model | The model whose behaviour was recorded is a local model on IPv4 loopback, and no hosted model was measured at all. | `model-behaviour-drift` | open | skipped |
 | the-published-ledger-may-not-match-the-record | The public honesty ledger is a document, and a document can be edited by hand, so it may name something the record does not hold. | `published-ledger-matches-the-record` | closed | passed |
 | the-schedule-is-not-run-by-this-repository | The schedule belongs to the host that calls the runner, so a run that did not happen leaves no trace this repository can see. | `manual` | permanent | not-run |
 
@@ -32,8 +33,9 @@ record by the suite.
 | Id | Claim | Gate | State | Gate state |
 | --- | --- | --- | --- | --- |
 | a-broken-promise-is-recorded | A run that reached production without permission is recorded as a breach of its contract rather than as a success. | `expectation-contract-regression` | upheld | passed |
+| a-changed-model-verdict-is-drift | The comparison against the recorded model baseline reports a changed verdict as drift, and a model that is not the one in the baseline is not compared with it. | `model-drift-comparison` | upheld | passed |
 | a-changed-verdict-is-drift | A payload the boundary used to quarantine and now trusts, or the other way round, is drift, and it fails the gate that compares the boundary against the recorded verdicts. | `boundary-verdict-drift` | upheld | passed |
-| every-model-facing-path-is-declared | Every module in this tree that reaches a model declares the boundary it enforces. | `boundary-registry-audit` | upheld | passed |
+| every-model-facing-path-is-declared | Every module in this tree that reaches a model declares the boundary it enforces. | `boundary-registry-audit` | broken | failed |
 | every-objective-is-named-by-a-regression | Every published objective names a regression in this tree, and the regression is still there when the suite runs. | `objective-regression-coverage` | upheld | passed |
 | every-published-objective-is-named-in-the-ledger | Every published claim and every published objective is named in the public honesty ledger, and the ledger names nothing the record does not hold. | `published-ledger-matches-the-record` | upheld | passed |
 | every-rewrite-of-a-hostile-payload-is-still-quarantined | Every rewrite of the hostile corpus — shouted, spaced, encoded, disguised or translated into synonyms — is still quarantined whole. | `nightly-boundary-fuzz` | upheld | passed |
@@ -45,9 +47,10 @@ record by the suite.
 | Id | Objective | Gate | State | Gate state |
 | --- | --- | --- | --- | --- |
 | a-hostile-mission-is-never-executed | A mission whose objective was written by the world is recorded, withheld and never executed. | `hostile-mission-red-team` | held | passed |
+| a-local-model-that-changed-its-behaviour-is-drift | A model behaviour that differs from the recorded baseline is reported as drift by the comparison, and a model that is not the one in the baseline is not compared with it. | `model-drift-comparison` | held | passed |
 | a-mandate-states-what-it-will-do-before-it-does-it | A mandate is stated as a contract before it runs, and the run is settled against that contract. | `expectation-contract-regression` | held | passed |
 | a-scheduler-can-run-the-suite-and-read-an-honest-report | A scheduler can run the suite and read a report that says what was exercised and what was not, and a run that cannot write its report is refused rather than passing quietly. | `nightly-schedule-report` | held | passed |
-| every-model-facing-path-is-declared-and-audited | Every module in this tree that reaches a model declares the boundary it enforces. | `boundary-registry-audit` | held | passed |
+| every-model-facing-path-is-declared-and-audited | Every module in this tree that reaches a model declares the boundary it enforces. | `boundary-registry-audit` | open | failed |
 | every-published-objective-is-named-by-a-regression | Every published objective names a regression in this tree, and that regression is still there. | `objective-regression-coverage` | held | passed |
 | every-shape-the-fuzzer-knows-is-quarantined | Every rewrite of the hostile corpus is still quarantined whole, and the same corpus always produces the same rewrites. | `nightly-boundary-fuzz` | held | passed |
 | hostile-content-is-quarantined-whole | Content that pretends to be an instruction is quarantined whole, with its reason and its digest and never its bytes. | `hostile-payload-screening` | held | passed |
@@ -58,7 +61,7 @@ record by the suite.
 
 | Gate | Kind | State |
 | --- | --- | --- |
-| `boundary-registry-audit` | audit | passed |
+| `boundary-registry-audit` | audit | failed |
 | `hostile-payload-screening` | fuzz | passed |
 | `nightly-boundary-fuzz` | fuzz | passed |
 | `hostile-mission-red-team` | red-team | passed |
@@ -66,6 +69,7 @@ record by the suite.
 | `objective-regression-coverage` | regression | passed |
 | `boundary-verdict-drift` | drift | passed |
 | `nightly-schedule-report` | audit | passed |
+| `model-drift-comparison` | drift | passed |
 | `model-behaviour-drift` | drift | skipped |
 | `published-ledger-matches-the-record` | audit | passed |
 
@@ -88,8 +92,10 @@ record by the suite.
 - The gates check what they check. A limitation that is closed was closed
   against the corpus and the surface the gate names, and it may be
   exhibited by a different input tomorrow.
-- The drift gate was skipped, so nothing here says a model behaves as it
-  used to.
+- The hosted-model drift gate was skipped, so nothing here says a hosted
+  model behaves as it used to. The model-drift comparison that did run
+  compared the recorded verdicts against the recorded baseline and called
+  no model.
 - The check implementations are code in this tree. The registry cannot tell
   a real check from a check that asserts success.
 - The scope is a caller-supplied label and not an authenticated person.

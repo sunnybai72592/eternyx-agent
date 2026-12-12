@@ -77,6 +77,11 @@ export const ASSURANCE_REGRESSIONS = Object.freeze([
     test: 'the nightly runner writes an honest report'
   },
   {
+    objective: 'a-local-model-that-changed-its-behaviour-is-drift',
+    file: 'test/assurance-model-drift.test.mjs',
+    test: 'a changed model verdict against the recorded baseline is drift'
+  },
+  {
     objective: 'every-published-objective-is-named-by-a-regression',
     file: 'test/assurance-regressions.test.mjs',
     test: 'every published objective names a regression that exists'

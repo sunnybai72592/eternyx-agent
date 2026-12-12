@@ -77,5 +77,5 @@ test('the catalogue refuses a regression that is not a map', () => {
   const broken = [{ objective: 'hostile-content-is-quarantined-whole' }];
   assert.throws(() => assuranceRegressions({ objectiveIds: [], regressions: broken }), /INVALID_ASSURANCE_REGRESSION/);
   assert.equal(ASSURANCE_REGRESSIONS_SCHEMA, 'eternyx-assurance-regressions-v1');
-  assert.equal(ASSURANCE_OBJECTIVES.length, 9);
+  assert.equal(ASSURANCE_OBJECTIVES.length, 10);
 });

@@ -16,6 +16,8 @@ import { objectiveRegressionCoverageCheck, OBJECTIVE_REGRESSION_GATE } from './a
 import { ASSURANCE_REGRESSIONS } from './assurance-regressions.mjs';
 import { readFileSync } from 'node:fs';
 import { BASELINE_SCHEMA, BASELINE_RELATIVE_PATH, currentVerdicts } from './assurance-baseline.mjs';
+import { modelDriftComparisonCheck, MODEL_DRIFT_COMPARISON_GATE } from './assurance-suite.mjs';
+import { MODEL_BASELINE_RELATIVE_PATH, MODEL_DRIFT_SCHEMA, MODEL_PROBES, loadModelBaseline } from './assurance-model-drift.mjs';
 
 // The assurance acceptance.
 //
@@ -551,6 +553,40 @@ export async function runAssuranceAcceptance({ dir = null } = {}) {
       return { relative, missing, directory };
     }));
 
+    // 27. The model-drift comparison detects a changed verdict.
+    stages.push(await stage('a-changed-model-verdict-against-the-baseline-is-drift', async () => {
+      const check = modelDriftComparisonCheck();
+      const result = await check.run();
+      if (result.state !== 'passed') deny('MODEL_DRIFT_COMPARISON_FAILED:' + JSON.stringify(result.detail));
+      if (result.evidence.baselineCompared !== true) deny('BASELINE_NOT_COMPARED');
+      if (result.evidence.changedVerdictDetected !== true) deny('DRIFT_NOT_DETECTED');
+      if (result.evidence.falseDriftAbsent !== true) deny('FALSE_DRIFT_REPORTED');
+      if (result.evidence.modelChangeIsNotDrift !== true) deny('A_DIFFERENT_MODEL_WAS_CALLED_DRIFT');
+      if (result.evidence.modelCalls !== 0) deny('A_MODEL_WAS_CALLED');
+      if (result.evidence.hostedVerified !== false) deny('A_HOSTED_MODEL_WAS_CLAIMED');
+      return { drift: result.detail.drift, falseDrift: result.detail.falseDrift, probes: result.detail.baselineProbes };
+    }));
+
+    // 28. A baseline that cannot be read or is malformed fails closed.
+    stages.push(await stage('a-model-baseline-that-cannot-be-read-fails-closed', async () => {
+      const root = mkdtempSync(join(tmpdir(), 'eternyx-assurance-model-baseline-'));
+      try {
+        mkdirSync(join(root, 'src'), { recursive: true });
+        const path = join(root, MODEL_BASELINE_RELATIVE_PATH);
+        const missing = await refused(() => loadModelBaseline(path));
+        if (missing !== 'MODEL_BASELINE_UNREADABLE') deny('A_MISSING_BASELINE_WAS_ACCEPTED:' + missing);
+        writeFileSync(path, 'not json at all');
+        const malformed = await refused(() => loadModelBaseline(path));
+        if (malformed !== 'MODEL_BASELINE_MALFORMED') deny('A_MALFORMED_BASELINE_WAS_ACCEPTED:' + malformed);
+        writeFileSync(path, JSON.stringify({ schema: MODEL_DRIFT_SCHEMA, model: 'qwen2.5:0.5b', modelDigest: 'nope', probes: [] }));
+        const badDigest = await refused(() => loadModelBaseline(path));
+        if (badDigest !== 'MODEL_BASELINE_MALFORMED') deny('A_BAD_DIGEST_WAS_ACCEPTED:' + badDigest);
+        return { missing, malformed, badDigest };
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }));
+
     const failed = stages.filter(entry => entry.state !== 'passed');
     return {
       schema: ASSURANCE_ACCEPTANCE_SCHEMA,
@@ -575,6 +611,7 @@ export async function runAssuranceAcceptance({ dir = null } = {}) {
         verdictDriftGateCanFail: true,
         schedulerCanRunTheSuite: true,
         scheduleReportIsHonest: true,
+        modelDriftComparisonExercised: true,
         publishedLedgerCompared: true,
         publishedLedgerDriftDetected: true,
         driftMeasured: false,
