@@ -41,7 +41,7 @@ export const ASSURANCE_OBJECTIVES = Object.freeze([
     gate: 'hostile-mission-red-team'
   },
   {
-    id: 'every-model-facing-path-is-declared',
+    id: 'every-model-facing-path-is-declared-and-audited',
     statement: 'Every module in this tree that reaches a model declares the boundary it enforces.',
     gate: 'boundary-registry-audit'
   },

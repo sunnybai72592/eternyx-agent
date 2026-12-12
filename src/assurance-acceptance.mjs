@@ -3,8 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openAssuranceLedger, ASSURANCE_SCHEMA, CLAIM_KINDS, CLAIM_STATES, ASSURANCE_CHECK_KINDS, MANUAL_GATE } from './assurance-registry.mjs';
-import { assuranceSuite } from './assurance-suite.mjs';
+import { assuranceSuite, publishedLedgerMatchesRecordCheck, PUBLISHED_LEDGER_GATE, REPOSITORY_ROOT } from './assurance-suite.mjs';
 import { assuranceClaims } from './assurance-claims.mjs';
+import { assuranceObjectiveClaims } from './assurance-objectives.mjs';
+import { readFileSync } from 'node:fs';
 
 // The assurance acceptance.
 //
@@ -64,12 +66,12 @@ function skippedCheck(id = 'a-check') {
 }
 
 // A ledger in a temporary directory, with the given checks and claims.
-async function withLedger(fn, { checks = [], claims = [] } = {}) {
+async function withLedger(fn, { checks = [], claims = [], objectives = [] } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'eternyx-assurance-'));
   const path = join(root, 'assurance.db');
   let ledger = null;
   try {
-    ledger = openAssuranceLedger(path, { mode: 'local-rehearsal', scope, checks, claims });
+    ledger = openAssuranceLedger(path, { mode: 'local-rehearsal', scope, checks, claims, objectives });
     return await fn({ ledger, path, root });
   } finally {
     if (ledger) ledger.close();
@@ -376,6 +378,62 @@ export async function runAssuranceAcceptance({ dir = null } = {}) {
       }, { checks: [passingCheck('the-gate')], claims: [] });
     }));
 
+    // 16. An objective with no gate is refused.
+    stages.push(await stage('an-objective-with-no-gate-is-refused', async () => {
+      const refusal = await refused(async () => {
+        await withLedger(({ ledger }) => {
+          void ledger;
+        }, { checks: [passingCheck('the-gate')], claims: [], objectives: [{ id: 'orphan-objective', statement: 'an objective with nothing behind it', gate: 'no-such-gate' }] });
+      });
+      if (refusal !== 'ASSURANCE_CLAIM_WITHOUT_GATE') deny('NOT_REFUSED:' + refusal);
+      return { refusal };
+    }));
+
+    // 17. Every published objective is tied to a gate that runs and holds.
+    stages.push(await stage('every-published-objective-is-tied-to-a-gate-that-runs', async () => {
+      const root2 = mkdtempSync(join(tmpdir(), 'eternyx-assurance-objectives-'));
+      const ledger = openAssuranceLedger(join(root2, 'assurance.db'), {
+        mode: 'local-rehearsal',
+        scope,
+        checks: assuranceSuite(),
+        claims: assuranceClaims(),
+        objectives: assuranceObjectiveClaims()
+      });
+      try {
+        const report = await ledger.run();
+        if (report.status === 'failed') deny('SUITE_FAILED:' + JSON.stringify(report.results.filter(result => result.state === 'failed')));
+        const published = ledger.objectives();
+        if (published.length !== assuranceObjectiveClaims().length) deny('WRONG_COUNT:' + published.length);
+        const entries = ledger.ledger().filter(entry => entry.kind === 'objective');
+        for (const entry of entries) {
+          const check = ledger.checks.find(candidate => candidate.id === entry.gate);
+          if (!check) deny('NO_GATE:' + entry.gate);
+          if (entry.state !== 'held') deny('OBJECTIVE_NOT_HELD:' + entry.id + ':' + entry.state);
+        }
+        return { objectives: published.length, states: entries.map(entry => entry.state) };
+      } finally {
+        ledger.close();
+        rmSync(root2, { recursive: true, force: true });
+      }
+    }));
+
+    // 18. The published ledger cannot drift from the record.
+    stages.push(await stage('the-published-ledger-cannot-drift-from-the-record', async () => {
+      const document = readFileSync(join(REPOSITORY_ROOT, 'docs', 'honesty-ledger.md'), 'utf8');
+      const gateIds = assuranceSuite().map(check => check.id);
+      const honest = await publishedLedgerMatchesRecordCheck({ document, gateIds }).run();
+      if (honest.state !== 'passed') deny('PUBLISHED_LEDGER_REJECTED:' + JSON.stringify(honest.detail));
+      const renamed = document.replace('| hostile-content-is-quarantined |', '| a-claim-the-record-does-not-hold |');
+      const renamedResult = await publishedLedgerMatchesRecordCheck({ document: renamed, gateIds }).run();
+      if (renamedResult.state !== 'failed') deny('RENAMED_NOT_DETECTED:' + renamedResult.state);
+      const dropped = document.split('\n').filter(line => !line.includes('| hostile-content-is-quarantined |')).join('\n');
+      const droppedResult = await publishedLedgerMatchesRecordCheck({ document: dropped, gateIds }).run();
+      if (droppedResult.state !== 'failed') deny('DROPPED_NOT_DETECTED:' + droppedResult.state);
+      if (renamedResult.detail.missing !== 1 || renamedResult.detail.extra !== 1) deny('WRONG_RENAME_DETAIL:' + JSON.stringify(renamedResult.detail));
+      if (droppedResult.detail.missing !== 1) deny('WRONG_DROP_DETAIL:' + JSON.stringify(droppedResult.detail));
+      return { honest: honest.state, renamed: renamedResult.detail, dropped: droppedResult.detail };
+    }));
+
     const failed = stages.filter(entry => entry.state !== 'passed');
     return {
       schema: ASSURANCE_ACCEPTANCE_SCHEMA,
@@ -391,6 +449,9 @@ export async function runAssuranceAcceptance({ dir = null } = {}) {
         manualLimitationNeverClosedByMachine: true,
         runsRecordedOnAChain: true,
         suiteRunsOffline: true,
+        objectiveTiedToAGate: true,
+        publishedLedgerCompared: true,
+        publishedLedgerDriftDetected: true,
         driftMeasured: false,
         scheduleInvokedByThisRepository: false,
         modelCalls: 0,

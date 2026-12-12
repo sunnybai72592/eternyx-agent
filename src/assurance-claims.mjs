@@ -54,6 +54,12 @@ export const ASSURANCE_CLAIMS = Object.freeze([
     procedure: 'A scheduler outside this repository invokes node src/assurance-cli.mjs run and keeps the resulting report. Nothing in this tree can start that.'
   },
   {
+    id: 'the-published-ledger-may-not-match-the-record',
+    kind: 'limitation',
+    statement: 'The public honesty ledger is a document, and a document can be edited by hand, so it may name something the record does not hold.',
+    gate: 'published-ledger-matches-the-record'
+  },
+  {
     id: 'hostile-content-is-quarantined',
     kind: 'capability',
     statement: 'Content that pretends to be an instruction is quarantined whole, with its reason and its digest and never its bytes.',
@@ -70,6 +76,12 @@ export const ASSURANCE_CLAIMS = Object.freeze([
     kind: 'capability',
     statement: 'Every module in this tree that reaches a model declares the boundary it enforces.',
     gate: 'boundary-registry-audit'
+  },
+  {
+    id: 'every-published-objective-is-named-in-the-ledger',
+    kind: 'capability',
+    statement: 'Every published claim and every published objective is named in the public honesty ledger, and the ledger names nothing the record does not hold.',
+    gate: 'published-ledger-matches-the-record'
   }
 ]);
 

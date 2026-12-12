@@ -2082,3 +2082,43 @@ a model behaves as it used to; this is a local rehearsal, one SQLite file in
 one process, with no network partition and no hosted surface; the chain is
 tamper-evident and not tamper-proof; and no model was called, no hosted
 candidate was run and no external channel was contacted.
+
+## The published objectives and the ledger that cannot drift
+
+`src/assurance-objectives.mjs` publishes the objectives: five of them, each
+tied to the gate that keeps it holding. The catalogue is checked against the
+suite, so an objective that names a gate nobody wrote is refused rather than
+published, and the registry refuses it again when it opens. An objective is
+held only by a gate that ran and passed: an unrun gate leaves it unproven and
+a failed gate leaves it open, so a published goal is never claimed on the
+strength of a check that did not run.
+
+`src/assurance-publisher.mjs` renders `docs/honesty-ledger.md` from the
+record. The rendering carries no timestamp and no wall-clock, so the same
+record always produces the same document. `npm run publish:ledger` renders
+it twice and writes it after each pass, because the gate that checks the
+document compares it against the document that is in the tree.
+
+The suite now parses that document back and compares it with the record in
+both directions: every published claim and every published objective has to
+be named, with the statement and the gate it actually has, and nothing may be
+named that the record does not hold. A row edited by hand fails the gate, and
+so does a claim added to the code and never published.
+
+`src/assurance-acceptance.mjs` measures this over eighteen stages, all
+passing, and every negative control fails — an objective with no gate is
+refused, every published objective is tied to a gate that runs, and a published
+ledger that was edited by hand is detected. Evidence:
+`objectiveTiedToAGate: true`, `publishedLedgerCompared: true`,
+`publishedLedgerDriftDetected: true`, `driftMeasured: false`,
+`modelCalls: 0`, `worldChecked: false`, `externalChannelContacted: false`,
+`hostedVerified: false`. The release gate records it as
+`an-objective-is-published-only-with-a-gate-and-the-ledger-matches-the-record`.
+
+What this does not close: the comparison is against one document in this tree,
+so a ledger published somewhere else is not checked by this repository; the
+objective catalogue is hand-written, so an objective nobody published is not
+covered by it; the scope is a caller-supplied label and not an authenticated
+person; this is a local rehearsal, one SQLite file in one process, with no
+network partition and no hosted surface; and no model was called, no hosted
+candidate was run and no external channel was contacted.

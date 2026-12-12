@@ -1351,3 +1351,24 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   with no network partition and no hosted surface; the chain is
   tamper-evident and not tamper-proof; and no model was called, no hosted
   candidate was run and no external channel was contacted.
+- AH-2 publishes the objectives and the ledger that cannot drift:
+  `src/assurance-objectives.mjs` publishes five objectives, each tied to the
+  gate that keeps it holding, and an objective against a gate that does not
+  exist is refused rather than published. `src/assurance-publisher.mjs`
+  renders `docs/honesty-ledger.md` from the record with no timestamp and no
+  wall-clock, and the suite parses that document back and compares it with the
+  record in both directions, so a row edited by hand and a claim added to the
+  code and never published are both detected.
+  `src/assurance-acceptance.mjs` measures it over eighteen stages, all
+  passing. Evidence: `objectiveTiedToAGate: true`,
+  `publishedLedgerCompared: true`, `publishedLedgerDriftDetected: true`,
+  `driftMeasured: false`, `modelCalls: 0`, `worldChecked: false`,
+  `externalChannelContacted: false`, `hostedVerified: false`. The release
+  gate records it as
+  `an-objective-is-published-only-with-a-gate-and-the-ledger-matches-the-record`.
+  What this does not close: the comparison is against one document in this
+  tree; the objective catalogue is hand-written rather than a census; the
+  scope is a caller-supplied label and not an authenticated person; this is a
+  local rehearsal, one SQLite file in one process, with no network partition
+  and no hosted surface; and no model was called, no hosted candidate was run
+  and no external channel was contacted.

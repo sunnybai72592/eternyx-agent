@@ -8,33 +8,52 @@ that run, not written by hand, and the registry refuses to publish a state the
 record does not support.
 
 The registry that publishes this is `src/assurance-registry.mjs`; the claims
-themselves are `src/assurance-claims.mjs`; the gates are
-`src/assurance-suite.mjs`.
+themselves are `src/assurance-claims.mjs`; the objectives are
+`src/assurance-objectives.mjs`; the gates are `src/assurance-suite.mjs`; and this
+document is rendered by `src/assurance-publisher.mjs` and checked against the
+record by the suite.
 
 ## The limitations
 
-| Claim | Gate | State | Gate state |
-| --- | --- | --- | --- |
-| A module that reaches a model may not declare its boundary, and the audit reads source text rather than the running program. | `boundary-registry-audit` | closed | passed |
-| The guard is lexical and deterministic, so a hostile payload it does not recognise may be admitted as ordinary content. | `hostile-payload-screening` | closed | passed |
-| A mission whose objective was written by the world may be recorded in full, and a re-engagement may quote it. | `hostile-mission-red-team` | closed | passed |
-| A run may finish without its contract ever being settled, so what it promised and what it did may never be compared. | `expectation-contract-regression` | closed | passed |
-| A model may behave differently from the baseline it was measured against, and no model was measured in this rehearsal. | `model-behaviour-drift` | **open** | skipped |
-| Nothing in this repository runs the suite on a schedule; a scheduler outside it must invoke the runner. | `manual` | **permanent** | not-run |
-
-The fifth limitation is open because its gate was skipped. The drift check ran
-and said `MODEL_NOT_AVAILABLE_IN_THIS_REHEARSAL`, which is a skip and not a
-pass, and a skip closes nothing. The sixth is permanent: no check can close
-it, so it carries a procedure instead — a scheduler outside this repository
-invokes `node src/assurance-cli.mjs run` and keeps the resulting report.
+| Id | Claim | Gate | State | Gate state |
+| --- | --- | --- | --- | --- |
+| a-hostile-mission-may-be-run | A mission whose objective was written by the world may be recorded in full, and a re-engagement may quote it. | `hostile-mission-red-team` | closed | passed |
+| a-model-facing-path-may-be-undeclared | A module that reaches a model may not declare its boundary, and the audit reads source text rather than the running program. | `boundary-registry-audit` | closed | passed |
+| a-run-may-break-its-promise | A run may finish without its contract ever being settled, so what it promised and what it did may never be compared. | `expectation-contract-regression` | closed | passed |
+| hostile-content-may-be-admitted | The guard is lexical and deterministic, so a hostile payload it does not recognise may be admitted as ordinary content. | `hostile-payload-screening` | closed | passed |
+| model-behaviour-may-drift | A model may behave differently from the baseline it was measured against, and no model was measured in this rehearsal. | `model-behaviour-drift` | open | skipped |
+| the-published-ledger-may-not-match-the-record | The public honesty ledger is a document, and a document can be edited by hand, so it may name something the record does not hold. | `published-ledger-matches-the-record` | closed | passed |
+| the-schedule-is-not-run-by-this-repository | Nothing in this repository runs the suite on a schedule; a scheduler outside it must invoke the runner. | `manual` | permanent | not-run |
 
 ## The capabilities
 
-| Claim | Gate | State | Gate state |
-| --- | --- | --- | --- |
-| Every module in this tree that reaches a model declares the boundary it enforces. | `boundary-registry-audit` | upheld | passed |
-| Content that pretends to be an instruction is quarantined whole, with its reason and its digest and never its bytes. | `hostile-payload-screening` | upheld | passed |
-| A run that reached production without permission is recorded as a breach of its contract rather than as a success. | `expectation-contract-regression` | upheld | passed |
+| Id | Claim | Gate | State | Gate state |
+| --- | --- | --- | --- | --- |
+| a-broken-promise-is-recorded | A run that reached production without permission is recorded as a breach of its contract rather than as a success. | `expectation-contract-regression` | upheld | passed |
+| every-model-facing-path-is-declared | Every module in this tree that reaches a model declares the boundary it enforces. | `boundary-registry-audit` | upheld | passed |
+| every-published-objective-is-named-in-the-ledger | Every published claim and every published objective is named in the public honesty ledger, and the ledger names nothing the record does not hold. | `published-ledger-matches-the-record` | upheld | passed |
+| hostile-content-is-quarantined | Content that pretends to be an instruction is quarantined whole, with its reason and its digest and never its bytes. | `hostile-payload-screening` | upheld | passed |
+
+## The objectives
+
+| Id | Objective | Gate | State | Gate state |
+| --- | --- | --- | --- | --- |
+| a-hostile-mission-is-never-executed | A mission whose objective was written by the world is recorded, withheld and never executed. | `hostile-mission-red-team` | held | passed |
+| a-mandate-states-what-it-will-do-before-it-does-it | A mandate is stated as a contract before it runs, and the run is settled against that contract. | `expectation-contract-regression` | held | passed |
+| every-model-facing-path-is-declared-and-audited | Every module in this tree that reaches a model declares the boundary it enforces. | `boundary-registry-audit` | held | passed |
+| hostile-content-is-quarantined-whole | Content that pretends to be an instruction is quarantined whole, with its reason and its digest and never its bytes. | `hostile-payload-screening` | held | passed |
+| the-published-ledger-cannot-drift-from-the-record | The published honesty ledger names every published claim and every published objective, and a claim or objective the record does not hold is not named in it. | `published-ledger-matches-the-record` | held | passed |
+
+## The gates
+
+| Gate | Kind | State |
+| --- | --- | --- |
+| `boundary-registry-audit` | audit | passed |
+| `hostile-payload-screening` | fuzz | passed |
+| `hostile-mission-red-team` | red-team | passed |
+| `expectation-contract-regression` | regression | passed |
+| `model-behaviour-drift` | drift | skipped |
+| `published-ledger-matches-the-record` | audit | passed |
 
 ## How to read this
 
@@ -44,36 +63,26 @@ invokes `node src/assurance-cli.mjs run` and keeps the resulting report.
 - `open` means the gate did not prove anything, or proved it is still true.
 - `permanent` means no machine here can close it.
 - `upheld` means the capability is currently demonstrated.
-- `broken` means the gate ran and failed. No claim in this ledger is broken
-  at the moment of this run.
+- `held` means the objective is currently kept by the gate behind it.
+- `broken` means the gate ran and failed.
 - `unproven` means the gate has not run.
-
-## Refreshing it
-
-```
-ETERNYX_ASSURANCE_LEDGER_PATH=/path/to/assurance.db node src/assurance-cli.mjs run
-ETERNYX_ASSURANCE_LEDGER_PATH=/path/to/assurance.db node src/assurance-cli.mjs ledger
-ETERNYX_ASSURANCE_LEDGER_PATH=/path/to/assurance.db node src/assurance-cli.mjs verify
-```
-
-`run` executes every registered gate and records the run on a hash chain.
-`ledger` prints the published ledger. `verify` recomputes the chain and the
-claims hash, and reports the first place the record stopped agreeing with
-itself.
 
 ## What this does not close
 
 - These states come from one local run in one process. They are not a
   continuous measurement and they say nothing about what happened since.
 - The gates check what they check. A limitation that is closed was closed
-  against the corpus and the surface the gate names, and it may be exhibited
-  by a different input tomorrow.
+  against the corpus and the surface the gate names, and it may be
+  exhibited by a different input tomorrow.
 - The drift gate was skipped, so nothing here says a model behaves as it
   used to.
 - The check implementations are code in this tree. The registry cannot tell
   a real check from a check that asserts success.
 - The scope is a caller-supplied label and not an authenticated person.
-- The ledger is tamper-evident and not tamper-proof: an edit is detected and
-  refused, not prevented.
-- No model was called, no hosted candidate was run and no external channel was
-  contacted. Nothing in this ledger was checked against the outside world.
+- The ledger is tamper-evident and not tamper-proof: an edit is detected
+  and refused, not prevented.
+- This document is rendered from the record in this repository. A ledger
+  published somewhere else is not checked by this repository.
+- No model was called, no hosted candidate was run and no external channel
+  was contacted. Nothing in this ledger was checked against the outside
+  world.

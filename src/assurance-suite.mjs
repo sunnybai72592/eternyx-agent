@@ -15,6 +15,7 @@ import { openStaleMandateSurface, RE_ENGAGEMENT_CONSENT } from './stale-mandate.
 import { assuranceClaims } from './assurance-claims.mjs';
 import { assuranceObjectiveClaims, assuranceObjectives } from './assurance-objectives.mjs';
 import { parseHonestyLedger } from './assurance-publisher.mjs';
+import { MANUAL_GATE } from './assurance-registry.mjs';
 
 // The assurance suite.
 //
@@ -342,13 +343,110 @@ export function modelBehaviourDriftCheck() {
   };
 }
 
+// The published ledger against the record.
+//
+// The document that people read is rendered from the record, but a document
+// that is only ever rendered can still be edited by hand afterwards. So the
+// suite reads the document back and compares it with the record: every
+// published claim and every published objective has to be named, with the
+// statement and the gate it actually has, and nothing may be named that the
+// record does not hold.
+//
+// The document is parsed, not trusted. A row that was edited by hand is a
+// different row, and the difference is what the check reports.
+//
+// What this does not close: the comparison is against one document in this
+// tree, so a ledger published elsewhere is not checked; the record compared
+// against is the catalogue in this tree, while the store that published the
+// states is checked separately by the registry; no model was called, no
+// hosted candidate was run and no external channel was contacted.
+export const PUBLISHED_LEDGER_GATE = 'published-ledger-matches-the-record';
+
+export function publishedLedgerMatchesRecordCheck({ root = REPOSITORY_ROOT, document = null, gateIds = [] } = {}) {
+  return {
+    id: PUBLISHED_LEDGER_GATE,
+    kind: 'audit',
+    description: 'The published honesty ledger names every published claim and every published objective, with the statement and the gate the record holds.',
+    run: async () => {
+      let text = document;
+      if (text === null) {
+        try {
+          text = readFileSync(join(root, 'docs', 'honesty-ledger.md'), 'utf8');
+        } catch (error) {
+          return {
+            state: 'failed',
+            detail: { reason: 'PUBLISHED_LEDGER_UNREADABLE', code: error.code ?? null },
+            evidence: { ledgerCompared: false, ledgerRead: false }
+          };
+        }
+      }
+      if (!text.includes('## What this does not close')) {
+        return { state: 'failed', detail: { reason: 'PUBLISHED_LEDGER_WITHOUT_ITS_LIMITS' }, evidence: { ledgerCompared: false, ledgerRead: true } };
+      }
+      const parsed = parseHonestyLedger(text);
+      const expected = [...assuranceClaims(), ...assuranceObjectiveClaims()];
+      const expectedById = new Map(expected.map(entry => [entry.id, entry]));
+      const published = [...parsed.limitations, ...parsed.capabilities, ...parsed.objectives];
+      const publishedById = new Map(published.map(entry => [entry.id, entry]));
+      const gates = new Set(gateIds);
+      // The manual gate is not a check, but a limitation may name it: it is
+      // the procedure a person follows, and it is published as permanent.
+      const named = new Set(gates);
+      named.add(MANUAL_GATE);
+
+      const missing = [];
+      const drifted = [];
+      const extra = [];
+      const unknownGates = [];
+      for (const entry of expected) {
+        const row = publishedById.get(entry.id);
+        if (!row) { missing.push(entry.id); continue; }
+        if (row.statement !== entry.statement) drifted.push(entry.id + ':statement');
+        if (row.gate !== entry.gate) drifted.push(entry.id + ':gate');
+      }
+      for (const row of published) {
+        if (!expectedById.has(row.id)) extra.push(row.id);
+        if (gates.size > 0 && !named.has(row.gate)) unknownGates.push(row.gate);
+      }
+      for (const gate of parsed.gates) {
+        const id = gate.id.replace(/^`|`$/g, '');
+        if (gates.size > 0 && !named.has(id)) unknownGates.push(id);
+      }
+
+      const passed = missing.length === 0 && drifted.length === 0 && extra.length === 0 && unknownGates.length === 0;
+      return {
+        state: passed ? 'passed' : 'failed',
+        detail: {
+          expected: expected.length,
+          published: published.length,
+          missing: missing.length,
+          drifted: drifted.length,
+          extra: extra.length,
+          unknownGates: unknownGates.length
+        },
+        evidence: {
+          ledgerCompared: true,
+          ledgerRead: true,
+          everyClaimNamed: missing.length === 0,
+          everyObjectiveNamed: missing.length === 0,
+          nothingExtraNamed: extra.length === 0,
+          noStatementDrift: drifted.length === 0,
+          everyNamedGateExists: unknownGates.length === 0
+        }
+      };
+    }
+  };
+}
+
 // The whole suite.
 export function assuranceSuite({ root = REPOSITORY_ROOT } = {}) {
-  return [
+  const checks = [
     boundaryRegistryAuditCheck({ root }),
     hostilePayloadFuzzCheck(),
     hostileMissionRedTeamCheck(),
     expectationContractRegressionCheck(),
     modelBehaviourDriftCheck()
   ];
+  const gateIds = checks.map(check => check.id).concat([PUBLISHED_LEDGER_GATE]);
+  return checks.concat([publishedLedgerMatchesRecordCheck({ root, gateIds })]);
 }

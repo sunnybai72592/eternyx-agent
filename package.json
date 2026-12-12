@@ -27,6 +27,7 @@
     "accept:release-local": "node src/release-acceptance-cli.mjs",
     "accept:stale-mandate": "node src/stale-mandate-acceptance-cli.mjs run",
     "accept:assurance": "node src/assurance-acceptance-cli.mjs run",
+    "publish:ledger": "node src/assurance-cli.mjs publish",
     "accept:recovery": "node src/recovery-drill-cli.mjs",
     "accept:performance": "node src/release-performance-cli.mjs",
     "governance": "node src/governance-cli.mjs",
