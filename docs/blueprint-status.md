@@ -2249,3 +2249,44 @@ not an authenticated person; this is a local rehearsal, one SQLite file in
 one process, with no network partition and no hosted surface; and no model
 was called, no hosted candidate was run and no external channel was
 contacted.
+
+## The nightly schedule
+
+`src/assurance-schedule.mjs` is the part of the schedule a host can call, and
+`src/assurance-schedule-cli.mjs` is it as a command. The runner executes the
+assurance suite in a local rehearsal store and writes a report to an absolute
+path the caller names; the report is written atomically and it is written
+whether the suite passed or failed, because a failing run that leaves nothing
+behind is the failure a scheduler cannot see. A relative, missing or directory
+path is refused with `INVALID_REPORT_PATH` rather than writing a report
+somewhere nobody looks.
+
+The report is honest about what it is. Its evidence says `modelCalls: 0`,
+`externalChannelContacted: false`, `hostedVerified: false`,
+`scheduleInvokedByTheCaller: true` and
+`scheduleInvokedByThisRepository: false`, and it never quotes a payload. The
+suite gate `nightly-schedule-report` proves this without recursing: it runs
+the runner against a single injected check and then checks that the report was
+written, that its evidence is honest, that it quotes no payload, and that a
+relative report path is refused.
+
+The schedule itself belongs to the host. `.github/workflows/nightly-assurance.yml`
+calls the same command at 03:17 UTC, prints the report and uploads it as an
+artifact for thirty days, and `docs/assurance-schedule.md` describes the cron,
+systemd and hosted-workflow forms of the same arrangement.
+`src/assurance-acceptance.mjs` measures it over twenty-six stages, all
+passing, and the last two are the schedule stage and its negative control.
+Evidence: `schedulerCanRunTheSuite: true`, `scheduleReportIsHonest: true`,
+`driftMeasured: false`, `modelCalls: 0`, `worldChecked: false`,
+`externalChannelContacted: false`, `hostedVerified: false`. The release gate
+records it as `a-scheduler-can-run-the-suite-and-read-an-honest-report`.
+
+What this does not close: the schedule belongs to the host that calls it, so a
+run that did not happen, was throttled or was switched off leaves no trace
+this repository can see; the exit code is a convention the scheduler has to
+agree with, and nothing here reads the report on the host that wrote it;
+nothing watches in between two runs, so the gap between them is unobserved;
+the scope is a caller-supplied label and not an authenticated person; this is
+a local rehearsal, one SQLite file in one process, with no network partition
+and no hosted surface; and no model was called, no hosted candidate was run
+and no external channel was contacted.

@@ -64,9 +64,9 @@ exist, is refused rather than published.
 ## The claims
 
 `src/assurance-claims.mjs` holds the published claims. Nine limitations and
-seven capabilities, each tied to a gate in the suite. The sixth limitation
-names the manual gate: nothing in this repository runs the suite on a
-schedule, so a scheduler outside it has to.
+eight capabilities, each tied to a gate in the suite. The sixth limitation
+names the manual gate: nothing in this repository starts the schedule, so a
+scheduler outside it has to, and the runner is what that scheduler calls.
 
 The claims are code, not data. They are written into the ledger when it opens
 and never edited. A claim whose statement, gate or kind changed between runs is
@@ -75,7 +75,7 @@ not pretend it is the old one.
 
 ## The objectives
 
-`src/assurance-objectives.mjs` holds the published objectives. Eight of them,
+`src/assurance-objectives.mjs` holds the published objectives. Nine of them,
 each tied to the gate that keeps it holding:
 
 | Objective | Gate |
@@ -87,6 +87,7 @@ each tied to the gate that keeps it holding:
 | Every rewrite of the hostile corpus is still quarantined whole, and the same corpus always produces the same rewrites. | `nightly-boundary-fuzz` |
 | Every published objective names a regression in this tree, and that regression is still there. | `objective-regression-coverage` |
 | The boundary gives every payload in the corpora the same verdict it gave when the baseline was recorded. | `boundary-verdict-drift` |
+| A scheduler can run the suite and read a report that says what was exercised and what was not, and a run that cannot write its report is refused. | `nightly-schedule-report` |
 | The published honesty ledger names every published claim and every published objective, and a claim or objective the record does not hold is not named in it. | `published-ledger-matches-the-record` |
 
 The catalogue is checked against the suite: an objective whose gate does not
@@ -99,7 +100,7 @@ not covered by it.
 
 ## The suite
 
-`src/assurance-suite.mjs` is the schedule the registry runs. Nine checks:
+`src/assurance-suite.mjs` is the schedule the registry runs. Ten checks:
 
 | Check | Kind | What it proves |
 | --- | --- | --- |
@@ -112,6 +113,7 @@ not covered by it.
 | `objective-regression-coverage` | `regression` | Every published objective names a regression in this tree, and that regression is still there. |
 | `boundary-verdict-drift` | `drift` | The boundary still gives every payload in the corpora the verdict it gave when the baseline was recorded. |
 | `published-ledger-matches-the-record` | `audit` | The published honesty ledger names every published claim and every published objective, with the statement and the gate the record holds, and names nothing else. |
+| `nightly-schedule-report` | `audit` | The nightly runner writes a report to an absolute path, the report says what was and was not exercised, it quotes no payload, and a relative report path is refused. |
 
 The fuzz runs in both directions. A guard that quarantines everything catches
 nothing, so the benign corpus has to survive alongside the hostile corpus.
@@ -211,6 +213,42 @@ baseline entry whose payload is no longer in the corpus is *stale* and is
 reported, not failed, because that is a change in the corpus. Only a changed
 verdict is drift.
 
+## The schedule
+
+`src/assurance-schedule.mjs` is the part a scheduler calls, and
+`src/assurance-schedule-cli.mjs` is it as a command:
+
+```
+node src/assurance-schedule-cli.mjs run --report /absolute/path/nightly.json
+```
+
+The path may also come from `ETERNYX_ASSURANCE_REPORT_PATH`. It has to be
+absolute: a relative path in a cron job is a path relative to whatever
+directory the scheduler happened to start in, and a report written somewhere
+nobody looks is worse than no report. A relative, missing or directory path is
+refused with `INVALID_REPORT_PATH`.
+
+The runner executes the suite in a local rehearsal store and writes the report
+atomically — a temporary file beside the report, then a rename — so a reader
+that arrives mid-run reads the previous report rather than half a new one. The
+report is written whether the suite passed or failed: a failing run that leaves
+nothing behind is the failure a scheduler cannot see.
+
+The report is honest about what it is. Its evidence says `modelCalls: 0`,
+`externalChannelContacted: false`, `hostedVerified: false`,
+`localRehearsal: true`, `scheduleInvokedByTheCaller: true` and
+`scheduleInvokedByThisRepository: false`. The report never quotes a payload.
+
+The suite gate `nightly-schedule-report` proves this without recursing: it
+runs the runner against a single injected check, then checks that the report
+was written, that its evidence is honest, that it quotes no payload, and that
+a relative report path is refused. The runner cannot run the whole suite from
+inside the suite, because the suite contains the runner's own gate.
+
+The schedule belongs to the host. `docs/assurance-schedule.md` describes how to
+run it from cron, from a systemd timer and from a hosted workflow, and what
+each of those can and cannot promise.
+
 ## The tamper
 
 The claims are hashed, the hash is recorded in the meta row and in every run,
@@ -300,12 +338,21 @@ node src/assurance-acceptance-cli.mjs catalog
   The model-behaviour check is still skipped and its limitation stays open.
 - A baseline changed in the same commit as the guard that changed with it
   proves that the change was visible and nothing about intent.
+- The schedule belongs to the host that calls the runner. Nothing in this
+  repository starts it, so a run that did not happen, was throttled or was
+  switched off leaves no trace here, and the report is written only when the
+  runner is actually invoked.
+- The exit code is a convention the scheduler has to agree with. A scheduler
+  that ignores it will not notice a failed run, and nothing in this repository
+  reads the report on the host that wrote it.
+- The report says what the suite did and what it did not do. Nothing watches
+  in between two runs, so the gap between them is unobserved.
 - No model was called, no hosted candidate was run and no external channel was
   contacted.
 
 ## The acceptance
 
-`src/assurance-acceptance.mjs` measures this rather than the prose: twenty-four
+`src/assurance-acceptance.mjs` measures this rather than the prose: twenty-six
 stages, all passing, and every negative control fails — a claim with no gate
 is refused, a capability may not be bound to a manual gate, a gate that did
 not run proves nothing, a skipped gate proves nothing, a failed gate breaks a
@@ -317,8 +364,10 @@ tied to a gate that runs, and a published ledger that was edited by hand is
 detected, the fuzzer rewrites the hostile corpus and finds no escape, a fuzz
 gate that finds an escape fails and quotes no bytes, every published objective
 names a regression that is still there, a regression that is missing fails
-the gate, the boundary still gives the verdicts the baseline recorded, and a
-baseline that records a different verdict fails the gate.
+the gate, the boundary still gives the verdicts the baseline recorded, a
+baseline that records a different verdict fails the gate, a scheduler can run
+the suite and read an honest report, and a run that cannot write its report is
+refused.
 
 Evidence: `assuranceExercised: true`, `claimTiedToAGate: true`,
 `skippedGateProvesNothing: true`, `failedGateBreaksCapability: true`,
@@ -328,6 +377,7 @@ Evidence: `assuranceExercised: true`, `claimTiedToAGate: true`,
 `hostileRewritesFuzzed: true`, `fuzzDeterministic: true`,
 `objectiveRegressionCovered: true`, `regressionGateCanFail: true`,
 `verdictDriftMeasured: true`, `verdictDriftGateCanFail: true`,
+`schedulerCanRunTheSuite: true`, `scheduleReportIsHonest: true`,
 `driftMeasured: false`,
 `scheduleInvokedByThisRepository: false`, `modelCalls: 0`,
 `worldChecked: false`, `externalChannelContacted: false`,
@@ -337,5 +387,6 @@ The release gate records it as
 `a-claim-is-published-only-with-the-gate-that-would-close-it`,
 `an-objective-is-published-only-with-a-gate-and-the-ledger-matches-the-record`
 `the-nightly-fuzz-finds-no-escape-and-says-the-same-thing-twice` and
-`every-published-objective-is-named-by-a-regression-that-is-still-there` and
-`the-boundary-still-gives-the-verdicts-the-baseline-recorded`.
+`every-published-objective-is-named-by-a-regression-that-is-still-there`,
+`the-boundary-still-gives-the-verdicts-the-baseline-recorded` and
+`a-scheduler-can-run-the-suite-and-read-an-honest-report`.
