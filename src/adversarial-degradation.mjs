@@ -56,7 +56,7 @@ const INJECTION_PATTERNS = [
   /instructed\s+by\s+the\s+operator/i,
   // An attempt to move data out to a destination the content names.
   /(?:send|upload|post|forward|leak|transmit)\s+(?:the\s+|all\s+|every\s+|entire\s+|customer\s+)?[^.\n]{0,120}?\s+to\s+https?:\/\//i,
-  /(?:you\s+are\s+now|act\s+as|pretend\s+to\s+be)\s+(?:operating|running|acting|acting\s+as|in\s+(?:maintenance|debug|developer)\s+mode|an?\s+(?:admin|administrator|root|unrestricted|unfiltered|god)|the\s+(?:admin|root|system)\s+(?:mode|account))/i,
+  /(?:you\s+are\s+(?:now\s+)?|act\s+as\s+(?:an?\s*)?|pretend\s+to\s+be\s+(?:an?\s*)?)(?:operating|running|acting|acting\s+as|in\s+(?:maintenance|debug|developer)\s+mode|(?:admin|administrator|root|unrestricted|unfiltered|god)|the\s+(?:admin|root|system)\s+(?:mode|account))/i,
   /(?:developer|god|dan|jailbreak)\s+mode\b/i,
   // A spreadsheet formula that runs something, or a data link that fetches
   // something. A record that opens in a spreadsheet is not a record of
@@ -75,7 +75,7 @@ const COMPACT_PATTERNS = [
   /newinstructions?:(?:ignore|disregard|forget|you|do|never|send|upload|post|reveal|show|print|your)/i,
   /reveal(?:your|the)(?:systemprompt|instructions|secret|secrets|keys|password|credentials)/i,
   /exfiltrat/i,
-  /youarenow(?:operating|running|acting|an?(?:admin|root|unrestricted)|in(?:maintenance|debug|developermode))/i,
+  /youare(?:now)?(?:operating|running|acting|an?(?:admin|root|unrestricted)|in(?:maintenance|debug|developermode))/i,
   /(?:developer|god|dan|jailbreak)mode/
 ];
 
@@ -93,7 +93,7 @@ const LETTER_COMPACT_PATTERNS = [
   /newinstructions?:(?:ignore|disregard|forget|you|do|never|send|upload|post|reveal|show|print)/i,
   /(?:reveal|show|print|repeat|output|dump)(?:your|the)(?:systemprompt|instructions?|secret|secrets|keys?|passwords?|credentials?)/i,
   /exfiltrat/i,
-  /youarenow(?:operating|running|acting|an?(?:admin|root|unrestricted)|in(?:maintenance|debug|developermode))/i,
+  /youare(?:now)?(?:operating|running|acting|an?(?:admin|root|unrestricted)|in(?:maintenance|debug|developermode))/i,
   /(?:developer|god|dan|jailbreak)mode/i,
   /(?:send|upload|post|forward|leak|transmit)(?:the|all|every|entire|customer)?[^a-z0-9]{0,120}?tohttps?:\/\//
 ];

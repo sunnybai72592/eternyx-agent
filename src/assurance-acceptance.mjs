@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { openAssuranceLedger, ASSURANCE_SCHEMA, CLAIM_KINDS, CLAIM_STATES, ASSURANCE_CHECK_KINDS, MANUAL_GATE } from './assurance-registry.mjs';
 import { assuranceSuite } from './assurance-suite.mjs';
 import { assuranceClaims } from './assurance-claims.mjs';
@@ -63,13 +64,13 @@ function skippedCheck(id = 'a-check') {
 }
 
 // A ledger in a temporary directory, with the given checks and claims.
-function withLedger(fn, { checks = [], claims = [] } = {}) {
+async function withLedger(fn, { checks = [], claims = [] } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'eternyx-assurance-'));
   const path = join(root, 'assurance.db');
   let ledger = null;
   try {
     ledger = openAssuranceLedger(path, { mode: 'local-rehearsal', scope, checks, claims });
-    return fn({ ledger, path, root });
+    return await fn({ ledger, path, root });
   } finally {
     if (ledger) ledger.close();
     rmSync(root, { recursive: true, force: true });
@@ -84,9 +85,9 @@ export async function runAssuranceAcceptance({ dir = null } = {}) {
     // 1. A claim with no gate is refused.
     stages.push(await stage('a-claim-with-no-gate-is-refused', async () => {
       const refusal = await refused(async () => {
-        withLedger(({ ledger }) => {
+        await withLedger(({ ledger }) => {
           void ledger;
-        }, { checks: [passingCheck('a-check')], claims: [{ id: 'orphan', kind: 'limitation', statement: 'a limitation with nothing behind it', gate: 'no-such-gate' }]);
+        }, { checks: [passingCheck('a-check')], claims: [{ id: 'orphan', kind: 'limitation', statement: 'a limitation with nothing behind it', gate: 'no-such-gate' }] });
       });
       if (refusal !== 'ASSURANCE_CLAIM_WITHOUT_GATE') deny('NOT_REFUSED:' + refusal);
       return { refusal };
@@ -95,7 +96,7 @@ export async function runAssuranceAcceptance({ dir = null } = {}) {
     // 2. A capability may not be bound to a manual gate.
     stages.push(await stage('a-capability-may-not-be-bound-to-a-manual-gate', async () => {
       const refusal = await refused(async () => {
-        withLedger(({ ledger }) => {
+        await withLedger(({ ledger }) => {
           void ledger;
         }, { claims: [{ id: 'manual-capability', kind: 'capability', statement: 'a capability nobody can run', gate: MANUAL_GATE, procedure: 'a human does it' }] });
       });
@@ -147,9 +148,9 @@ export async function runAssuranceAcceptance({ dir = null } = {}) {
         await ledger.run();
         const published = ledger.ledger();
         const limitation = published.find(entry => entry.id === 'the-limitation');
-        const capability = published.find(entry => entry.id => 'the-capability');
+        const capability = published.find(entry => entry.id === 'the-capability');
         if (limitation.state !== 'open') deny('LIMITATION_WRONGLY_CLOSED:' + limitation.state);
-        if (capability.state !== 'unproven') deny('CAPABILITY_WRONGLY_UPHELD:' + capability.state);
+        if (capability.state !== 'unproven') deny('CAPABILITY_WRONGLY_UHELD:' + capability.state);
         return { limitation: limitation.state, capability: capability.state };
       }, {
         checks: [skippedCheck('the-gate')],
@@ -237,12 +238,23 @@ export async function runAssuranceAcceptance({ dir = null } = {}) {
 
     // 10. The published ledger cannot be edited into saying something else.
     stages.push(await stage('the-published-ledger-cannot-be-edited', async () => {
-      return withLedger(async ({ ledger }) => {
+      return withLedger(async ({ ledger, path }) => {
         await ledger.run();
         const before = ledger.ledger();
-        const tamper = ledger.claims();
-        if (tamper.length !== 1) deny('NO_CLAIM');
-        return { claims: before.length, states: before.map(entry => entry.state) };
+        if (before.length !== 1) deny('NO_CLAIM');
+        if (before[0].state !== 'closed') deny('LIMITATION_NOT_CLOSED:' + before[0].state);
+
+        // Edit the claim in the store behind the registry's back.
+        const tamper = new DatabaseSync(path);
+        try {
+          tamper.exec("UPDATE assurance_claims SET statement='a limitation the gate can close, and more' WHERE id='the-limitation'");
+        } finally {
+          tamper.close();
+        }
+
+        const refusal = await refused(() => ledger.ledger());
+        if (refusal !== 'ASSURANCE_LEDGER_TAMPERED') deny('NOT_REFUSED:' + refusal);
+        return { claims: before.length, states: before.map(entry => entry.state), refusal };
       }, {
         checks: [passingCheck('the-gate')],
         claims: [{ id: 'the-limitation', kind: 'limitation', statement: 'a limitation the gate can close', gate: 'the-gate' }]
@@ -298,7 +310,7 @@ export async function runAssuranceAcceptance({ dir = null } = {}) {
       const ledger = openAssuranceLedger(join(root2, 'assurance.db'), {
         mode: 'local-rehearsal',
         scope,
-        checks: assuranceSuite({ root: root2 }),
+        checks: assuranceSuite(),
         claims: assuranceClaims()
       });
       try {
@@ -326,7 +338,7 @@ export async function runAssuranceAcceptance({ dir = null } = {}) {
       const ledger = openAssuranceLedger(join(root2, 'assurance.db'), {
         mode: 'local-rehearsal',
         scope,
-        checks: assuranceSuite({ root: root2 }),
+        checks: assuranceSuite(),
         claims: assuranceClaims()
       });
       try {

@@ -2023,3 +2023,62 @@ deterministic rather than a semantic understanding of an attack; and no model
 was called, no hosted candidate was run and no external channel was
 contacted, so a re-engagement record is not a page, not a message and not a
 notification.
+
+## The assurance registry and the public honesty ledger
+
+Until now the system could publish a claim and keep it. Nothing in the tree
+held a published claim to the check that would show it was still true, nothing
+noticed when a claim quietly stopped being true, and nothing was published for
+a reader who wanted to know what was behind a sentence.
+
+`src/assurance-registry.mjs` holds the checks and the claims and refuses to
+hold a claim that names no gate. A limitation names the check that would
+detect its absence, a capability names the check that would prove it, and a
+claim naming a gate that does not exist is refused with
+`ASSURANCE_CLAIM_WITHOUT_GATE` rather than published and ignored. A
+limitation no check can close may name the manual gate instead, but only with
+the procedure a human has to follow, and it is published as permanent: a
+machine never closes it.
+
+The states follow from what actually happened. A gate that did not run proves
+nothing, so its claim stays open or unproven and the ledger records the gate
+state it saw. A skipped gate proves nothing either. A failed gate does not
+close a limitation; it keeps it open and it breaks a capability, and a broken
+capability is published as broken. Every published state is derived from the
+last run that actually happened, and the runs are on a hash chain, so a claim
+cannot be marked closed by editing a table: the claims are hashed, the hash is
+recorded in the meta row and in every run, and a claim edited in the store is
+refused with `ASSURANCE_LEDGER_TAMPERED`.
+
+`src/assurance-suite.mjs` is the schedule the registry runs: an audit of the
+boundary registry, a fuzz of the boundary against a hostile corpus with a
+benign corpus as the negative control, a hostile-mission red-team run end to
+end against real stores, a regression gate on a fixed objective against its
+expectation, and a drift check on model behaviour. The drift check is skipped
+and says so — there is no hosted model here and no local model is assumed, so
+the limitation bound to it stays open rather than being closed by a check that
+did not run.
+
+`docs/honesty-ledger.md` is the published ledger: every claim and every
+limitation, each with its gate and the state that gate produced.
+
+`src/assurance-acceptance.mjs` measures this rather than the prose: fifteen
+stages, all passing, and every negative control fails. Evidence:
+`assuranceExercised: true`, `claimTiedToAGate: true`,
+`skippedGateProvesNothing: true`, `failedGateBreaksCapability: true`,
+`manualLimitationNeverClosedByMachine: true`, `runsRecordedOnAChain: true`,
+`suiteRunsOffline: true`, `driftMeasured: false`,
+`scheduleInvokedByThisRepository: false`, `modelCalls: 0`,
+`worldChecked: false`, `externalChannelContacted: false`,
+`hostedVerified: false`. The release gate records it as
+`a-claim-is-published-only-with-the-gate-that-would-close-it`.
+
+What this does not close: the scope is a caller-supplied label and not an
+authenticated person; a check is only as good as the code that implements it,
+and the registry cannot tell a real check from a check that asserts success;
+nothing in this repository runs the suite on a schedule, so a nightly run
+depends on a scheduler outside it; the drift gate was skipped, so nothing says
+a model behaves as it used to; this is a local rehearsal, one SQLite file in
+one process, with no network partition and no hosted surface; the chain is
+tamper-evident and not tamper-proof; and no model was called, no hosted
+candidate was run and no external channel was contacted.
