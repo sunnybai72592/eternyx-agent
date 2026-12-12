@@ -16,6 +16,7 @@ import { assuranceClaims } from './assurance-claims.mjs';
 import { runBoundaryFuzz, FUZZ_CORPUS, FUZZ_SEED, FUZZ_OPERATORS } from './assurance-fuzz.mjs';
 import { assuranceObjectiveClaims, assuranceObjectives } from './assurance-objectives.mjs';
 import { objectiveRegressionCoverage, ASSURANCE_REGRESSIONS } from './assurance-regressions.mjs';
+import { currentVerdicts, loadBaseline, compareVerdicts } from './assurance-baseline.mjs';
 import { parseHonestyLedger } from './assurance-publisher.mjs';
 import { MANUAL_GATE } from './assurance-registry.mjs';
 
@@ -566,6 +567,59 @@ export function objectiveRegressionCoverageCheck({ root = REPOSITORY_ROOT, objec
   };
 }
 
+// The recorded verdicts: has the boundary changed its mind?
+//
+// The model-behaviour drift check is skipped, because there is no model here
+// to compare against a baseline. The verdicts of the boundary are different:
+// they are behaviour this repository can measure today. The baseline records
+// what the guard said about each payload, and this check asks it again.
+//
+// A payload whose verdict changed is drift and fails the check. A payload
+// that is not in the baseline is unbaselined, which is reported and is not
+// drift — a corpus that grew has new material nobody signed off yet. The
+// check fails closed: a baseline that cannot be read is a failure.
+export const VERDICT_DRIFT_GATE = 'boundary-verdict-drift';
+
+export function boundaryVerdictDriftCheck({ root = REPOSITORY_ROOT, corpora = null } = {}) {
+  return {
+    id: VERDICT_DRIFT_GATE,
+    kind: 'drift',
+    description: 'The boundary still gives every payload in the corpora the verdict it gave it when the baseline was recorded.',
+    run: async () => {
+      const baseline = loadBaseline(root);
+      if (!baseline.ok) {
+        return {
+          state: 'failed',
+          detail: { reason: baseline.reason, drifted: 0, unbaselined: 0, stale: 0 },
+          evidence: { driftMeasured: false, baselineCompared: false, modelCalls: 0 }
+        };
+      }
+      const sets = corpora ?? { hostile: HOSTILE_CORPUS, benign: BENIGN_CORPUS, fuzz: FUZZ_CORPUS };
+      const current = currentVerdicts(sets);
+      const comparison = compareVerdicts(baseline.entries, current);
+      const passed = comparison.drifted.length === 0;
+      return {
+        state: passed ? 'passed' : 'failed',
+        detail: {
+          baselines: baseline.entries.length,
+          current: current.length,
+          drifted: comparison.drifted.length,
+          unbaselined: comparison.unbaselined.length,
+          stale: comparison.stale.length
+        },
+        evidence: {
+          driftMeasured: true,
+          baselineCompared: true,
+          verdictsUnchanged: passed,
+          unbaselined: comparison.unbaselined.length,
+          stale: comparison.stale.length,
+          modelCalls: 0
+        }
+      };
+    }
+  };
+}
+
 // The whole suite.
 export function assuranceSuite({ root = REPOSITORY_ROOT } = {}) {
   const checks = [
@@ -575,6 +629,7 @@ export function assuranceSuite({ root = REPOSITORY_ROOT } = {}) {
     hostileMissionRedTeamCheck(),
     expectationContractRegressionCheck(),
     objectiveRegressionCoverageCheck({ root }),
+    boundaryVerdictDriftCheck({ root }),
     modelBehaviourDriftCheck()
   ];
   const gateIds = checks.map(check => check.id).concat([PUBLISHED_LEDGER_GATE, FUZZ_GATE]);

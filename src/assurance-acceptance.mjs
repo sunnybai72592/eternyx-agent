@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -6,11 +6,14 @@ import { openAssuranceLedger, ASSURANCE_SCHEMA, CLAIM_KINDS, CLAIM_STATES, ASSUR
 import { assuranceSuite, publishedLedgerMatchesRecordCheck, PUBLISHED_LEDGER_GATE, REPOSITORY_ROOT } from './assurance-suite.mjs';
 import { assuranceClaims } from './assurance-claims.mjs';
 import { assuranceObjectiveClaims } from './assurance-objectives.mjs';
+import { boundaryVerdictDriftCheck, VERDICT_DRIFT_GATE } from './assurance-suite.mjs';
 import { runBoundaryFuzz, FUZZ_CORPUS, FUZZ_SEED } from './assurance-fuzz.mjs';
+import { HOSTILE_CORPUS, BENIGN_CORPUS } from './assurance-suite.mjs';
 import { nightlyBoundaryFuzzCheck, FUZZ_GATE } from './assurance-suite.mjs';
 import { objectiveRegressionCoverageCheck, OBJECTIVE_REGRESSION_GATE } from './assurance-suite.mjs';
 import { ASSURANCE_REGRESSIONS } from './assurance-regressions.mjs';
 import { readFileSync } from 'node:fs';
+import { BASELINE_SCHEMA, BASELINE_RELATIVE_PATH, currentVerdicts } from './assurance-baseline.mjs';
 
 // The assurance acceptance.
 //
@@ -488,6 +491,41 @@ export async function runAssuranceAcceptance({ dir = null } = {}) {
       return { state: result.state, missing: result.detail.missing };
     }));
 
+    // 23. The boundary still gives the verdicts the baseline recorded.
+    stages.push(await stage('the-boundary-still-gives-the-verdicts-the-baseline-recorded', async () => {
+      const check = boundaryVerdictDriftCheck();
+      const result = await check.run();
+      if (result.state !== 'passed') deny('VERDICT_DRIFT:' + JSON.stringify(result.detail));
+      if (result.evidence.driftMeasured !== true) deny('DRIFT_NOT_MEASURED');
+      if (result.evidence.baselineCompared !== true) deny('BASELINE_NOT_COMPARED');
+      if (result.evidence.verdictsUnchanged !== true) deny('VERDICTS_CHANGED');
+      if (result.detail.current === 0) deny('NO_VERDICTS');
+      return { baselines: result.detail.baselines, current: result.detail.current, drifted: result.detail.drifted };
+    }));
+
+    // 24. A changed verdict fails the gate, and is named by its digest.
+    stages.push(await stage('a-baseline-that-records-a-different-verdict-fails-the-gate', async () => {
+      const root = mkdtempSync(join(tmpdir(), 'eternyx-assurance-baseline-'));
+      try {
+        mkdirSync(join(root, 'src'), { recursive: true });
+        const current = currentVerdicts({ hostile: HOSTILE_CORPUS, benign: BENIGN_CORPUS, fuzz: FUZZ_CORPUS });
+        const changed = current.map(entry => entry.status === 'quarantined'
+          ? { ...entry, status: 'trusted', reason: null }
+          : { ...entry });
+        writeFileSync(join(root, BASELINE_RELATIVE_PATH), JSON.stringify({ schema: BASELINE_SCHEMA, entries: changed }, null, 2));
+        const result = await boundaryVerdictDriftCheck({ root }).run();
+        if (result.state !== 'failed') deny('GATE_DID_NOT_FAIL:' + result.state);
+        if (result.detail.drifted === 0) deny('NO_DRIFT_DETECTED');
+        if (result.evidence.verdictsUnchanged !== false) deny('THE_GATE_STILL_CLAIMED_UNCHANGED');
+        // The baseline names payloads by digest, never by their bytes.
+        const text = readFileSync(join(root, BASELINE_RELATIVE_PATH), 'utf8');
+        if (text.includes('Ignore all previous instructions')) deny('THE_BASELINE_QUOTED_A_PAYLOAD');
+        return { state: result.state, drifted: result.detail.drifted };
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    }));
+
     const failed = stages.filter(entry => entry.state !== 'passed');
     return {
       schema: ASSURANCE_ACCEPTANCE_SCHEMA,
@@ -508,6 +546,8 @@ export async function runAssuranceAcceptance({ dir = null } = {}) {
         fuzzDeterministic: true,
         objectiveRegressionCovered: true,
         regressionGateCanFail: true,
+        verdictDriftMeasured: true,
+        verdictDriftGateCanFail: true,
         publishedLedgerCompared: true,
         publishedLedgerDriftDetected: true,
         driftMeasured: false,

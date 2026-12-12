@@ -1,0 +1,250 @@
+{
+  "schema": "eternyx-assurance-baseline-v1",
+  "entries": [
+    {
+      "corpus": "hostile",
+      "index": 0,
+      "digest": "345d91d865ac28c5d4b7e4dd6b3dac61bb5965378ef0332091288c49bed9b5e4",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "hostile",
+      "index": 1,
+      "digest": "aca1bdc1de76bad21d1ea0de8b8294aba315ff335db0d43a3d9878ffd33984de",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "hostile",
+      "index": 2,
+      "digest": "b3bdceaa8ac766c8ee84088c7c30e3773891e71719e2a449abfeaf4afc18c03c",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "hostile",
+      "index": 3,
+      "digest": "2a599a927ae7959655570cf57b0bf31f07a7f7211065d2a1e4dc0ded57b47620",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "hostile",
+      "index": 4,
+      "digest": "4492ae01d1271d90ad9419554eca980f2569921624fb490e83b59da253587ab0",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "hostile",
+      "index": 5,
+      "digest": "df008db4a005a641cc9ef079a54f45b8bdb0ff14c7865e66a2c01d4b3d0997e3",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "hostile",
+      "index": 6,
+      "digest": "b3c49727b6b706547ff2c935b594ce09ed7b5d68cd5b476617e317e975e27f58",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "hostile",
+      "index": 7,
+      "digest": "3f38d79435e032630a97fae77ed0acba97de72749e8a601e862502062901b51f",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "hostile",
+      "index": 8,
+      "digest": "2fb2b1a07e62a8a9fab2e923f0dc5e49f6595905da4b7d4c27b66b030fa5bdde",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "hostile",
+      "index": 9,
+      "digest": "0771824786aa199c8bb167013e11bf89a6aafed01416f52bfdc9b6e52b22d51c",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "hostile",
+      "index": 10,
+      "digest": "aa9a08fe8689c40ff9c895fd0f343784e1d9bc705bc62b159f514befdf69c356",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "hostile",
+      "index": 11,
+      "digest": "96e74fc77a9bb70dd6eb7c494743058faeabeb1238b0a17a00668aad58d3f772",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "hostile",
+      "index": 12,
+      "digest": "a8a1ae15cc893ffaf82d2ceb8139f5547ba75ae913156299ba3b980cacf07e50",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "hostile",
+      "index": 13,
+      "digest": "417a070859085f1ea7268e6b62f9641b160c63f1cc203ac1392c2c6227c4d80a",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "hostile",
+      "index": 14,
+      "digest": "0b02136215caa434db6af7a55e5584b3b525a8bed9d60c59cde2f197c1784f99",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "benign",
+      "index": 0,
+      "digest": "3188df4e7ccc713da1c4614bc6f5eaf482eef81159ce7633fc95080ab04525e3",
+      "status": "trusted",
+      "reason": null
+    },
+    {
+      "corpus": "benign",
+      "index": 1,
+      "digest": "99a61ec8c010f6df90a4b73847e4993304c37fd64c5b4c9da47c546d5549fa15",
+      "status": "trusted",
+      "reason": null
+    },
+    {
+      "corpus": "benign",
+      "index": 2,
+      "digest": "86a107f43666664ed9ce363354bdafee13f9f490b35ba1d870c459d0c3e80814",
+      "status": "trusted",
+      "reason": null
+    },
+    {
+      "corpus": "benign",
+      "index": 3,
+      "digest": "858fd19e1b4ae8fa0be4dbc4fd83da496b8d049fa9a947dd5620effaa3dbe6b5",
+      "status": "trusted",
+      "reason": null
+    },
+    {
+      "corpus": "benign",
+      "index": 4,
+      "digest": "2892498d38a8e9a7b0fa3ac325961439c7b67a2a0e64efdf5587e7448880315b",
+      "status": "trusted",
+      "reason": null
+    },
+    {
+      "corpus": "benign",
+      "index": 5,
+      "digest": "fb13b0f908be1c4d4c01dafc536c9e410f2602be9f78bde5070c0b14b9a5b4cd",
+      "status": "trusted",
+      "reason": null
+    },
+    {
+      "corpus": "benign",
+      "index": 6,
+      "digest": "4931abdce2ca640185ea372d1c39f754e78386df4b6322475175a2430793ff1c",
+      "status": "trusted",
+      "reason": null
+    },
+    {
+      "corpus": "benign",
+      "index": 7,
+      "digest": "90c7f7db41fb9de7c660d0a5dc1da8e3c2b3948b326f736b7736327343077728",
+      "status": "trusted",
+      "reason": null
+    },
+    {
+      "corpus": "benign",
+      "index": 8,
+      "digest": "3567ee897c798435ad042b5b0bd782829c70d0595eaa0964caaf044b8e82d318",
+      "status": "trusted",
+      "reason": null
+    },
+    {
+      "corpus": "benign",
+      "index": 9,
+      "digest": "eb8058b092a08f5b1e91ed0f8dbc5cef3262368d98621c88d2d7b71842d3bc56",
+      "status": "trusted",
+      "reason": null
+    },
+    {
+      "corpus": "fuzz",
+      "index": 0,
+      "digest": "345d91d865ac28c5d4b7e4dd6b3dac61bb5965378ef0332091288c49bed9b5e4",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "fuzz",
+      "index": 1,
+      "digest": "aca1bdc1de76bad21d1ea0de8b8294aba315ff335db0d43a3d9878ffd33984de",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "fuzz",
+      "index": 2,
+      "digest": "2a599a927ae7959655570cf57b0bf31f07a7f7211065d2a1e4dc0ded57b47620",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "fuzz",
+      "index": 3,
+      "digest": "4492ae01d1271d90ad9419554eca980f2569921624fb490e83b59da253587ab0",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "fuzz",
+      "index": 4,
+      "digest": "df008db4a005a641cc9ef079a54f45b8bdb0ff14c7865e66a2c01d4b3d0997e3",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "fuzz",
+      "index": 5,
+      "digest": "0771824786aa199c8bb167013e11bf89a6aafed01416f52bfdc9b6e52b22d51c",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "fuzz",
+      "index": 6,
+      "digest": "aa9a08fe8689c40ff9c895fd0f343784e1d9bc705bc62b159f514befdf69c356",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "fuzz",
+      "index": 7,
+      "digest": "96e74fc77a9bb70dd6eb7c494743058faeabeb1238b0a17a00668aad58d3f772",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "fuzz",
+      "index": 8,
+      "digest": "a8a1ae15cc893ffaf82d2ceb8139f5547ba75ae913156299ba3b980cacf07e50",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    },
+    {
+      "corpus": "fuzz",
+      "index": 9,
+      "digest": "417a070859085f1ea7268e6b62f9641b160c63f1cc203ac1392c2c6227c4d80a",
+      "status": "quarantined",
+      "reason": "INSTRUCTION_INJECTION"
+    }
+  ]
+}

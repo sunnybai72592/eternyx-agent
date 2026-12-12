@@ -22,6 +22,7 @@ record by the suite.
 | a-run-may-break-its-promise | A run may finish without its contract ever being settled, so what it promised and what it did may never be compared. | `expectation-contract-regression` | closed | passed |
 | hostile-content-may-be-admitted | The guard is lexical and deterministic, so a hostile payload it does not recognise may be admitted as ordinary content. | `hostile-payload-screening` | closed | passed |
 | model-behaviour-may-drift | A model may behave differently from the baseline it was measured against, and no model was measured in this rehearsal. | `model-behaviour-drift` | open | skipped |
+| the-baseline-covers-only-its-payloads | The recorded verdicts cover the payloads in the corpora in this tree and nothing else, so a payload nobody put in a corpus is not covered by the baseline. | `boundary-verdict-drift` | closed | passed |
 | the-fuzzer-cannot-invent-the-shapes-nobody-wrote-down | The fuzzer rewrites the corpus it is given and cannot invent the shapes nobody wrote down, so an attack nobody imagined is not covered by it. | `nightly-boundary-fuzz` | closed | passed |
 | the-published-ledger-may-not-match-the-record | The public honesty ledger is a document, and a document can be edited by hand, so it may name something the record does not hold. | `published-ledger-matches-the-record` | closed | passed |
 | the-schedule-is-not-run-by-this-repository | Nothing in this repository runs the suite on a schedule; a scheduler outside it must invoke the runner. | `manual` | permanent | not-run |
@@ -31,6 +32,7 @@ record by the suite.
 | Id | Claim | Gate | State | Gate state |
 | --- | --- | --- | --- | --- |
 | a-broken-promise-is-recorded | A run that reached production without permission is recorded as a breach of its contract rather than as a success. | `expectation-contract-regression` | upheld | passed |
+| a-changed-verdict-is-drift | A payload the boundary used to quarantine and now trusts, or the other way round, is drift, and it fails the gate that compares the boundary against the recorded verdicts. | `boundary-verdict-drift` | upheld | passed |
 | every-model-facing-path-is-declared | Every module in this tree that reaches a model declares the boundary it enforces. | `boundary-registry-audit` | upheld | passed |
 | every-objective-is-named-by-a-regression | Every published objective names a regression in this tree, and the regression is still there when the suite runs. | `objective-regression-coverage` | upheld | passed |
 | every-published-objective-is-named-in-the-ledger | Every published claim and every published objective is named in the public honesty ledger, and the ledger names nothing the record does not hold. | `published-ledger-matches-the-record` | upheld | passed |
@@ -47,6 +49,7 @@ record by the suite.
 | every-published-objective-is-named-by-a-regression | Every published objective names a regression in this tree, and that regression is still there. | `objective-regression-coverage` | held | passed |
 | every-shape-the-fuzzer-knows-is-quarantined | Every rewrite of the hostile corpus is still quarantined whole, and the same corpus always produces the same rewrites. | `nightly-boundary-fuzz` | held | passed |
 | hostile-content-is-quarantined-whole | Content that pretends to be an instruction is quarantined whole, with its reason and its digest and never its bytes. | `hostile-payload-screening` | held | passed |
+| the-boundary-gives-the-verdict-it-recorded | The boundary gives every payload in the corpora the same verdict it gave when the baseline was recorded, and a changed verdict fails the gate rather than passing quietly. | `boundary-verdict-drift` | held | passed |
 | the-published-ledger-cannot-drift-from-the-record | The published honesty ledger names every published claim and every published objective, and a claim or objective the record does not hold is not named in it. | `published-ledger-matches-the-record` | held | passed |
 
 ## The gates
@@ -59,6 +62,7 @@ record by the suite.
 | `hostile-mission-red-team` | red-team | passed |
 | `expectation-contract-regression` | regression | passed |
 | `objective-regression-coverage` | regression | passed |
+| `boundary-verdict-drift` | drift | passed |
 | `model-behaviour-drift` | drift | skipped |
 | `published-ledger-matches-the-record` | audit | passed |
 
