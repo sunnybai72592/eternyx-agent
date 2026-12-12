@@ -1320,3 +1320,34 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   is tamper-evident and not tamper-proof; and no model was called, no hosted
   candidate was run and no external channel was contacted, so a re-engagement
   record is not a page, not a message and not a notification.
+- A published claim is published only with the gate that would close it.
+  `src/assurance-registry.mjs` holds the checks and the claims and refuses a
+  claim that names no gate (`ASSURANCE_CLAIM_WITHOUT_GATE`); a gate that did
+  not run or was skipped proves nothing, so its claim stays open or unproven;
+  a failed gate breaks a capability and keeps a limitation open; a limitation
+  no check can close is permanent and carries the procedure a human follows;
+  every published state is derived from the last run that actually happened
+  and the runs are on a hash chain, so a claim edited in the store is refused
+  with `ASSURANCE_LEDGER_TAMPERED`. `src/assurance-suite.mjs` runs an audit
+  of the boundary registry, a hostile fuzz with a benign negative control, a
+  hostile-mission red-team run against real stores, a regression gate on a
+  fixed objective, and a drift check that is skipped rather than faked.
+  `docs/honesty-ledger.md` publishes every claim with its gate and its state.
+  `src/assurance-acceptance.mjs` measures it over fifteen stages, all
+  passing, and every negative control fails. Evidence:
+  `assuranceExercised: true`, `claimTiedToAGate: true`,
+  `skippedGateProvesNothing: true`, `failedGateBreaksCapability: true`,
+  `manualLimitationNeverClosedByMachine: true`,
+  `runsRecordedOnAChain: true`, `suiteRunsOffline: true`,
+  `driftMeasured: false`, `scheduleInvokedByThisRepository: false`,
+  `modelCalls: 0`, `worldChecked: false`,
+  `externalChannelContacted: false`, `hostedVerified: false`. The release
+  gate records it as
+  `a-claim-is-published-only-with-the-gate-that-would-close-it`.
+  What this does not close: the scope is a caller-supplied label and not an
+  authenticated person; a check is only as good as the code that implements
+  it; nothing in this repository runs the suite on a schedule; the drift gate
+  was skipped; this is a local rehearsal, one SQLite file in one process,
+  with no network partition and no hosted surface; the chain is
+  tamper-evident and not tamper-proof; and no model was called, no hosted
+  candidate was run and no external channel was contacted.

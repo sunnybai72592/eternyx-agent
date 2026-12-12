@@ -91,6 +91,7 @@ export const ASSURANCE_REFUSALS = Object.freeze([
   'ASSURANCE_CHECK_NOT_RUNNABLE',
   'ASSURANCE_CHECK_RESULT_INVALID',
   'ASSURANCE_CLAIM_CHANGED',
+  'ASSURANCE_LEDGER_TAMPERED',
   'ASSURANCE_LEDGER_CLOSED'
 ]);
 
@@ -175,10 +176,10 @@ export function openAssuranceLedger(path, {
       const version = db.prepare('PRAGMA user_version').get().user_version;
       if (app === 0 && version === 0) {
         if (db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get().n !== 0) deny('INVALID_ASSURANCE_CONFIG');
-        db.exec("CREATE TABLE assurance_meta(id INTEGER PRIMARY KEY CHECK(id=1),scope TEXT NOT NULL,last_ms INTEGER NOT NULL,head_hash TEXT NOT NULL) STRICT;" +
-          "INSERT INTO assurance_meta VALUES(1,'" + JSON.stringify(owner) + "',0,'" + GENESIS + "');" +
+        db.exec("CREATE TABLE assurance_meta(id INTEGER PRIMARY KEY CHECK(id=1),scope TEXT NOT NULL,last_ms INTEGER NOT NULL,head_hash TEXT NOT NULL,claims_hash TEXT NOT NULL) STRICT;" +
+          "INSERT INTO assurance_meta VALUES(1,'" + JSON.stringify(owner) + "',0,'" + GENESIS + "','" + sha('[]') + "');" +
           "CREATE TABLE assurance_claims(id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('limitation','capability')),statement TEXT NOT NULL,gate TEXT NOT NULL,procedure TEXT,created_at INTEGER NOT NULL) STRICT;" +
-          "CREATE TABLE assurance_runs(seq INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,status TEXT NOT NULL,results TEXT NOT NULL,results_hash TEXT NOT NULL,prev_hash TEXT NOT NULL,entry_hash TEXT NOT NULL) STRICT;" +
+          "CREATE TABLE assurance_runs(seq INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,status TEXT NOT NULL,results TEXT NOT NULL,results_hash TEXT NOT NULL,claims_hash TEXT NOT NULL,prev_hash TEXT NOT NULL,entry_hash TEXT NOT NULL) STRICT;" +
           "CREATE TRIGGER assurance_run_no_update BEFORE UPDATE ON assurance_runs BEGIN SELECT RAISE(ABORT,'ASSURANCE_APPEND_ONLY'); END;" +
           "CREATE TRIGGER assurance_run_no_delete BEFORE DELETE ON assurance_runs BEGIN SELECT RAISE(ABORT,'ASSURANCE_APPEND_ONLY'); END;" +
           'PRAGMA application_id=' + APP + '; PRAGMA user_version=' + SCHEMA + ';');
@@ -192,16 +193,53 @@ export function openAssuranceLedger(path, {
   // The claims are code, not data, so they are written into the ledger once
   // and never edited. A claim that changed its statement between two runs
   // is a new claim, and the ledger refuses to pretend it is the old one.
+  //
+  // A claim that is already in the store is left exactly as it is, even when
+  // the code now says something different: the published ledger keeps the
+  // record it has, and the refusal happens when the run is attempted.
+  const changedClaims = new Set();
+
+  // The claims are published as soon as the ledger opens, so the ledger can
+  // be read before any check has run. Every status is still derived from the
+  // last run that actually happened, so an unrun gate leaves its claim open
+  // or unproven.
+  try { tx(() => { syncClaims(0); }); } catch (e) { db.close(); throw e; }
+
   function syncClaims(t) {
+    let added = false;
     for (const claim of claimList) {
       const row = db.prepare('SELECT kind,statement,gate FROM assurance_claims WHERE id=?').get(claim.id);
       if (row) {
-        if (row.statement !== claim.statement || row.gate !== claim.gate || row.kind !== claim.kind) deny('ASSURANCE_CLAIM_CHANGED');
+        if (row.statement !== claim.statement || row.gate !== claim.gate || row.kind !== claim.kind) { changedClaims.add(claim.id); continue; }
         continue;
       }
       db.prepare('INSERT INTO assurance_claims(id,kind,statement,gate,procedure,created_at) VALUES(?,?,?,?,?,?)')
         .run(claim.id, claim.kind, claim.statement, claim.gate, claim.procedure, t);
+      added = true;
     }
+    if (added) db.prepare('UPDATE assurance_meta SET claims_hash=? WHERE id=1').run(claimsHash());
+    return added;
+  }
+
+  // The hash of the published claims.
+  //
+  // The claims are written once and never edited, so the hash of the table is
+  // unchanged from one run to the next unless a new claim is added. It is
+  // recorded in the meta row and in every run, so a claim edited in the
+  // store is detected rather than believed.
+  function claimsHash() {
+    const rows = db.prepare('SELECT id,kind,statement,gate,procedure FROM assurance_claims ORDER BY id').all();
+    return sha(JSON.stringify(rows));
+  }
+
+  // The published claims must match the hash the ledger recorded.
+  //
+  // A claim edited in the store, behind the registry's back, changes the
+  // hash of the table without changing the hash the ledger published, and
+  // that difference is the tampering.
+  function assertClaimsIntact() {
+    const published = db.prepare('SELECT claims_hash FROM assurance_meta WHERE id=1').get().claims_hash;
+    if (published !== claimsHash()) deny('ASSURANCE_LEDGER_TAMPERED');
   }
 
   function now() {
@@ -220,6 +258,8 @@ export function openAssuranceLedger(path, {
   // nothing.
   async function run() {
     open();
+    if (changedClaims.size > 0) deny('ASSURANCE_CLAIM_CHANGED');
+    assertClaimsIntact();
     const results = [];
     for (const check of checkList) {
       let outcome;
@@ -248,12 +288,16 @@ export function openAssuranceLedger(path, {
 
     return tx(() => {
       const t = now();
-      syncClaims(t);
+      const added = syncClaims(t);
       const meta = db.prepare('SELECT head_hash FROM assurance_meta WHERE id=1').get();
+      const claimsHashNow = claimsHash();
+      const previous = db.prepare('SELECT claims_hash FROM assurance_runs ORDER BY seq DESC LIMIT 1').get();
+      if (previous && !added && previous.claims_hash !== claimsHashNow) deny('ASSURANCE_LEDGER_TAMPERED');
       const seq = (db.prepare('SELECT coalesce(max(seq),0) AS s FROM assurance_runs').get().s) + 1;
-      const entryHash = sha(['assurance-v1', seq, t, status, resultsHash, meta.head_hash].join('\u0000'));
-      db.prepare('INSERT INTO assurance_runs(seq,at,status,results,results_hash,prev_hash,entry_hash) VALUES(?,?,?,?,?,?,?)')
-        .run(seq, t, status, serialized, resultsHash, meta.head_hash, entryHash);
+      const entryHash = sha(['assurance-v1', seq, t, status, resultsHash, claimsHashNow, meta.head_hash].join('\u0000'));
+      db.prepare('INSERT INTO assurance_runs(seq,at,status,results,results_hash,claims_hash,prev_hash,entry_hash) VALUES(?,?,?,?,?,?,?,?)')
+        .run(seq, t, status, serialized, resultsHash, claimsHashNow, meta.head_hash, entryHash);
+      db.prepare('UPDATE assurance_meta SET claims_hash=? WHERE id=1').run(claimsHashNow);
       db.prepare('UPDATE assurance_meta SET head_hash=? WHERE id=1').run(entryHash);
       return { schema: ASSURANCE_SCHEMA, run: seq, at: t, status, results, claims: ledger() };
     });
@@ -266,7 +310,9 @@ export function openAssuranceLedger(path, {
   // names the manual gate is permanent.
   function ledger() {
     open();
-    const last = db.prepare('SELECT seq,at,status,results FROM assurance_runs ORDER BY seq DESC LIMIT 1').get();
+    assertClaimsIntact();
+    const last = db.prepare('SELECT seq,at,status,results,claims_hash FROM assurance_runs ORDER BY seq DESC LIMIT 1').get();
+    if (last && last.claims_hash !== claimsHash()) deny('ASSURANCE_LEDGER_TAMPERED');
     const byId = new Map();
     if (last) {
       for (const result of JSON.parse(last.results)) byId.set(result.id, result);
@@ -294,14 +340,14 @@ export function openAssuranceLedger(path, {
         procedure: claim.procedure,
         state,
         gateState: result === null ? 'not-run' : result.state,
-        run: last === null ? null : last.seq
+        run: last === undefined || last === null ? null : last.seq
       });
     }
     return entries;
   }
 
   // The claims, as the registry was given them.
-  function claims() {
+  function publishedClaims() {
     open();
     return db.prepare('SELECT id,kind,statement,gate,procedure FROM assurance_claims ORDER BY id').all();
   }
@@ -320,8 +366,9 @@ export function openAssuranceLedger(path, {
     let prev = GENESIS;
     for (const row of rows) {
       if (sha(row.results) !== row.results_hash) return { valid: false, brokenAt: row.seq, reason: 'RESULTS_HASH_MISMATCH', entries: rows.length, headHash: null };
+      if (row.claims_hash !== claimsHash()) return { valid: false, brokenAt: row.seq, reason: 'CLAIMS_HASH_MISMATCH', entries: rows.length, headHash: null };
       if (row.prev_hash !== prev) return { valid: false, brokenAt: row.seq, reason: 'PREV_HASH_MISMATCH', entries: rows.length, headHash: null };
-      const expected = sha(['assurance-v1', row.seq, row.at, row.status, row.results_hash, row.prev_hash].join('\u0000'));
+      const expected = sha(['assurance-v1', row.seq, row.at, row.status, row.results_hash, row.claims_hash, row.prev_hash].join('\u0000'));
       if (expected !== row.entry_hash) return { valid: false, brokenAt: row.seq, reason: 'ENTRY_HASH_MISMATCH', entries: rows.length, headHash: null };
       prev = row.entry_hash;
     }
@@ -355,7 +402,7 @@ export function openAssuranceLedger(path, {
   return Object.freeze({
     run,
     ledger,
-    claims,
+    claims: publishedClaims,
     runs,
     verify,
     evidence,

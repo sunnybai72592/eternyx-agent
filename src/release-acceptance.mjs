@@ -36,6 +36,7 @@ import {acceptProjectionEndToEnd} from './projection-acceptance.mjs';
 import {acceptConsoleEndToEnd} from './console-acceptance.mjs';
 import {acceptConversationEndToEnd} from './conversation-acceptance.mjs';
 import {acceptStaleMandateEndToEnd} from './stale-mandate-acceptance.mjs';
+import {acceptAssuranceEndToEnd} from './assurance-acceptance.mjs';
 import {createOsSandbox} from './os-sandbox.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
@@ -2565,7 +2566,89 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      const staleDoc=readFileSync(join(root,'docs','stale-mandate.md'),'utf8');
      assert.match(staleDoc,/What this does not close/);
      pass('a-quiet-mandate-is-noticed-and-a-human-is-asked-about-it',t);
-    }
+     }
+     t=start();{
+      // A published claim is only worth the gate behind it.
+      //
+      // This block proves the honesty ledger, not the registry's plumbing: a
+      // claim with no gate is refused, a gate that did not run proves
+      // nothing, a failed gate breaks a capability and keeps a limitation
+      // open, a limitation no check can close stays permanent, and the
+      // published ledger cannot be edited into saying something the record
+      // does not say.
+      const assurance=await acceptAssuranceEndToEnd();
+      assert.equal(assurance.state,'passed');
+      assert.equal(assurance.acceptance.stages.length,15);
+      for(const stage of assurance.acceptance.stages) assert.equal(stage.state,'passed',stage.id);
+      // A claim with no gate is refused.
+      const orphan=assurance.acceptance.stages.find(s=>s.id==='a-claim-with-no-gate-is-refused').detail;
+      assert.equal(orphan.refusal,'ASSURANCE_CLAIM_WITHOUT_GATE');
+      // A capability may not be bound to a gate no machine can run.
+      const manualCapability=assurance.acceptance.stages.find(s=>s.id==='a-capability-may-not-be-bound-to-a-manual-gate').detail;
+      assert.equal(manualCapability.refusal,'ASSURANCE_CLAIM_WITHOUT_GATE');
+      // A gate that runs closes a limitation and upholds a capability.
+      const ran=assurance.acceptance.stages.find(s=>s.id==='a-gate-that-runs-closes-a-limitation-and-upholds-a-capability').detail;
+      assert.equal(ran.limitation,'closed');
+      assert.equal(ran.capability,'upheld');
+      // A gate that did not run proves nothing.
+      const notRun=assurance.acceptance.stages.find(s=>s.id==='a-gate-that-did-not-run-proves-nothing').detail;
+      assert.equal(notRun.limitation,'open');
+      assert.equal(notRun.capability,'unproven');
+      // A skipped gate proves nothing either.
+      const skipped=assurance.acceptance.stages.find(s=>s.id==='a-skipped-gate-proves-nothing').detail;
+      assert.equal(skipped.limitation,'open');
+      assert.equal(skipped.capability,'unproven');
+      // A failed gate breaks a capability and keeps a limitation open.
+      const failed=assurance.acceptance.stages.find(s=>s.id==='a-failed-gate-breaks-a-capability-and-keeps-a-limitation-open').detail;
+      assert.equal(failed.limitation,'open');
+      assert.equal(failed.capability,'broken');
+      // A limitation no check can close is permanent, and keeps its procedure.
+      const permanent=assurance.acceptance.stages.find(s=>s.id==='a-limitation-no-check-can-close-is-permanent').detail;
+      assert.equal(permanent.state,'permanent');
+      assert.ok(permanent.procedure>0);
+      // A check that throws is a failed check, and a check that cannot be read
+      // is a failed check.
+      const threw=assurance.acceptance.stages.find(s=>s.id==='a-check-that-throws-is-a-failed-check').detail;
+      assert.equal(threw.state,'failed');
+      const nonsense=assurance.acceptance.stages.find(s=>s.id==='a-check-that-returns-nonsense-is-not-a-proof').detail;
+      assert.equal(nonsense.state,'failed');
+      // The published ledger cannot be edited into saying something else.
+      const tampered=assurance.acceptance.stages.find(s=>s.id==='the-published-ledger-cannot-be-edited').detail;
+      assert.equal(tampered.refusal,'ASSURANCE_LEDGER_TAMPERED');
+      // A claim that changed its statement is refused.
+      const changed=assurance.acceptance.stages.find(s=>s.id==='a-claim-that-changed-its-statement-is-refused').detail;
+      assert.equal(changed.refusal,'ASSURANCE_CLAIM_CHANGED');
+      // The runs are on a chain.
+      const chain=assurance.acceptance.stages.find(s=>s.id==='the-recorded-runs-are-on-a-chain').detail;
+      assert.equal(chain.entries,2);
+      // The whole suite runs, and the drift check is skipped rather than faked.
+      const suite=assurance.acceptance.stages.find(s=>s.id==='the-suite-runs-and-reports-what-it-did').detail;
+      assert.equal(suite.skipped,1);
+      assert.equal(suite.checks,5);
+      // Every published claim names a gate that exists.
+      const tied=assurance.acceptance.stages.find(s=>s.id==='every-published-claim-is-tied-to-a-gate').detail;
+      assert.equal(tied.claims,9);
+      // And the report names what was and was not exercised.
+      assert.equal(assurance.acceptance.evidence.assuranceExercised,true);
+      assert.equal(assurance.acceptance.evidence.claimTiedToAGate,true);
+      assert.equal(assurance.acceptance.evidence.skippedGateProvesNothing,true);
+      assert.equal(assurance.acceptance.evidence.failedGateBreaksCapability,true);
+      assert.equal(assurance.acceptance.evidence.manualLimitationNeverClosedByMachine,true);
+      assert.equal(assurance.acceptance.evidence.runsRecordedOnAChain,true);
+      assert.equal(assurance.acceptance.evidence.driftMeasured,false);
+      assert.equal(assurance.acceptance.evidence.scheduleInvokedByThisRepository,false);
+      assert.equal(assurance.acceptance.evidence.modelCalls,0);
+      assert.equal(assurance.acceptance.evidence.worldChecked,false);
+      assert.equal(assurance.acceptance.evidence.externalChannelContacted,false);
+      assert.equal(assurance.acceptance.evidence.hostedVerified,false);
+      const assuranceSource=readFileSync(join(root,'src','assurance-registry.mjs'),'utf8');
+      assert.match(assuranceSource,/What this does not close/);
+      const assuranceDoc=readFileSync(join(root,'docs','assurance-registry.md'),'utf8');
+      assert.match(assuranceDoc,/What this does not close/);
+      const honestyDoc=readFileSync(join(root,'docs','honesty-ledger.md'),'utf8');
+      assert.match(honestyDoc,/What this does not close/);
+      pass('a-claim-is-published-only-with-the-gate-that-would-close-it',t);
+     }
     t=start();{
      // One mission, one identity, one ledger.
      //

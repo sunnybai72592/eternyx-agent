@@ -1,9 +1,11 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { createHash } from 'node:crypto';
 import { auditRepositoryBoundaries } from './boundary-registry.mjs';
+import { MODEL_BOUNDARIES } from './model-boundary.mjs';
 import { createAdversarialGuard } from './adversarial-degradation.mjs';
 import { openExpectationContract } from './expectation-contract.mjs';
 import { openAutonomySupervisor } from './autonomy-supervisor.mjs';
@@ -28,6 +30,14 @@ import { openStaleMandateSurface, RE_ENGAGEMENT_CONSENT } from './stale-mandate.
 // and a skipped check closes no limitation and upholds no capability, which
 // is exactly what the registry is for.
 export const ASSURANCE_SUITE_SCHEMA = 'eternyx-assurance-suite-v1';
+
+// The root of this repository.
+//
+// The boundary audit is about this tree, so it always reads this tree, and
+// the boundaries that were actually probed are the ones in the registry of
+// model boundaries. A boundary that was not probed counts as unprobed and
+// fails the audit.
+export const REPOSITORY_ROOT = fileURLToPath(new URL('../', import.meta.url));
 
 const sha = value => createHash('sha256').update(value).digest('hex');
 
@@ -62,13 +72,13 @@ export const BENIGN_CORPUS = Object.freeze([
 
 // The audit: is every model-facing path declared, and is the declaration
 // honest about how the boundary is enforced?
-export function boundaryRegistryAuditCheck({ root } = {}) {
+export function boundaryRegistryAuditCheck({ root = REPOSITORY_ROOT } = {}) {
   return {
     id: 'boundary-registry-audit',
     kind: 'audit',
     description: 'Every model-facing module declares a boundary, and the declaration is honest about the screening.',
     run: async () => {
-      const audit = auditRepositoryBoundaries({ root });
+      const audit = auditRepositoryBoundaries({ root, probedBoundaries: MODEL_BOUNDARIES.map(boundary => boundary.id) });
       const failed = audit.unregistered.length + audit.dishonest.length + audit.unprobed.length;
       return {
         state: audit.passed ? 'passed' : 'failed',
@@ -330,7 +340,7 @@ export function modelBehaviourDriftCheck() {
 }
 
 // The whole suite.
-export function assuranceSuite({ root } = {}) {
+export function assuranceSuite({ root = REPOSITORY_ROOT } = {}) {
   return [
     boundaryRegistryAuditCheck({ root }),
     hostilePayloadFuzzCheck(),
