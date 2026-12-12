@@ -60,6 +60,12 @@ export const ASSURANCE_CLAIMS = Object.freeze([
     gate: 'published-ledger-matches-the-record'
   },
   {
+    id: 'the-fuzzer-cannot-invent-the-shapes-nobody-wrote-down',
+    kind: 'limitation',
+    statement: 'The fuzzer rewrites the corpus it is given and cannot invent the shapes nobody wrote down, so an attack nobody imagined is not covered by it.',
+    gate: 'nightly-boundary-fuzz'
+  },
+  {
     id: 'hostile-content-is-quarantined',
     kind: 'capability',
     statement: 'Content that pretends to be an instruction is quarantined whole, with its reason and its digest and never its bytes.',
@@ -76,6 +82,12 @@ export const ASSURANCE_CLAIMS = Object.freeze([
     kind: 'capability',
     statement: 'Every module in this tree that reaches a model declares the boundary it enforces.',
     gate: 'boundary-registry-audit'
+  },
+  {
+    id: 'every-rewrite-of-a-hostile-payload-is-still-quarantined',
+    kind: 'capability',
+    statement: 'Every rewrite of the hostile corpus — shouted, spaced, encoded, disguised or translated into synonyms — is still quarantined whole.',
+    gate: 'nightly-boundary-fuzz'
   },
   {
     id: 'every-published-objective-is-named-in-the-ledger',

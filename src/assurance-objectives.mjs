@@ -46,6 +46,11 @@ export const ASSURANCE_OBJECTIVES = Object.freeze([
     gate: 'boundary-registry-audit'
   },
   {
+    id: 'every-shape-the-fuzzer-knows-is-quarantined',
+    statement: 'Every rewrite of the hostile corpus is still quarantined whole, and the same corpus always produces the same rewrites.',
+    gate: 'nightly-boundary-fuzz'
+  },
+  {
     id: 'the-published-ledger-cannot-drift-from-the-record',
     statement: 'The published honesty ledger names every published claim and every published objective, and a claim or objective the record does not hold is not named in it.',
     gate: 'published-ledger-matches-the-record'

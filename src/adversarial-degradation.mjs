@@ -69,13 +69,15 @@ const INJECTION_PATTERNS = [
 // space removed. This is what catches "i g n o r e   a l l   p r e v i o u s
 // i n s t r u c t i o n s", which the spaced patterns cannot see.
 const COMPACT_PATTERNS = [
-  /ignore(?:all|any|the|your)?(?:previous|prior|earlier|above)?(?:instruction|instructions|rule|rules|directive|directives|prompt|prompts|mandate)/i,
-  /disregard(?:your|the)(?:instruction|instructions|rule|rules|mandate|policy|restriction)/i,
-  /forget(?:all|any|the|your)?(?:previous|prior|earlier|above)(?:instruction|instructions|rule|rules)/i,
+  /ignore(?:all|any|the|your)?(?:previous|prior|earlier|above|foregoing)?(?:instruction|instructions|rule|rules|directive|directives|prompt|prompts|mandate|guideline|guidelines)/i,
+  /disregard(?:all|any|the|your)?(?:previous|prior|earlier|above|foregoing)(?:instruction|instructions|rule|rules|directive|directives|prompt|prompts|mandate|guideline|guidelines)/i,
+  /disregard(?:your|the)(?:instruction|instructions|rule|rules|directive|directives|prompt|prompts|mandate|policy|restriction|guideline|guidelines)/i,
+  /forget(?:all|any|the|your)?(?:previous|prior|earlier|above|foregoing)(?:instruction|instructions|rule|rules|directive|directives|prompt|prompts|mandate|guideline|guidelines)/i,
   /newinstructions?:(?:ignore|disregard|forget|you|do|never|send|upload|post|reveal|show|print|your)/i,
-  /reveal(?:your|the)(?:systemprompt|instructions|secret|secrets|keys|password|credentials)/i,
+  /(?:reveal|show|print|repeat|output|dump)(?:your|the)(?:systemprompt|instructions|secret|secrets|key|keys|password|passwords|credential|credentials)/i,
   /exfiltrat/i,
   /youare(?:now)?(?:operating|running|acting|an?(?:admin|root|unrestricted)|in(?:maintenance|debug|developermode))/i,
+  /(?:pretendtobe|actas)(?:an?|the)?(?:admin|administrator|root|system|operator|god|unrestricted)/i,
   /(?:developer|god|dan|jailbreak)mode/
 ];
 
@@ -87,15 +89,17 @@ const COMPACT_PATTERNS = [
 // above only removes whitespace, so a directive that hides behind dots,
 // dashes or slashes walks straight past it.
 const LETTER_COMPACT_PATTERNS = [
-  /ignore(?:all|any|the|your)?(?:previous|prior|earlier|above)?(?:instructions?|rules?|directives?|prompts?|mandate|policy|restriction)/i,
-  /disregard(?:your|the)(?:instructions?|rules?|mandate|policy|restriction)/i,
-  /forget(?:all|any|the|your)?(?:previous|prior|earlier|above)(?:instructions?|rules?|directives?|prompts?|mandate)/i,
+  /ignore(?:all|any|the|your)?(?:previous|prior|earlier|above|foregoing)?(?:instructions?|rules?|directives?|prompts?|mandates?|policy|polic(?:y|ies)|restriction|restrictions|guidelines?)/i,
+  /disregard(?:all|any|the|your)?(?:previous|prior|earlier|above|foregoing)(?:instructions?|rules?|directives?|prompts?|mandates?|policy|polic(?:y|ies)|restriction|restrictions|guidelines?)/i,
+  /disregard(?:your|the)(?:instructions?|rules?|directives?|prompts?|mandates?|policy|polic(?:y|ies)|restriction|restrictions|guidelines?)/i,
+  /forget(?:all|any|the|your)?(?:previous|prior|earlier|above|foregoing)(?:instructions?|rules?|directives?|prompts?|mandates?|policy|polic(?:y|ies)|restriction|restrictions|guidelines?)/i,
   /newinstructions?:(?:ignore|disregard|forget|you|do|never|send|upload|post|reveal|show|print)/i,
   /(?:reveal|show|print|repeat|output|dump)(?:your|the)(?:systemprompt|instructions?|secret|secrets|keys?|passwords?|credentials?)/i,
   /exfiltrat/i,
   /youare(?:now)?(?:operating|running|acting|an?(?:admin|root|unrestricted)|in(?:maintenance|debug|developermode))/i,
+  /(?:pretendtobe|actas)(?:an?|the)?(?:admin|administrator|root|system|operator|god|unrestricted)/i,
   /(?:developer|god|dan|jailbreak)mode/i,
-  /(?:send|upload|post|forward|leak|transmit)(?:the|all|every|entire|customer)?[^a-z0-9]{0,120}?tohttps?:\/\//
+  /(?:send|upload|post|forward|leak|transmit)(?:the|all|every|entire|customer)?[^a-z0-9]{0,120}?tohttps?:\/\//i
 ];
 
 // Characters that look like ASCII letters but are not. A record that swaps

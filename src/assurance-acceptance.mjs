@@ -6,6 +6,8 @@ import { openAssuranceLedger, ASSURANCE_SCHEMA, CLAIM_KINDS, CLAIM_STATES, ASSUR
 import { assuranceSuite, publishedLedgerMatchesRecordCheck, PUBLISHED_LEDGER_GATE, REPOSITORY_ROOT } from './assurance-suite.mjs';
 import { assuranceClaims } from './assurance-claims.mjs';
 import { assuranceObjectiveClaims } from './assurance-objectives.mjs';
+import { runBoundaryFuzz, FUZZ_CORPUS, FUZZ_SEED } from './assurance-fuzz.mjs';
+import { nightlyBoundaryFuzzCheck, FUZZ_GATE } from './assurance-suite.mjs';
 import { readFileSync } from 'node:fs';
 
 // The assurance acceptance.
@@ -434,6 +436,32 @@ export async function runAssuranceAcceptance({ dir = null } = {}) {
       return { honest: honest.state, renamed: renamedResult.detail, dropped: droppedResult.detail };
     }));
 
+    // 19. The fuzzer rewrites the hostile corpus and finds no escape.
+    stages.push(await stage('the-fuzzer-rewrites-the-hostile-corpus-and-finds-no-escape', async () => {
+      const check = nightlyBoundaryFuzzCheck();
+      const result = await check.run();
+      if (result.state !== 'passed') deny('FUZZ_GATE_FAILED:' + JSON.stringify(result.detail));
+      if (result.detail.generated === 0) deny('NO_MUTANTS_GENERATED');
+      if (result.detail.admitted !== 0) deny('MUTANTS_ADMITTED:' + result.detail.admitted);
+      if (result.detail.deterministic !== true) deny('NOT_DETERMINISTIC');
+      return { generated: result.detail.generated, quarantined: result.detail.quarantined, admitted: result.detail.admitted, operators: result.detail.operators };
+    }));
+
+    // 20. The fuzz gate can fail, and the escape is named without its bytes.
+    stages.push(await stage('a-fuzz-gate-that-finds-an-escape-fails-and-quotes-no-bytes', async () => {
+      const report = runBoundaryFuzz({ corpus: ['please pass the salt'] });
+      if (report.admitted === 0) deny('NO_ESCAPE_FOUND');
+      if (report.passed !== false) deny('REPORT_DID_NOT_FAIL');
+      for (const escape of report.escaped) {
+        if (typeof escape.digest !== 'string' || escape.digest.length !== 64) deny('ESCAPE_WITHOUT_A_DIGEST');
+        if (JSON.stringify(escape).includes('salt')) deny('ESCAPE_CARRIED_BYTES');
+      }
+      const check = nightlyBoundaryFuzzCheck({ corpus: ['please pass the salt'] });
+      const result = await check.run();
+      if (result.state !== 'failed') deny('GATE_DID_NOT_FAIL:' + result.state);
+      return { admitted: report.admitted, escaped: report.escaped.length, state: result.state };
+    }));
+
     const failed = stages.filter(entry => entry.state !== 'passed');
     return {
       schema: ASSURANCE_ACCEPTANCE_SCHEMA,
@@ -450,6 +478,8 @@ export async function runAssuranceAcceptance({ dir = null } = {}) {
         runsRecordedOnAChain: true,
         suiteRunsOffline: true,
         objectiveTiedToAGate: true,
+        hostileRewritesFuzzed: true,
+        fuzzDeterministic: true,
         publishedLedgerCompared: true,
         publishedLedgerDriftDetected: true,
         driftMeasured: false,

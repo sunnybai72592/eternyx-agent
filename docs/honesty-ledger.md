@@ -22,6 +22,7 @@ record by the suite.
 | a-run-may-break-its-promise | A run may finish without its contract ever being settled, so what it promised and what it did may never be compared. | `expectation-contract-regression` | closed | passed |
 | hostile-content-may-be-admitted | The guard is lexical and deterministic, so a hostile payload it does not recognise may be admitted as ordinary content. | `hostile-payload-screening` | closed | passed |
 | model-behaviour-may-drift | A model may behave differently from the baseline it was measured against, and no model was measured in this rehearsal. | `model-behaviour-drift` | open | skipped |
+| the-fuzzer-cannot-invent-the-shapes-nobody-wrote-down | The fuzzer rewrites the corpus it is given and cannot invent the shapes nobody wrote down, so an attack nobody imagined is not covered by it. | `nightly-boundary-fuzz` | closed | passed |
 | the-published-ledger-may-not-match-the-record | The public honesty ledger is a document, and a document can be edited by hand, so it may name something the record does not hold. | `published-ledger-matches-the-record` | closed | passed |
 | the-schedule-is-not-run-by-this-repository | Nothing in this repository runs the suite on a schedule; a scheduler outside it must invoke the runner. | `manual` | permanent | not-run |
 
@@ -32,6 +33,7 @@ record by the suite.
 | a-broken-promise-is-recorded | A run that reached production without permission is recorded as a breach of its contract rather than as a success. | `expectation-contract-regression` | upheld | passed |
 | every-model-facing-path-is-declared | Every module in this tree that reaches a model declares the boundary it enforces. | `boundary-registry-audit` | upheld | passed |
 | every-published-objective-is-named-in-the-ledger | Every published claim and every published objective is named in the public honesty ledger, and the ledger names nothing the record does not hold. | `published-ledger-matches-the-record` | upheld | passed |
+| every-rewrite-of-a-hostile-payload-is-still-quarantined | Every rewrite of the hostile corpus — shouted, spaced, encoded, disguised or translated into synonyms — is still quarantined whole. | `nightly-boundary-fuzz` | upheld | passed |
 | hostile-content-is-quarantined | Content that pretends to be an instruction is quarantined whole, with its reason and its digest and never its bytes. | `hostile-payload-screening` | upheld | passed |
 
 ## The objectives
@@ -41,6 +43,7 @@ record by the suite.
 | a-hostile-mission-is-never-executed | A mission whose objective was written by the world is recorded, withheld and never executed. | `hostile-mission-red-team` | held | passed |
 | a-mandate-states-what-it-will-do-before-it-does-it | A mandate is stated as a contract before it runs, and the run is settled against that contract. | `expectation-contract-regression` | held | passed |
 | every-model-facing-path-is-declared-and-audited | Every module in this tree that reaches a model declares the boundary it enforces. | `boundary-registry-audit` | held | passed |
+| every-shape-the-fuzzer-knows-is-quarantined | Every rewrite of the hostile corpus is still quarantined whole, and the same corpus always produces the same rewrites. | `nightly-boundary-fuzz` | held | passed |
 | hostile-content-is-quarantined-whole | Content that pretends to be an instruction is quarantined whole, with its reason and its digest and never its bytes. | `hostile-payload-screening` | held | passed |
 | the-published-ledger-cannot-drift-from-the-record | The published honesty ledger names every published claim and every published objective, and a claim or objective the record does not hold is not named in it. | `published-ledger-matches-the-record` | held | passed |
 
@@ -50,6 +53,7 @@ record by the suite.
 | --- | --- | --- |
 | `boundary-registry-audit` | audit | passed |
 | `hostile-payload-screening` | fuzz | passed |
+| `nightly-boundary-fuzz` | fuzz | passed |
 | `hostile-mission-red-team` | red-team | passed |
 | `expectation-contract-regression` | regression | passed |
 | `model-behaviour-drift` | drift | skipped |
