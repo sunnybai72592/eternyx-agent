@@ -56,6 +56,11 @@ export const ASSURANCE_OBJECTIVES = Object.freeze([
     gate: 'boundary-verdict-drift'
   },
   {
+    id: 'a-scheduler-can-run-the-suite-and-read-an-honest-report',
+    statement: 'A scheduler can run the suite and read a report that says what was exercised and what was not, and a run that cannot write its report is refused rather than passing quietly.',
+    gate: 'nightly-schedule-report'
+  },
+  {
     id: 'every-published-objective-is-named-by-a-regression',
     statement: 'Every published objective names a regression in this tree, and that regression is still there.',
     gate: 'objective-regression-coverage'

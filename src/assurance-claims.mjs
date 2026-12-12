@@ -49,9 +49,9 @@ export const ASSURANCE_CLAIMS = Object.freeze([
   {
     id: 'the-schedule-is-not-run-by-this-repository',
     kind: 'limitation',
-    statement: 'Nothing in this repository runs the suite on a schedule; a scheduler outside it must invoke the runner.',
+    statement: 'The schedule belongs to the host that calls the runner, so a run that did not happen leaves no trace this repository can see.',
     gate: MANUAL_GATE,
-    procedure: 'A scheduler outside this repository invokes node src/assurance-cli.mjs run and keeps the resulting report. Nothing in this tree can start that.'
+    procedure: 'A scheduler — cron, a systemd timer, or a hosted workflow — invokes node src/assurance-schedule-cli.mjs run --report <absolute path> and keeps the report. Nothing in this tree can start that scheduler, and a skipped or throttled run is invisible here.'
   },
   {
     id: 'the-published-ledger-may-not-match-the-record',
@@ -100,6 +100,12 @@ export const ASSURANCE_CLAIMS = Object.freeze([
     kind: 'capability',
     statement: 'A payload the boundary used to quarantine and now trusts, or the other way round, is drift, and it fails the gate that compares the boundary against the recorded verdicts.',
     gate: 'boundary-verdict-drift'
+  },
+  {
+    id: 'the-scheduler-run-writes-an-honest-report',
+    kind: 'capability',
+    statement: 'A scheduler can invoke the runner, the runner writes a report to the path it was given, and the report says what was exercised and what was not.',
+    gate: 'nightly-schedule-report'
   },
   {
     id: 'every-objective-is-named-by-a-regression',

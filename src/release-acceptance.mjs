@@ -2578,7 +2578,7 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       // does not say.
       const assurance=await acceptAssuranceEndToEnd();
       assert.equal(assurance.state,'passed');
-      assert.equal(assurance.acceptance.stages.length,24);
+      assert.equal(assurance.acceptance.stages.length,26);
       for(const stage of assurance.acceptance.stages) assert.equal(stage.state,'passed',stage.id);
       // A claim with no gate is refused.
       const orphan=assurance.acceptance.stages.find(s=>s.id==='a-claim-with-no-gate-is-refused').detail;
@@ -2624,10 +2624,10 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       // The whole suite runs, and the drift check is skipped rather than faked.
       const suite=assurance.acceptance.stages.find(s=>s.id==='the-suite-runs-and-reports-what-it-did').detail;
       assert.equal(suite.skipped,1);
-      assert.equal(suite.checks,9);
+      assert.equal(suite.checks,10);
       // Every published claim names a gate that exists.
       const tied=assurance.acceptance.stages.find(s=>s.id==='every-published-claim-is-tied-to-a-gate').detail;
-      assert.equal(tied.claims,16);
+      assert.equal(tied.claims,17);
       // And the report names what was and was not exercised.
       assert.equal(assurance.acceptance.evidence.assuranceExercised,true);
       assert.equal(assurance.acceptance.evidence.claimTiedToAGate,true);
@@ -2659,14 +2659,14 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      // every objective, and a ledger that was edited by hand is detected.
      const assurance=await acceptAssuranceEndToEnd();
      assert.equal(assurance.state,'passed');
-     assert.equal(assurance.acceptance.stages.length,24);
+     assert.equal(assurance.acceptance.stages.length,26);
      for(const stage of assurance.acceptance.stages) assert.equal(stage.state,'passed',stage.id);
      // An objective with no gate is refused.
      const orphanObjective=assurance.acceptance.stages.find(s=>s.id==='an-objective-with-no-gate-is-refused').detail;
      assert.equal(orphanObjective.refusal,'ASSURANCE_CLAIM_WITHOUT_GATE');
      // Every published objective is tied to a gate that runs, and held by it.
      const objectives=assurance.acceptance.stages.find(s=>s.id==='every-published-objective-is-tied-to-a-gate-that-runs').detail;
-     assert.equal(objectives.objectives,8);
+     assert.equal(objectives.objectives,9);
      for(const state of objectives.states) assert.equal(state,'held');
      // The published ledger names the record, and an edit to it is detected.
      const drift=assurance.acceptance.stages.find(s=>s.id==='the-published-ledger-cannot-drift-from-the-record').detail;
@@ -2706,7 +2706,7 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      // by digest rather than by its bytes.
      const assurance=await acceptAssuranceEndToEnd();
      assert.equal(assurance.state,'passed');
-     assert.equal(assurance.acceptance.stages.length,24);
+     assert.equal(assurance.acceptance.stages.length,26);
      for(const stage of assurance.acceptance.stages) assert.equal(stage.state,'passed',stage.id);
      // The fuzz rewrites the corpus and finds no escape.
      const fuzz=assurance.acceptance.stages.find(s=>s.id==='the-fuzzer-rewrites-the-hostile-corpus-and-finds-no-escape').detail;
@@ -2744,7 +2744,7 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      // regressions it found.
      const assurance=await acceptAssuranceEndToEnd();
      assert.equal(assurance.state,'passed');
-     assert.equal(assurance.acceptance.stages.length,24);
+     assert.equal(assurance.acceptance.stages.length,26);
      for(const stage of assurance.acceptance.stages) assert.equal(stage.state,'passed',stage.id);
      // Every published objective names a regression.
      const covered=assurance.acceptance.stages.find(s=>s.id==='every-published-objective-is-named-by-a-regression').detail;
@@ -2784,7 +2784,7 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      // named by its digest rather than by its bytes.
      const assurance=await acceptAssuranceEndToEnd();
      assert.equal(assurance.state,'passed');
-     assert.equal(assurance.acceptance.stages.length,24);
+     assert.equal(assurance.acceptance.stages.length,26);
      for(const stage of assurance.acceptance.stages) assert.equal(stage.state,'passed',stage.id);
      // The verdicts are compared against the recorded baseline.
      const drift=assurance.acceptance.stages.find(s=>s.id==='the-boundary-still-gives-the-verdicts-the-baseline-recorded').detail;
@@ -2813,6 +2813,48 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      const honestyDoc=readFileSync(join(root,'docs','honesty-ledger.md'),'utf8');
      assert.match(honestyDoc,/What this does not close/);
      pass('the-boundary-still-gives-the-verdicts-the-baseline-recorded',t);
+    }
+    t=start();{
+     // A scheduler can run the suite and read an honest report.
+     //
+     // This block proves the AH-6 addition: the repository can be called on a
+     // schedule, the run writes a report to an absolute path, the report says
+     // what was exercised and what was not, and a run that cannot write its
+     // report is refused rather than passing quietly.
+     const assurance=await acceptAssuranceEndToEnd();
+     assert.equal(assurance.state,'passed');
+     assert.equal(assurance.acceptance.stages.length,26);
+     for(const stage of assurance.acceptance.stages) assert.equal(stage.state,'passed',stage.id);
+     // The runner writes a report and the report is honest.
+     const schedule=assurance.acceptance.stages.find(s=>s.id==='a-scheduler-can-run-the-suite-and-read-an-honest-report').detail;
+     assert.equal(schedule.reportWritten,true);
+     assert.equal(schedule.honest,true);
+     // And a run that cannot write its report is refused.
+     const refused=assurance.acceptance.stages.find(s=>s.id==='a-run-that-cannot-write-its-report-is-refused').detail;
+     assert.match(refused.relative,/INVALID_REPORT_PATH/);
+     assert.match(refused.missing,/INVALID_REPORT_PATH/);
+     assert.match(refused.directory,/INVALID_REPORT_PATH/);
+     // The report says what was and was not exercised.
+     assert.equal(assurance.acceptance.evidence.schedulerCanRunTheSuite,true);
+     assert.equal(assurance.acceptance.evidence.scheduleReportIsHonest,true);
+     assert.equal(assurance.acceptance.evidence.driftMeasured,false);
+     assert.equal(assurance.acceptance.evidence.scheduleInvokedByThisRepository,false);
+     assert.equal(assurance.acceptance.evidence.modelCalls,0);
+     assert.equal(assurance.acceptance.evidence.worldChecked,false);
+     assert.equal(assurance.acceptance.evidence.externalChannelContacted,false);
+     assert.equal(assurance.acceptance.evidence.hostedVerified,false);
+     const scheduleSource=readFileSync(join(root,'src','assurance-schedule.mjs'),'utf8');
+     assert.match(scheduleSource,/What this does not close/);
+     const scheduleCli=readFileSync(join(root,'src','assurance-schedule-cli.mjs'),'utf8');
+     assert.match(scheduleCli,/What this does not close/);
+     const workflow=readFileSync(join(root,'.github','workflows','nightly-assurance.yml'),'utf8');
+     assert.match(workflow,/schedule:/);
+     assert.match(workflow,/nightly-assurance-cli\.mjs/);
+     const registryDoc=readFileSync(join(root,'docs','assurance-registry.md'),'utf8');
+     assert.match(registryDoc,/What this does not close/);
+     const honestyDoc=readFileSync(join(root,'docs','honesty-ledger.md'),'utf8');
+     assert.match(honestyDoc,/What this does not close/);
+     pass('a-scheduler-can-run-the-suite-and-read-an-honest-report',t);
     }
     t=start();{
      // One mission, one identity, one ledger.

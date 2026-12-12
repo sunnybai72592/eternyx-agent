@@ -7,6 +7,8 @@ import { assuranceSuite, publishedLedgerMatchesRecordCheck, PUBLISHED_LEDGER_GAT
 import { assuranceClaims } from './assurance-claims.mjs';
 import { assuranceObjectiveClaims } from './assurance-objectives.mjs';
 import { boundaryVerdictDriftCheck, VERDICT_DRIFT_GATE } from './assurance-suite.mjs';
+import { nightlyScheduleReportCheck, NIGHTLY_SCHEDULE_GATE } from './assurance-suite.mjs';
+import { runNightlyAssurance } from './assurance-schedule.mjs';
 import { runBoundaryFuzz, FUZZ_CORPUS, FUZZ_SEED } from './assurance-fuzz.mjs';
 import { HOSTILE_CORPUS, BENIGN_CORPUS } from './assurance-suite.mjs';
 import { nightlyBoundaryFuzzCheck, FUZZ_GATE } from './assurance-suite.mjs';
@@ -526,6 +528,29 @@ export async function runAssuranceAcceptance({ dir = null } = {}) {
       }
     }));
 
+    // 25. A scheduler can run the suite and read an honest report.
+    stages.push(await stage('a-scheduler-can-run-the-suite-and-read-an-honest-report', async () => {
+      const check = nightlyScheduleReportCheck();
+      const result = await check.run();
+      if (result.state !== 'passed') deny('SCHEDULE_CHECK_FAILED:' + JSON.stringify(result.detail));
+      if (result.evidence.reportWritten !== true) deny('NO_REPORT');
+      if (result.evidence.reportHonest !== true) deny('THE_REPORT_WAS_NOT_HONEST');
+      if (result.evidence.noPayloadQuoted !== true) deny('THE_REPORT_QUOTED_A_PAYLOAD');
+      if (result.evidence.relativePathRefused !== true) deny('A_RELATIVE_REPORT_PATH_WAS_ACCEPTED');
+      return { reportWritten: result.evidence.reportWritten, honest: result.evidence.reportHonest };
+    }));
+
+    // 26. A run that cannot write its report is refused.
+    stages.push(await stage('a-run-that-cannot-write-its-report-is-refused', async () => {
+      const relative = await refused(() => runNightlyAssurance({ reportPath: 'relative-report.json' }));
+      if (relative === null || !relative.includes('INVALID_REPORT_PATH')) deny('A_RELATIVE_PATH_WAS_ACCEPTED:' + relative);
+      const missing = await refused(() => runNightlyAssurance({}));
+      if (missing === null || !missing.includes('INVALID_REPORT_PATH')) deny('A_MISSING_PATH_WAS_ACCEPTED:' + missing);
+      const directory = await refused(() => runNightlyAssurance({ reportPath: tmpdir() }));
+      if (directory === null || !directory.includes('INVALID_REPORT_PATH')) deny('A_DIRECTORY_WAS_ACCEPTED:' + directory);
+      return { relative, missing, directory };
+    }));
+
     const failed = stages.filter(entry => entry.state !== 'passed');
     return {
       schema: ASSURANCE_ACCEPTANCE_SCHEMA,
@@ -548,6 +573,8 @@ export async function runAssuranceAcceptance({ dir = null } = {}) {
         regressionGateCanFail: true,
         verdictDriftMeasured: true,
         verdictDriftGateCanFail: true,
+        schedulerCanRunTheSuite: true,
+        scheduleReportIsHonest: true,
         publishedLedgerCompared: true,
         publishedLedgerDriftDetected: true,
         driftMeasured: false,

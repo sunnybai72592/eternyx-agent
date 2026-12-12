@@ -1,0 +1,38 @@
+name: Nightly assurance
+on:
+  schedule:
+    # 03:17 UTC every day. The minute is not round on purpose: every
+    # repository that schedules at 03:00 gets its run throttled.
+    - cron: '17 3 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  nightly-assurance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      # The runner runs the suite in a local rehearsal store and writes the
+      # report to an absolute path. It contacts nothing: no hosted model, no
+      # external channel, no network path. The exit code is 1 when the suite
+      # did not pass, and the report is written either way.
+      - name: Run the nightly assurance suite
+        run: node src/assurance-schedule-cli.mjs run --report "$RUNNER_TEMP/nightly-assurance.json"
+      - name: Show the report
+        if: always()
+        run: cat "$RUNNER_TEMP/nightly-assurance.json"
+      - name: Keep the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-assurance-report
+          path: ${{ runner.temp }}/nightly-assurance.json
+          if-no-files-found: error
+          retention-days: 30

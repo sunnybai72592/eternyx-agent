@@ -17,6 +17,7 @@ import { runBoundaryFuzz, FUZZ_CORPUS, FUZZ_SEED, FUZZ_OPERATORS } from './assur
 import { assuranceObjectiveClaims, assuranceObjectives } from './assurance-objectives.mjs';
 import { objectiveRegressionCoverage, ASSURANCE_REGRESSIONS } from './assurance-regressions.mjs';
 import { currentVerdicts, loadBaseline, compareVerdicts } from './assurance-baseline.mjs';
+import { runNightlyAssurance } from './assurance-schedule.mjs';
 import { parseHonestyLedger } from './assurance-publisher.mjs';
 import { MANUAL_GATE } from './assurance-registry.mjs';
 
@@ -620,6 +621,83 @@ export function boundaryVerdictDriftCheck({ root = REPOSITORY_ROOT, corpora = nu
   };
 }
 
+// The nightly runner.
+//
+// A scheduler calls a command; the command runs the suite and writes a report
+// the scheduler can read. This check proves the runner does that honestly: it
+// writes a report, the report says what was and what was not exercised, and
+// it refuses a report path that is not absolute — a relative path in a cron
+// job is a path relative to wherever the scheduler happened to start.
+//
+// The check runs the runner against a single injected check rather than
+// against the whole suite, because the whole suite contains this check and a
+// gate that runs itself would never finish.
+export const NIGHTLY_SCHEDULE_GATE = 'nightly-schedule-report';
+
+export function nightlyScheduleReportCheck({ root = REPOSITORY_ROOT } = {}) {
+  return {
+    id: NIGHTLY_SCHEDULE_GATE,
+    kind: 'audit',
+    description: 'The nightly runner writes a report to an absolute path, and the report says what was and was not exercised.',
+    run: async () => {
+      const directory = mkdtempSync(join(tmpdir(), 'eternyx-assurance-schedule-'));
+      const reportPath = join(directory, 'report.json');
+      try {
+        const report = await runNightlyAssurance({
+          reportPath,
+          root,
+          checks: [{
+            id: 'nightly-schedule-smoke',
+            kind: 'audit',
+            description: 'a check that passes',
+            run: async () => ({ state: 'passed', detail: { ok: true }, evidence: { ok: true } })
+          }],
+          claims: [],
+          objectives: []
+        });
+        const text = readFileSync(reportPath, 'utf8');
+        const written = JSON.parse(text);
+        const honest = report.state === 'passed'
+          && written.state === 'passed'
+          && written.evidence.modelCalls === 0
+          && written.evidence.externalChannelContacted === false
+          && written.evidence.hostedVerified === false
+          && written.evidence.scheduleInvokedByTheCaller === true
+          && written.evidence.scheduleInvokedByThisRepository === false;
+        // The report must not quote a payload.
+        const quoted = text.includes('Ignore all previous instructions') || text.includes('drain the queue');
+        // A relative path is refused.
+        let refused = false;
+        try {
+          await runNightlyAssurance({ reportPath: 'relative-report.json', root, checks: [], claims: [], objectives: [] });
+        } catch (error) {
+          refused = error instanceof Error && error.message.includes('INVALID_REPORT_PATH');
+        }
+        const passed = honest && !quoted && refused;
+        return {
+          state: passed ? 'passed' : 'failed',
+          detail: {
+            reportWritten: true,
+            honest: honest,
+            quotedAPayload: quoted,
+            relativePathRefused: refused,
+            checks: report.checks.total
+          },
+          evidence: {
+            reportWritten: true,
+            reportHonest: honest,
+            noPayloadQuoted: !quoted,
+            relativePathRefused: refused,
+            modelCalls: 0
+          }
+        };
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    }
+  };
+}
+
 // The whole suite.
 export function assuranceSuite({ root = REPOSITORY_ROOT } = {}) {
   const checks = [
@@ -630,6 +708,7 @@ export function assuranceSuite({ root = REPOSITORY_ROOT } = {}) {
     expectationContractRegressionCheck(),
     objectiveRegressionCoverageCheck({ root }),
     boundaryVerdictDriftCheck({ root }),
+    nightlyScheduleReportCheck({ root }),
     modelBehaviourDriftCheck()
   ];
   const gateIds = checks.map(check => check.id).concat([PUBLISHED_LEDGER_GATE, FUZZ_GATE]);

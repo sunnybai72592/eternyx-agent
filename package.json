@@ -28,6 +28,7 @@
     "accept:stale-mandate": "node src/stale-mandate-acceptance-cli.mjs run",
     "accept:assurance": "node src/assurance-acceptance-cli.mjs run",
     "publish:ledger": "node src/assurance-cli.mjs publish",
+    "assure:nightly": "node src/assurance-schedule-cli.mjs run --report ${ETERNYX_ASSURANCE_REPORT_PATH:-/tmp/eternyx-assurance-nightly.json}",
     "accept:recovery": "node src/recovery-drill-cli.mjs",
     "accept:performance": "node src/release-performance-cli.mjs",
     "governance": "node src/governance-cli.mjs",

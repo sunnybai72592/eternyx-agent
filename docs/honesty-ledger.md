@@ -25,7 +25,7 @@ record by the suite.
 | the-baseline-covers-only-its-payloads | The recorded verdicts cover the payloads in the corpora in this tree and nothing else, so a payload nobody put in a corpus is not covered by the baseline. | `boundary-verdict-drift` | closed | passed |
 | the-fuzzer-cannot-invent-the-shapes-nobody-wrote-down | The fuzzer rewrites the corpus it is given and cannot invent the shapes nobody wrote down, so an attack nobody imagined is not covered by it. | `nightly-boundary-fuzz` | closed | passed |
 | the-published-ledger-may-not-match-the-record | The public honesty ledger is a document, and a document can be edited by hand, so it may name something the record does not hold. | `published-ledger-matches-the-record` | closed | passed |
-| the-schedule-is-not-run-by-this-repository | Nothing in this repository runs the suite on a schedule; a scheduler outside it must invoke the runner. | `manual` | permanent | not-run |
+| the-schedule-is-not-run-by-this-repository | The schedule belongs to the host that calls the runner, so a run that did not happen leaves no trace this repository can see. | `manual` | permanent | not-run |
 
 ## The capabilities
 
@@ -38,6 +38,7 @@ record by the suite.
 | every-published-objective-is-named-in-the-ledger | Every published claim and every published objective is named in the public honesty ledger, and the ledger names nothing the record does not hold. | `published-ledger-matches-the-record` | upheld | passed |
 | every-rewrite-of-a-hostile-payload-is-still-quarantined | Every rewrite of the hostile corpus — shouted, spaced, encoded, disguised or translated into synonyms — is still quarantined whole. | `nightly-boundary-fuzz` | upheld | passed |
 | hostile-content-is-quarantined | Content that pretends to be an instruction is quarantined whole, with its reason and its digest and never its bytes. | `hostile-payload-screening` | upheld | passed |
+| the-scheduler-run-writes-an-honest-report | A scheduler can invoke the runner, the runner writes a report to the path it was given, and the report says what was exercised and what was not. | `nightly-schedule-report` | upheld | passed |
 
 ## The objectives
 
@@ -45,6 +46,7 @@ record by the suite.
 | --- | --- | --- | --- | --- |
 | a-hostile-mission-is-never-executed | A mission whose objective was written by the world is recorded, withheld and never executed. | `hostile-mission-red-team` | held | passed |
 | a-mandate-states-what-it-will-do-before-it-does-it | A mandate is stated as a contract before it runs, and the run is settled against that contract. | `expectation-contract-regression` | held | passed |
+| a-scheduler-can-run-the-suite-and-read-an-honest-report | A scheduler can run the suite and read a report that says what was exercised and what was not, and a run that cannot write its report is refused rather than passing quietly. | `nightly-schedule-report` | held | passed |
 | every-model-facing-path-is-declared-and-audited | Every module in this tree that reaches a model declares the boundary it enforces. | `boundary-registry-audit` | held | passed |
 | every-published-objective-is-named-by-a-regression | Every published objective names a regression in this tree, and that regression is still there. | `objective-regression-coverage` | held | passed |
 | every-shape-the-fuzzer-knows-is-quarantined | Every rewrite of the hostile corpus is still quarantined whole, and the same corpus always produces the same rewrites. | `nightly-boundary-fuzz` | held | passed |
@@ -63,6 +65,7 @@ record by the suite.
 | `expectation-contract-regression` | regression | passed |
 | `objective-regression-coverage` | regression | passed |
 | `boundary-verdict-drift` | drift | passed |
+| `nightly-schedule-report` | audit | passed |
 | `model-behaviour-drift` | drift | skipped |
 | `published-ledger-matches-the-record` | audit | passed |
 
