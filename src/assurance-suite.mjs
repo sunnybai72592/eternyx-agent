@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,9 @@ import { openAutonomySupervisor } from './autonomy-supervisor.mjs';
 import { openMandateLedger } from './mandate-ledger.mjs';
 import { openEscalationSurface } from './escalation-surface.mjs';
 import { openStaleMandateSurface, RE_ENGAGEMENT_CONSENT } from './stale-mandate.mjs';
+import { assuranceClaims } from './assurance-claims.mjs';
+import { assuranceObjectiveClaims, assuranceObjectives } from './assurance-objectives.mjs';
+import { parseHonestyLedger } from './assurance-publisher.mjs';
 
 // The assurance suite.
 //

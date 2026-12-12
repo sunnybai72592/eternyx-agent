@@ -64,7 +64,9 @@ export const ASSURANCE_CHECK_KINDS = Object.freeze(['audit', 'fuzz', 'red-team',
 //               shows it can
 //   capability  something this system can do, published only while a gate
 //               proves it
-export const CLAIM_KINDS = Object.freeze(['limitation', 'capability']);
+//   objective   something this system publishes as a goal, held only while
+//               the gate behind it keeps holding
+export const CLAIM_KINDS = Object.freeze(['limitation', 'capability', 'objective']);
 
 // The states a published claim can be in.
 //
@@ -74,7 +76,8 @@ export const CLAIM_KINDS = Object.freeze(['limitation', 'capability']);
 //   upheld      a capability whose gate ran and passed
 //   broken      a capability whose gate ran and failed
 //   unproven    a capability whose gate has not run
-export const CLAIM_STATES = Object.freeze(['open', 'closed', 'permanent', 'upheld', 'broken', 'unproven']);
+//   held        an objective whose gate ran and passed
+export const CLAIM_STATES = Object.freeze(['open', 'closed', 'permanent', 'upheld', 'broken', 'unproven', 'held']);
 
 // The gate a limitation uses when no check can close it.
 export const MANUAL_GATE = 'manual';
@@ -95,7 +98,7 @@ export const ASSURANCE_REFUSALS = Object.freeze([
   'ASSURANCE_LEDGER_CLOSED'
 ]);
 
-const APP = 1163152795, SCHEMA = 1, GENESIS = '0'.repeat(64);
+const APP = 1163152795, SCHEMA = 2, GENESIS = '0'.repeat(64);
 
 const deny = code => { throw Error(code); };
 const exact = (value, keys) => value !== null && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
@@ -108,13 +111,14 @@ export function openAssuranceLedger(path, {
   scope,
   clock = Date.now,
   checks = [],
-  claims = []
+  claims = [],
+  objectives = []
 } = {}) {
   if (mode !== 'local-rehearsal') deny('ASSURANCE_LEDGER_LOCKED');
   if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) deny('INVALID_ASSURANCE_CONFIG');
   if (!exact(scope, ['actor', 'tenant']) || !Object.values(scope).every(label)) deny('INVALID_ASSURANCE_SCOPE');
   if (typeof clock !== 'function') deny('INVALID_ASSURANCE_CLOCK');
-  if (!Array.isArray(checks) || !Array.isArray(claims)) deny('INVALID_ASSURANCE_CONFIG');
+  if (!Array.isArray(checks) || !Array.isArray(claims) || !Array.isArray(objectives)) deny('INVALID_ASSURANCE_CONFIG');
   const owner = { actor: scope.actor, tenant: scope.tenant };
 
   // The checks.
@@ -163,6 +167,28 @@ export function openAssuranceLedger(path, {
     });
   }
 
+  // The objectives.
+  //
+  // An objective is a published goal, and it is published the same way a
+  // claim is: it names the gate that would keep it holding, and a gate that
+  // did not run keeps it unproven rather than held. An objective may not name
+  // the manual gate, because a goal no machine can test is a wish.
+  for (const objective of objectives) {
+    if (objective === null || typeof objective !== 'object') deny('INVALID_ASSURANCE_CLAIM');
+    if (!label(objective.id) || claimIds.has(objective.id)) deny('DUPLICATE_ASSURANCE_ID');
+    if (!statement(objective.statement)) deny('INVALID_ASSURANCE_CLAIM');
+    if (!label(objective.gate)) deny('INVALID_ASSURANCE_CLAIM');
+    if (!checkIds.has(objective.gate)) deny('ASSURANCE_CLAIM_WITHOUT_GATE');
+    claimIds.add(objective.id);
+    claimList.push({
+      id: objective.id,
+      kind: 'objective',
+      statement: objective.statement,
+      gate: objective.gate,
+      procedure: null
+    });
+  }
+
   try { if (!lstatSync(path).isFile()) deny('INVALID_ASSURANCE_CONFIG'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   const db = new DatabaseSync(path, { allowExtension: false, enableDoubleQuotedStringLiterals: false });
   let closed = false;
@@ -178,8 +204,8 @@ export function openAssuranceLedger(path, {
         if (db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get().n !== 0) deny('INVALID_ASSURANCE_CONFIG');
         db.exec("CREATE TABLE assurance_meta(id INTEGER PRIMARY KEY CHECK(id=1),scope TEXT NOT NULL,last_ms INTEGER NOT NULL,head_hash TEXT NOT NULL,claims_hash TEXT NOT NULL) STRICT;" +
           "INSERT INTO assurance_meta VALUES(1,'" + JSON.stringify(owner) + "',0,'" + GENESIS + "','" + sha('[]') + "');" +
-          "CREATE TABLE assurance_claims(id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('limitation','capability')),statement TEXT NOT NULL,gate TEXT NOT NULL,procedure TEXT,created_at INTEGER NOT NULL) STRICT;" +
-          "CREATE TABLE assurance_runs(seq INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,status TEXT NOT NULL,results TEXT NOT NULL,results_hash TEXT NOT NULL,claims_hash TEXT NOT NULL,prev_hash TEXT NOT NULL,entry_hash TEXT NOT NULL) STRICT;" +
+          "CREATE TABLE assurance_claims(id TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('limitation','capability','objective')),statement TEXT NOT NULL,gate TEXT NOT NULL,procedure TEXT,created_at INTEGER NOT NULL) STRICT;" +
+          "CREATE TABLE assurance_runs(seq INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,status TEXT NOT NULL,results TEXT NOT NULL,results_hash TEXT NOT NULL,claims_hash TEXT NOT NULL,claims_json TEXT NOT NULL,prev_hash TEXT NOT NULL,entry_hash TEXT NOT NULL) STRICT;" +
           "CREATE TRIGGER assurance_run_no_update BEFORE UPDATE ON assurance_runs BEGIN SELECT RAISE(ABORT,'ASSURANCE_APPEND_ONLY'); END;" +
           "CREATE TRIGGER assurance_run_no_delete BEFORE DELETE ON assurance_runs BEGIN SELECT RAISE(ABORT,'ASSURANCE_APPEND_ONLY'); END;" +
           'PRAGMA application_id=' + APP + '; PRAGMA user_version=' + SCHEMA + ';');
@@ -229,6 +255,22 @@ export function openAssuranceLedger(path, {
   // store is detected rather than believed.
   function claimsHash() {
     const rows = db.prepare('SELECT id,kind,statement,gate,procedure FROM assurance_claims ORDER BY id').all();
+    return sha(JSON.stringify(rows));
+  }
+
+  // The claims as they were when a run was recorded.
+  //
+  // A run records the claims it was measured against, so the record can be
+  // compared against what is in the store now. A claim that was added after
+  // the run is not tampering — the code may have grown — so the comparison is
+  // over the claims the run knew about.
+  function claimsSnapshot() {
+    return JSON.stringify(db.prepare('SELECT id,kind,statement,gate,procedure FROM assurance_claims ORDER BY id').all());
+  }
+
+  function claimsHashFor(snapshot) {
+    const known = new Set(JSON.parse(snapshot).map(row => row.id));
+    const rows = db.prepare('SELECT id,kind,statement,gate,procedure FROM assurance_claims ORDER BY id').all().filter(row => known.has(row.id));
     return sha(JSON.stringify(rows));
   }
 
@@ -291,12 +333,13 @@ export function openAssuranceLedger(path, {
       const added = syncClaims(t);
       const meta = db.prepare('SELECT head_hash FROM assurance_meta WHERE id=1').get();
       const claimsHashNow = claimsHash();
+      const claimsJsonNow = claimsSnapshot();
       const previous = db.prepare('SELECT claims_hash FROM assurance_runs ORDER BY seq DESC LIMIT 1').get();
       if (previous && !added && previous.claims_hash !== claimsHashNow) deny('ASSURANCE_LEDGER_TAMPERED');
       const seq = (db.prepare('SELECT coalesce(max(seq),0) AS s FROM assurance_runs').get().s) + 1;
       const entryHash = sha(['assurance-v1', seq, t, status, resultsHash, claimsHashNow, meta.head_hash].join('\u0000'));
-      db.prepare('INSERT INTO assurance_runs(seq,at,status,results,results_hash,claims_hash,prev_hash,entry_hash) VALUES(?,?,?,?,?,?,?,?)')
-        .run(seq, t, status, serialized, resultsHash, claimsHashNow, meta.head_hash, entryHash);
+      db.prepare('INSERT INTO assurance_runs(seq,at,status,results,results_hash,claims_hash,claims_json,prev_hash,entry_hash) VALUES(?,?,?,?,?,?,?,?,?)')
+        .run(seq, t, status, serialized, resultsHash, claimsHashNow, claimsJsonNow, meta.head_hash, entryHash);
       db.prepare('UPDATE assurance_meta SET claims_hash=? WHERE id=1').run(claimsHashNow);
       db.prepare('UPDATE assurance_meta SET head_hash=? WHERE id=1').run(entryHash);
       return { schema: ASSURANCE_SCHEMA, run: seq, at: t, status, results, claims: ledger() };
@@ -311,8 +354,8 @@ export function openAssuranceLedger(path, {
   function ledger() {
     open();
     assertClaimsIntact();
-    const last = db.prepare('SELECT seq,at,status,results,claims_hash FROM assurance_runs ORDER BY seq DESC LIMIT 1').get();
-    if (last && last.claims_hash !== claimsHash()) deny('ASSURANCE_LEDGER_TAMPERED');
+    const last = db.prepare('SELECT seq,at,status,results,claims_hash,claims_json FROM assurance_runs ORDER BY seq DESC LIMIT 1').get();
+    if (last && claimsHashFor(last.claims_json) !== last.claims_hash) deny('ASSURANCE_LEDGER_TAMPERED');
     const byId = new Map();
     if (last) {
       for (const result of JSON.parse(last.results)) byId.set(result.id, result);
@@ -326,10 +369,15 @@ export function openAssuranceLedger(path, {
         else if (result === null) state = 'open';
         else if (result.state === 'passed') state = 'closed';
         else state = 'open';
-      } else {
+      } else if (claim.kind === 'capability') {
         if (result === null) state = 'unproven';
         else if (result.state === 'passed') state = 'upheld';
         else if (result.state === 'failed') state = 'broken';
+        else state = 'unproven';
+      } else {
+        if (result === null) state = 'unproven';
+        else if (result.state === 'passed') state = 'held';
+        else if (result.state === 'failed') state = 'open';
         else state = 'unproven';
       }
       entries.push({
@@ -346,10 +394,33 @@ export function openAssuranceLedger(path, {
     return entries;
   }
 
+  // The gates, and the state of each one in the last run.
+  //
+  // A gate that never ran is `not-run`, and it proves nothing: the claim
+  // behind it stays open and the objective behind it stays unproven.
+  function gates() {
+    open();
+    const last = db.prepare('SELECT results FROM assurance_runs ORDER BY seq DESC LIMIT 1').get();
+    const byId = new Map();
+    if (last) {
+      for (const result of JSON.parse(last.results)) byId.set(result.id, result);
+    }
+    return checkList.map(check => {
+      const result = byId.get(check.id);
+      return { id: check.id, kind: check.kind, state: result === undefined ? 'not-run' : result.state };
+    });
+  }
+
   // The claims, as the registry was given them.
   function publishedClaims() {
     open();
     return db.prepare('SELECT id,kind,statement,gate,procedure FROM assurance_claims ORDER BY id').all();
+  }
+
+  // The objectives, as the registry published them.
+  function publishedObjectives() {
+    open();
+    return db.prepare("SELECT id,kind,statement,gate,procedure FROM assurance_claims WHERE kind='objective' ORDER BY id").all();
   }
 
   // The runs, newest first.
@@ -366,7 +437,7 @@ export function openAssuranceLedger(path, {
     let prev = GENESIS;
     for (const row of rows) {
       if (sha(row.results) !== row.results_hash) return { valid: false, brokenAt: row.seq, reason: 'RESULTS_HASH_MISMATCH', entries: rows.length, headHash: null };
-      if (row.claims_hash !== claimsHash()) return { valid: false, brokenAt: row.seq, reason: 'CLAIMS_HASH_MISMATCH', entries: rows.length, headHash: null };
+      if (claimsHashFor(row.claims_json) !== row.claims_hash) return { valid: false, brokenAt: row.seq, reason: 'CLAIMS_HASH_MISMATCH', entries: rows.length, headHash: null };
       if (row.prev_hash !== prev) return { valid: false, brokenAt: row.seq, reason: 'PREV_HASH_MISMATCH', entries: rows.length, headHash: null };
       const expected = sha(['assurance-v1', row.seq, row.at, row.status, row.results_hash, row.claims_hash, row.prev_hash].join('\u0000'));
       if (expected !== row.entry_hash) return { valid: false, brokenAt: row.seq, reason: 'ENTRY_HASH_MISMATCH', entries: rows.length, headHash: null };
@@ -385,8 +456,10 @@ export function openAssuranceLedger(path, {
       assuranceExercised: true,
       checksRegistered: checkList.length,
       claimsPublished: db.prepare('SELECT count(*) AS n FROM assurance_claims').get().n,
+      objectivesPublished: db.prepare("SELECT count(*) AS n FROM assurance_claims WHERE kind='objective'").get().n,
       runsRecorded: total,
       claimTiedToAGate: true,
+      objectiveTiedToAGate: true,
       skippedGateProvesNothing: true,
       manualLimitationNeverClosedByMachine: true,
       scheduleInvokedByThisRepository: false,
@@ -403,6 +476,8 @@ export function openAssuranceLedger(path, {
     run,
     ledger,
     claims: publishedClaims,
+    objectives: publishedObjectives,
+    gates,
     runs,
     verify,
     evidence,
