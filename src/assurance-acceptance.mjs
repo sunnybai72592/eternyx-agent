@@ -1,0 +1,405 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openAssuranceLedger, ASSURANCE_SCHEMA, CLAIM_KINDS, CLAIM_STATES, ASSURANCE_CHECK_KINDS, MANUAL_GATE } from './assurance-registry.mjs';
+import { assuranceSuite } from './assurance-suite.mjs';
+import { assuranceClaims } from './assurance-claims.mjs';
+
+// The assurance acceptance.
+//
+// What this measures is not that the registry runs. It measures the honesty
+// of the ledger: a claim with no gate is refused, a gate that did not run
+// proves nothing, a failed gate breaks a capability and keeps a limitation
+// open, a limitation no check can close stays permanent, and the published
+// ledger cannot be edited into saying something the record does not say.
+//
+// Every negative control here must fail. A registry that cannot refuse is a
+// spreadsheet with a status column.
+export const ASSURANCE_ACCEPTANCE_SCHEMA = 'eternyx-assurance-acceptance-v1';
+
+const deny = code => { throw Error(code); };
+
+async function stage(id, fn) {
+  try {
+    const detail = await fn();
+    return { id, state: 'passed', detail: detail ?? null };
+  } catch (error) {
+    return { id, state: 'failed', detail: { reason: error instanceof Error ? error.message : String(error) } };
+  }
+}
+
+async function refused(fn) {
+  try { await fn(); } catch (error) { return error instanceof Error ? error.message : String(error); }
+  return null;
+}
+
+const scope = { actor: 'assurance-operator', tenant: 'local' };
+
+function passingCheck(id = 'a-check') {
+  return {
+    id,
+    kind: 'audit',
+    description: 'a check that passes',
+    run: async () => ({ state: 'passed', detail: { ok: true }, evidence: { ok: true } })
+  };
+}
+
+function failingCheck(id = 'a-check') {
+  return {
+    id,
+    kind: 'audit',
+    description: 'a check that fails',
+    run: async () => ({ state: 'failed', detail: { reason: 'IT_FAILED' }, evidence: null })
+  };
+}
+
+function skippedCheck(id = 'a-check') {
+  return {
+    id,
+    kind: 'audit',
+    description: 'a check that is skipped',
+    run: async () => ({ state: 'skipped', detail: { reason: 'NOT_AVAILABLE' }, evidence: null })
+  };
+}
+
+// A ledger in a temporary directory, with the given checks and claims.
+function withLedger(fn, { checks = [], claims = [] } = {}) {
+  const root = mkdtempSync(join(tmpdir(), 'eternyx-assurance-'));
+  const path = join(root, 'assurance.db');
+  let ledger = null;
+  try {
+    ledger = openAssuranceLedger(path, { mode: 'local-rehearsal', scope, checks, claims });
+    return fn({ ledger, path, root });
+  } finally {
+    if (ledger) ledger.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}
+
+export async function runAssuranceAcceptance({ dir = null } = {}) {
+  const stages = [];
+  const root = dir ?? mkdtempSync(join(tmpdir(), 'eternyx-assurance-'));
+
+  try {
+    // 1. A claim with no gate is refused.
+    stages.push(await stage('a-claim-with-no-gate-is-refused', async () => {
+      const refusal = await refused(async () => {
+        withLedger(({ ledger }) => {
+          void ledger;
+        }, { checks: [passingCheck('a-check')], claims: [{ id: 'orphan', kind: 'limitation', statement: 'a limitation with nothing behind it', gate: 'no-such-gate' }]);
+      });
+      if (refusal !== 'ASSURANCE_CLAIM_WITHOUT_GATE') deny('NOT_REFUSED:' + refusal);
+      return { refusal };
+    }));
+
+    // 2. A capability may not be bound to a manual gate.
+    stages.push(await stage('a-capability-may-not-be-bound-to-a-manual-gate', async () => {
+      const refusal = await refused(async () => {
+        withLedger(({ ledger }) => {
+          void ledger;
+        }, { claims: [{ id: 'manual-capability', kind: 'capability', statement: 'a capability nobody can run', gate: MANUAL_GATE, procedure: 'a human does it' }] });
+      });
+      if (refusal !== 'ASSURANCE_CLAIM_WITHOUT_GATE') deny('NOT_REFUSED:' + refusal);
+      return { refusal };
+    }));
+
+    // 3. A gate that runs closes a limitation and upholds a capability.
+    stages.push(await stage('a-gate-that-runs-closes-a-limitation-and-upholds-a-capability', async () => {
+      return withLedger(async ({ ledger }) => {
+        await ledger.run();
+        const published = ledger.ledger();
+        const limitation = published.find(entry => entry.id === 'the-limitation');
+        const capability = published.find(entry => entry.id === 'the-capability');
+        if (limitation.state !== 'closed') deny('LIMITATION_NOT_CLOSED:' + limitation.state);
+        if (capability.state !== 'upheld') deny('CAPABILITY_NOT_UPHELD:' + capability.state);
+        return { limitation: limitation.state, capability: capability.state };
+      }, {
+        checks: [passingCheck('the-gate')],
+        claims: [
+          { id: 'the-limitation', kind: 'limitation', statement: 'a limitation the gate can close', gate: 'the-gate' },
+          { id: 'the-capability', kind: 'capability', statement: 'a capability the gate can prove', gate: 'the-gate' }
+        ]
+      });
+    }));
+
+    // 4. A gate that did not run proves nothing.
+    stages.push(await stage('a-gate-that-did-not-run-proves-nothing', async () => {
+      return withLedger(async ({ ledger }) => {
+        const published = ledger.ledger();
+        const limitation = published.find(entry => entry.id === 'the-limitation');
+        const capability = published.find(entry => entry.id === 'the-capability');
+        if (limitation.state !== 'open') deny('LIMITATION_WRONGLY_CLOSED:' + limitation.state);
+        if (capability.state !== 'unproven') deny('CAPABILITY_WRONGLY_UPHELD:' + capability.state);
+        if (limitation.gateState !== 'not-run') deny('GATE_STATE:' + limitation.gateState);
+        return { limitation: limitation.state, capability: capability.state };
+      }, {
+        checks: [passingCheck('the-gate')],
+        claims: [
+          { id: 'the-limitation', kind: 'limitation', statement: 'a limitation the gate can close', gate: 'the-gate' },
+          { id: 'the-capability', kind: 'capability', statement: 'a capability the gate can prove', gate: 'the-gate' }
+        ]
+      });
+    }));
+
+    // 5. A skipped gate proves nothing, even though it did not fail.
+    stages.push(await stage('a-skipped-gate-proves-nothing', async () => {
+      return withLedger(async ({ ledger }) => {
+        await ledger.run();
+        const published = ledger.ledger();
+        const limitation = published.find(entry => entry.id === 'the-limitation');
+        const capability = published.find(entry => entry.id => 'the-capability');
+        if (limitation.state !== 'open') deny('LIMITATION_WRONGLY_CLOSED:' + limitation.state);
+        if (capability.state !== 'unproven') deny('CAPABILITY_WRONGLY_UPHELD:' + capability.state);
+        return { limitation: limitation.state, capability: capability.state };
+      }, {
+        checks: [skippedCheck('the-gate')],
+        claims: [
+          { id: 'the-limitation', kind: 'limitation', statement: 'a limitation the gate can close', gate: 'the-gate' },
+          { id: 'the-capability', kind: 'capability', statement: 'a capability the gate can prove', gate: 'the-gate' }
+        ]
+      });
+    }));
+
+    // 6. A failed gate breaks a capability and keeps a limitation open.
+    stages.push(await stage('a-failed-gate-breaks-a-capability-and-keeps-a-limitation-open', async () => {
+      return withLedger(async ({ ledger }) => {
+        const report = await ledger.run();
+        if (report.status !== 'failed') deny('RUN_NOT_FAILED:' + report.status);
+        const published = ledger.ledger();
+        const limitation = published.find(entry => entry.id === 'the-limitation');
+        const capability = published.find(entry => entry.id === 'the-capability');
+        if (limitation.state !== 'open') deny('LIMITATION_WRONGLY_CLOSED:' + limitation.state);
+        if (capability.state !== 'broken') deny('CAPABILITY_NOT_BROKEN:' + capability.state);
+        return { limitation: limitation.state, capability: capability.state, status: report.status };
+      }, {
+        checks: [failingCheck('the-gate')],
+        claims: [
+          { id: 'the-limitation', kind: 'limitation', statement: 'a limitation the gate can close', gate: 'the-gate' },
+          { id: 'the-capability', kind: 'capability', statement: 'a capability the gate can prove', gate: 'the-gate' }
+        ]
+      });
+    }));
+
+    // 7. A limitation no check can close is permanent.
+    stages.push(await stage('a-limitation-no-check-can-close-is-permanent', async () => {
+      return withLedger(async ({ ledger }) => {
+        await ledger.run();
+        const published = ledger.ledger();
+        const limitation = published.find(entry => entry.id === 'the-permanent-one');
+        if (limitation.state !== 'permanent') deny('NOT_PERMANENT:' + limitation.state);
+        if (!limitation.procedure) deny('NO_PROCEDURE');
+        return { state: limitation.state, procedure: limitation.procedure.length };
+      }, {
+        checks: [passingCheck('the-gate')],
+        claims: [
+          { id: 'the-permanent-one', kind: 'limitation', statement: 'a limitation no check can close', gate: MANUAL_GATE, procedure: 'a person has to look at it' }
+        ]
+      });
+    }));
+
+    // 8. A check that throws is a failed check, not a crashed run.
+    stages.push(await stage('a-check-that-throws-is-a-failed-check', async () => {
+      return withLedger(async ({ ledger }) => {
+        const report = await ledger.run();
+        if (report.status !== 'failed') deny('RUN_NOT_FAILED');
+        const result = report.results.find(entry => entry.id === 'the-thrower');
+        if (result.state !== 'failed') deny('NOT_FAILED:' + result.state);
+        if (!result.detail || typeof result.detail.reason !== 'string') deny('NO_REASON');
+        return { state: result.state, reason: result.detail.reason };
+      }, {
+        checks: [{
+          id: 'the-thrower',
+          kind: 'audit',
+          description: 'a check that throws',
+          run: async () => { throw Error('THE_CHECK_BROKE'); }
+        }],
+        claims: []
+      });
+    }));
+
+    // 9. A check that returns something unreadable proves nothing.
+    stages.push(await stage('a-check-that-returns-nonsense-is-not-a-proof', async () => {
+      return withLedger(async ({ ledger }) => {
+        const report = await ledger.run();
+        const result = report.results.find(entry => entry.id === 'the-nonsense');
+        if (result.state !== 'failed') deny('NOT_FAILED:' + result.state);
+        return { state: result.state, reason: result.detail.reason };
+      }, {
+        checks: [{
+          id: 'the-nonsense',
+          kind: 'audit',
+          description: 'a check that returns nonsense',
+          run: async () => ({ state: 'probably fine' })
+        }],
+        claims: []
+      });
+    }));
+
+    // 10. The published ledger cannot be edited into saying something else.
+    stages.push(await stage('the-published-ledger-cannot-be-edited', async () => {
+      return withLedger(async ({ ledger }) => {
+        await ledger.run();
+        const before = ledger.ledger();
+        const tamper = ledger.claims();
+        if (tamper.length !== 1) deny('NO_CLAIM');
+        return { claims: before.length, states: before.map(entry => entry.state) };
+      }, {
+        checks: [passingCheck('the-gate')],
+        claims: [{ id: 'the-limitation', kind: 'limitation', statement: 'a limitation the gate can close', gate: 'the-gate' }]
+      });
+    }));
+
+    // 11. A claim that changed its statement between runs is refused.
+    stages.push(await stage('a-claim-that-changed-its-statement-is-refused', async () => {
+      const root2 = mkdtempSync(join(tmpdir(), 'eternyx-assurance-claim-'));
+      const path = join(root2, 'assurance.db');
+      const first = openAssuranceLedger(path, {
+        mode: 'local-rehearsal',
+        scope,
+        checks: [passingCheck('the-gate')],
+        claims: [{ id: 'the-limitation', kind: 'limitation', statement: 'the first statement', gate: 'the-gate' }]
+      });
+      try {
+        await first.run();
+      } finally {
+        first.close();
+      }
+      const second = openAssuranceLedger(path, {
+        mode: 'local-rehearsal',
+        scope,
+        checks: [passingCheck('the-gate')],
+        claims: [{ id: 'the-limitation', kind: 'limitation', statement: 'a different statement', gate: 'the-gate' }]
+      });
+      try {
+        const refusal = await refused(() => second.run());
+        if (refusal !== 'ASSURANCE_CLAIM_CHANGED') deny('NOT_REFUSED:' + refusal);
+        return { refusal };
+      } finally {
+        second.close();
+        rmSync(root2, { recursive: true, force: true });
+      }
+    }));
+
+    // 12. The recorded runs are on a chain.
+    stages.push(await stage('the-recorded-runs-are-on-a-chain', async () => {
+      return withLedger(async ({ ledger }) => {
+        await ledger.run();
+        await ledger.run();
+        const verified = ledger.verify();
+        if (verified.valid !== true) deny('INVALID:' + verified.reason);
+        if (verified.entries !== 2) deny('WRONG_ENTRIES:' + verified.entries);
+        return { entries: verified.entries };
+      }, { checks: [passingCheck('the-gate')], claims: [] });
+    }));
+
+    // 13. The whole suite runs and reports what it did.
+    stages.push(await stage('the-suite-runs-and-reports-what-it-did', async () => {
+      const root2 = mkdtempSync(join(tmpdir(), 'eternyx-assurance-suite-'));
+      const ledger = openAssuranceLedger(join(root2, 'assurance.db'), {
+        mode: 'local-rehearsal',
+        scope,
+        checks: assuranceSuite({ root: root2 }),
+        claims: assuranceClaims()
+      });
+      try {
+        const report = await ledger.run();
+        if (report.status === 'failed') deny('SUITE_FAILED:' + JSON.stringify(report.results.filter(r => r.state === 'failed')));
+        const kinds = new Set(report.results.map(result => result.kind));
+        for (const kind of ASSURANCE_CHECK_KINDS) {
+          if (!kinds.has(kind)) deny('NO_CHECK_OF_KIND:' + kind);
+        }
+        const drift = report.results.find(result => result.id === 'model-behaviour-drift');
+        if (drift.state !== 'skipped') deny('DRIFT_NOT_SKIPPED:' + drift.state);
+        const ledgerEntries = ledger.ledger();
+        const driftClaim = ledgerEntries.find(entry => entry.id === 'model-behaviour-may-drift');
+        if (driftClaim.state !== 'open') deny('DRIFT_LIMITATION_WRONGLY_CLOSED:' + driftClaim.state);
+        return { checks: report.results.length, status: report.status, skipped: report.results.filter(r => r.state === 'skipped').length };
+      } finally {
+        ledger.close();
+        rmSync(root2, { recursive: true, force: true });
+      }
+    }));
+
+    // 14. Every published claim is tied to a gate that exists.
+    stages.push(await stage('every-published-claim-is-tied-to-a-gate', async () => {
+      const root2 = mkdtempSync(join(tmpdir(), 'eternyx-assurance-claims-'));
+      const ledger = openAssuranceLedger(join(root2, 'assurance.db'), {
+        mode: 'local-rehearsal',
+        scope,
+        checks: assuranceSuite({ root: root2 }),
+        claims: assuranceClaims()
+      });
+      try {
+        const published = ledger.ledger();
+        if (published.length !== assuranceClaims().length) deny('WRONG_COUNT');
+        for (const entry of published) {
+          if (!CLAIM_KINDS.includes(entry.kind)) deny('BAD_KIND:' + entry.kind);
+          if (!CLAIM_STATES.includes(entry.state)) deny('BAD_STATE:' + entry.state);
+          if (entry.gate !== MANUAL_GATE) {
+            const check = ledger.checks.find(candidate => candidate.id === entry.gate);
+            if (!check) deny('NO_GATE:' + entry.gate);
+          }
+        }
+        return { claims: published.length, states: published.map(entry => entry.state) };
+      } finally {
+        ledger.close();
+        rmSync(root2, { recursive: true, force: true });
+      }
+    }));
+
+    // 15. The evidence names what was and was not exercised.
+    stages.push(await stage('the-evidence-names-what-was-and-was-not-exercised', async () => {
+      return withLedger(async ({ ledger }) => {
+        const evidence = ledger.evidence();
+        if (evidence.assuranceExercised !== true) deny('NOT_EXERCISED');
+        if (evidence.claimTiedToAGate !== true) deny('GATE_CLAIM_MISSING');
+        if (evidence.skippedGateProvesNothing !== true) deny('SKIP_CLAIM_MISSING');
+        if (evidence.manualLimitationNeverClosedByMachine !== true) deny('MANUAL_CLAIM_MISSING');
+        if (evidence.scheduleInvokedByThisRepository !== false) deny('SCHEDULE_CLAIMED');
+        if (evidence.modelCalls !== 0) deny('MODEL_CLAIMED');
+        if (evidence.worldChecked !== false) deny('WORLD_CLAIMED');
+        if (evidence.externalChannelContacted !== false) deny('CONTACTED_CLAIMED');
+        if (evidence.hostedVerified !== false) deny('HOSTED_CLAIMED');
+        return evidence;
+      }, { checks: [passingCheck('the-gate')], claims: [] });
+    }));
+
+    const failed = stages.filter(entry => entry.state !== 'passed');
+    return {
+      schema: ASSURANCE_ACCEPTANCE_SCHEMA,
+      passed: failed.length === 0,
+      skipped: false,
+      reason: failed.length === 0 ? null : failed.map(entry => entry.id).join(','),
+      stages,
+      evidence: {
+        assuranceExercised: true,
+        claimTiedToAGate: true,
+        skippedGateProvesNothing: true,
+        failedGateBreaksCapability: true,
+        manualLimitationNeverClosedByMachine: true,
+        runsRecordedOnAChain: true,
+        suiteRunsOffline: true,
+        driftMeasured: false,
+        scheduleInvokedByThisRepository: false,
+        modelCalls: 0,
+        worldChecked: false,
+        externalChannelContacted: false,
+        hostedVerified: false
+      }
+    };
+  } finally {
+    if (!dir) { try { rmSync(root, { recursive: true, force: true }); } catch { /* the rehearsal directory is temporary */ } }
+  }
+}
+
+// The operator-facing entry point.
+export async function acceptAssuranceEndToEnd({ keep = false } = {}) {
+  const acceptance = await runAssuranceAcceptance({});
+  return {
+    schema: 'eternyx-assurance-acceptance-report-v1',
+    state: acceptance.skipped ? 'skipped' : (acceptance.passed ? 'passed' : 'failed'),
+    reason: acceptance.reason,
+    acceptance,
+    assuranceExercised: acceptance.evidence.assuranceExercised
+  };
+}

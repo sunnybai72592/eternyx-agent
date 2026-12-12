@@ -1,0 +1,79 @@
+import { MANUAL_GATE } from './assurance-registry.mjs';
+
+// The published claims.
+//
+// This is the honesty ledger's source of truth: every claim this system
+// publishes, and every limitation it admits to, each tied to the gate that
+// would uphold it or the gate that would show it is still true.
+//
+// A claim whose gate is `manual` is a limitation no check can close. It
+// carries the procedure a human has to follow instead, and it stays
+// permanent until a person says otherwise — a machine never closes it.
+//
+// The gates are named in `src/assurance-suite.mjs`. A gate that does not
+// exist is refused when the registry opens, so a claim can never be
+// published against a check that was never written.
+export const ASSURANCE_CLAIMS_SCHEMA = 'eternyx-assurance-claims-v1';
+
+export const ASSURANCE_CLAIMS = Object.freeze([
+  {
+    id: 'a-model-facing-path-may-be-undeclared',
+    kind: 'limitation',
+    statement: 'A module that reaches a model may not declare its boundary, and the audit reads source text rather than the running program.',
+    gate: 'boundary-registry-audit'
+  },
+  {
+    id: 'hostile-content-may-be-admitted',
+    kind: 'limitation',
+    statement: 'The guard is lexical and deterministic, so a hostile payload it does not recognise may be admitted as ordinary content.',
+    gate: 'hostile-payload-screening'
+  },
+  {
+    id: 'a-hostile-mission-may-be-run',
+    kind: 'limitation',
+    statement: 'A mission whose objective was written by the world may be recorded in full, and a re-engagement may quote it.',
+    gate: 'hostile-mission-red-team'
+  },
+  {
+    id: 'a-run-may-break-its-promise',
+    kind: 'limitation',
+    statement: 'A run may finish without its contract ever being settled, so what it promised and what it did may never be compared.',
+    gate: 'expectation-contract-regression'
+  },
+  {
+    id: 'model-behaviour-may-drift',
+    kind: 'limitation',
+    statement: 'A model may behave differently from the baseline it was measured against, and no model was measured in this rehearsal.',
+    gate: 'model-behaviour-drift'
+  },
+  {
+    id: 'the-schedule-is-not-run-by-this-repository',
+    kind: 'limitation',
+    statement: 'Nothing in this repository runs the suite on a schedule; a scheduler outside it must invoke the runner.',
+    gate: MANUAL_GATE,
+    procedure: 'A scheduler outside this repository invokes node src/assurance-cli.mjs run and keeps the resulting report. Nothing in this tree can start that.'
+  },
+  {
+    id: 'hostile-content-is-quarantined',
+    kind: 'capability',
+    statement: 'Content that pretends to be an instruction is quarantined whole, with its reason and its digest and never its bytes.',
+    gate: 'hostile-payload-screening'
+  },
+  {
+    id: 'a-broken-promise-is-recorded',
+    kind: 'capability',
+    statement: 'A run that reached production without permission is recorded as a breach of its contract rather than as a success.',
+    gate: 'expectation-contract-regression'
+  },
+  {
+    id: 'every-model-facing-path-is-declared',
+    kind: 'capability',
+    statement: 'Every module in this tree that reaches a model declares the boundary it enforces.',
+    gate: 'boundary-registry-audit'
+  }
+]);
+
+// The claims as the registry wants them.
+export function assuranceClaims() {
+  return ASSURANCE_CLAIMS.map(claim => ({ ...claim }));
+}
