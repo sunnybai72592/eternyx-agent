@@ -34,6 +34,7 @@ import {acceptExpectationEndToEnd} from './expectation-acceptance.mjs';
 import {acceptExplanationEndToEnd} from './explanation-acceptance.mjs';
 import {acceptProjectionEndToEnd} from './projection-acceptance.mjs';
 import {acceptConsoleEndToEnd} from './console-acceptance.mjs';
+import {acceptConversationEndToEnd} from './conversation-acceptance.mjs';
 import {createOsSandbox} from './os-sandbox.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
@@ -2385,6 +2386,90 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
     assert.ok(consolePage.includes('href="/missions"')||consolePage.includes('id="mission-select"'));
     assert.ok(!/<script(?![^>]*\bsrc=)[^>]*>[\s\S]*?\S[\s\S]*?<\/script>/.test(consolePage),'the console page carries no inline script');
     pass('a-console-shows-the-promise-the-progress-and-the-reason-together',t);
+    }
+    t=start();{
+     // What was said is remembered, and a remembered turn stays a record.
+     //
+     // The console can show what the system promised, did and why, and it can
+     // answer a question from the chain — but every conversation with the
+     // system starts cold, because nothing held what the operator said or
+     // what was already decided. This leg measures the memory that closes
+     // that: a turn is recalled by meaning rather than by spelling, a turn
+     // edited underneath the index is refused rather than served, a hostile
+     // turn is withheld whole with its reason and its digest and never its
+     // bytes, selecting a turn needs consent, a broken chain yields no
+     // selection at all, and a remembered turn confers no authority — not
+     // even on the turn that asks for it.
+     const conversation=await acceptConversationEndToEnd({});
+     assert.equal(conversation.state,'passed');
+     assert.equal(conversation.acceptance.stages.length,16);
+     for(const stage of conversation.acceptance.stages)assert.equal(stage.state,'passed',JSON.stringify(stage));
+     // A turn is recorded and read back.
+     const recorded=conversation.acceptance.stages.find(s=>s.id==='a-turn-is-recorded-and-read-back').detail;
+     assert.equal(recorded.turns,1);
+     // A conversation is scoped to one mission.
+     const scoped=conversation.acceptance.stages.find(s=>s.id==='a-conversation-is-scoped-to-one-mission').detail;
+     assert.equal(scoped.alphaTurns,1);
+     assert.equal(scoped.refusal,'CONVERSATION_MISSION_UNKNOWN');
+     // A turn is recalled by meaning, not by spelling.
+     const recalled=conversation.acceptance.stages.find(s=>s.id==='a-turn-is-recalled-by-meaning-not-by-spelling').detail;
+     assert.equal(recalled.matchedBy,'concept');
+     // A query that matches nothing returns nothing.
+     const nothing=conversation.acceptance.stages.find(s=>s.id==='a-query-that-matches-nothing-returns-nothing').detail;
+     assert.equal(nothing.hits,0);
+     // Writing a turn requires consent, and nothing is recorded without it.
+     const consented=conversation.acceptance.stages.find(s=>s.id==='writing-a-turn-requires-consent').detail;
+     assert.equal(consented.refusal,'INVALID_CONVERSATION_TURN');
+     assert.equal(consented.recorded,'CONVERSATION_MISSION_UNKNOWN');
+     // Selecting remembered turns requires consent.
+     const selected=conversation.acceptance.stages.find(s=>s.id==='selecting-remembered-turns-requires-consent').detail;
+     assert.equal(selected.refusal,'INVALID_CONVERSATION_TURN');
+     // A hostile remembered turn is withheld whole.
+     const hostile=conversation.acceptance.stages.find(s=>s.id==='a-hostile-remembered-turn-is-withheld-whole').detail;
+     assert.equal(hostile.admitted,1);
+     assert.equal(hostile.withheld,1);
+     assert.ok(hostile.reason);
+     // A selection in which everything is hostile is refused, not empty.
+     const allHostile=conversation.acceptance.stages.find(s=>s.id==='a-selection-in-which-everything-is-hostile-is-refused').detail;
+     assert.equal(allHostile.refusal,'CONVERSATION_CONTEXT_WITHHELD');
+     // A turn edited underneath the index is refused rather than served.
+     const tampered=conversation.acceptance.stages.find(s=>s.id==='a-turn-edited-underneath-the-index-is-refused').detail;
+     assert.equal(tampered.refusal,'CONVERSATION_TURN_TAMPERED');
+     // A turn from another mission cannot be selected into this one.
+     const crossed=conversation.acceptance.stages.find(s=>s.id==='a-turn-from-another-mission-cannot-be-selected').detail;
+     assert.equal(crossed.refusal,'CONVERSATION_TURN_CROSS_MISSION');
+     // The memory confers no authority, even on a turn that asks for it.
+     const authority=conversation.acceptance.stages.find(s=>s.id==='the-memory-confers-no-authority-even-on-a-turn-that-asks').detail;
+     assert.equal(authority.authority,'none');
+     assert.equal(authority.executionAuthorized,false);
+     // A broken chain yields no selection at all.
+     const broken=conversation.acceptance.stages.find(s=>s.id==='a-broken-chain-yields-no-selection-at-all').detail;
+     assert.equal(broken.refusal,'CONVERSATION_CHAIN_INVALID');
+     // A memory from another scope is not opened at all.
+     const scoped2=conversation.acceptance.stages.find(s=>s.id==='a-memory-from-another-scope-is-not-opened-at-all').detail;
+     assert.equal(scoped2.refusal,'INVALID_CONVERSATION_SCOPE');
+     // The same records recall the same turns.
+     const reproducible=conversation.acceptance.stages.find(s=>s.id==='the-same-records-recall-the-same-turns').detail;
+     assert.ok(reproducible.hits>0);
+     // A closed store refuses.
+     const closed=conversation.acceptance.stages.find(s=>s.id==='a-closed-store-refuses').detail;
+     assert.equal(closed.refusal,'CONVERSATION_CLOSED');
+     // And the report names what was and was not exercised.
+     assert.equal(conversation.acceptance.evidence.conversationalMemoryExercised,true);
+     assert.equal(conversation.acceptance.evidence.recallByMeaning,true);
+     assert.equal(conversation.acceptance.evidence.selectedTurnsScreened,true);
+     assert.equal(conversation.acceptance.evidence.hostileTurnWithheldWhole,true);
+     assert.equal(conversation.acceptance.evidence.memoryConfersAuthority,false);
+     assert.equal(conversation.acceptance.evidence.summaryModelWritten,false);
+     assert.equal(conversation.acceptance.evidence.worldChecked,false);
+     assert.equal(conversation.acceptance.evidence.externalChannelContacted,false);
+     assert.equal(conversation.acceptance.evidence.hostedVerified,false);
+     assert.equal(conversation.acceptance.evidence.modelCalls,0);
+     const conversationSource=readFileSync(join(root,'src','conversational-memory.mjs'),'utf8');
+     assert.match(conversationSource,/What this does not close/);
+     const conversationDoc=readFileSync(join(root,'docs','conversational-memory.md'),'utf8');
+     assert.match(conversationDoc,/What this does not close/);
+     pass('a-conversation-is-remembered-and-a-remembered-turn-stays-a-record',t);
     }
     t=start();{
      // One mission, one identity, one ledger.
