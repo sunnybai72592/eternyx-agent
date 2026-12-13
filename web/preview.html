@@ -95,6 +95,14 @@
     <p id="memory-status" role="status"></p>
     <div id="memory-list" class="item-list"></div>
    </section>
+
+   <section class="panel" id="history" aria-labelledby="history-title">
+    <div class="panel-heading"><div><p class="eyebrow">LEDGER</p><h2 id="history-title">Recent missions</h2></div><span class="tag" id="history-state">Checking</span></div>
+    <p>Every mission this account has executed, newest first. This is a durable record of what actually ran, kept across sessions and restarts. A mission appears only after it executed.</p>
+    <button type="button" id="history-load" class="secondary" disabled>Refresh history</button>
+    <p id="history-summary" role="status"></p>
+    <div id="history-list" class="item-list"></div>
+   </section>
   </div>
 
   <div class="governance-column">

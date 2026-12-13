@@ -1,4 +1,5 @@
 const $=id=>document.getElementById(id);
+const MICRO=1000000;
 const show=(id,v)=>{const node=$(id);if(node)node.textContent=typeof v==='string'?v:JSON.stringify(v,null,2);};
 let session=null,pending=null,busy=false,chatTurns=[],sessionToken=readStoredToken();
 
@@ -41,6 +42,7 @@ function refresh(){
  $('review-button').disabled=!signedIn||busy;
  $('memory-save').disabled=!signedIn||busy||!session.memoryEnabled;
  $('memory-load').disabled=!signedIn||busy||!session.memoryEnabled;
+ $('history-load').disabled=!signedIn||busy||!session.historyEnabled;
  $('memory-kind').disabled=busy||!signedIn;
  $('memory-title').disabled=busy||!signedIn;
  $('memory-body').disabled=busy||!signedIn;
@@ -158,6 +160,7 @@ $('sign-in-form').addEventListener('submit',async e=>{
   signedInView();
   show('account-status','Signed in.');
   await loadMemory();
+  await loadMissions();
  }catch(error){show('account-status',signInMessage(error.message));}
  finally{busy=false;refresh();}
 });
@@ -312,6 +315,7 @@ $('execute').addEventListener('click',async()=>{
   if(Array.isArray(result.result?.receipts))renderItems('receipt-summary',result.result.receipts.map(receiptSummary));
   const verified=result.result?.receipts?.every(r=>r.status==='verified')===true;
   show('status',verified?'All '+result.result.receipts.length+' task receipts were verified by the local runtime.':'The response did not confirm verified receipts. Inspect the record.');
+  if(session?.historyEnabled)await loadMissions();
  }catch(error){show('status','Execution not confirmed: '+error.message);}
  finally{busy=false;clearReview();}
 });
@@ -357,6 +361,38 @@ async function loadMemory(){
   show('memory-status',result.records.length+' saved note(s).');
  }catch(error){show('memory-status','Could not load notes: '+error.message);}
 }
+async function getJson(path){
+ const headers={'X-Eternyx-Preview':'1'};
+ if(sessionToken)headers['X-Eternyx-Preview-Session']=sessionToken;
+ const r=await fetch(path,{method:'GET',headers});
+ let result={};
+ try{result=await r.json();}catch{result={error:'INVALID_RESPONSE'};}
+ if(!r.ok)throw Error(result.error||'REQUEST_FAILED');
+ return result;
+}
+async function loadMissions(){
+ if(!session?.historyEnabled)return;
+ try{
+  const result=await getJson('/api/missions');
+  const list=$('history-list');
+  list.replaceChildren();
+  const s=result.summary||{};
+  if(!result.missions.length){show('history-summary','No missions executed yet. Approve and run a mission and it will appear here.');return;}
+  for(const m of result.missions){
+   const item=document.createElement('div');
+   item.className='summary-item'+(m.status==='completed'?' verified':'');
+   const heading=document.createElement('strong');
+   heading.textContent=m.objective.length>90?m.objective.slice(0,90)+'…':m.objective;
+   const detail=document.createElement('p');
+   const cost=(m.costMicro/MICRO).toFixed(6);
+   detail.textContent=m.status+' · '+m.verifiedCount+'/'+m.taskCount+' tasks verified · '+cost+' micro-USD';
+   item.append(heading,detail);
+   list.append(item);
+  }
+  show('history-summary',(s.total||0)+' mission(s) · '+(s.completed||0)+' completed · '+(s.verified||0)+' tasks verified · '+((s.costMicro||0)/MICRO).toFixed(6)+' micro-USD total');
+ }catch(error){show('history-summary','Could not load history: '+error.message);}
+}
+$('history-load').addEventListener('click',async()=>{if(busy)return;busy=true;refresh();try{await loadMissions();}finally{busy=false;refresh();}});
 $('memory-form').addEventListener('submit',async e=>{
  e.preventDefault();
  if(busy||!session?.memoryEnabled)return;

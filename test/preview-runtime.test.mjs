@@ -275,3 +275,40 @@ test('a plan that the model could not produce is refused with a reason, and noth
  assert.notEqual(exec.status,200);
  assert.equal(exec.value.state,undefined);
 });
+
+test('an executed mission is recorded in durable history and read back',async t=>{
+ const dir=scratch(t);
+ const localRouter=createModelRouter({
+  mode:'local-rehearsal',
+  providers:[{id:'local',adapter:{generate:async()=>JSON.stringify({status:'planned',tasks:[{id:'t1',tool:'math.sum',input:{values:[480,512]}}]})},maxActive:1}],
+  routes:{planning:'local'},
+  maxCalls:16,maxActive:1,maxInputBytes:65536
+ });
+ const runtime=await startPreviewRuntime({port:0,host:'127.0.0.1',accountsPath:join(dir,'accounts.sqlite'),memoryPath:join(dir,'memory.sqlite'),historyPath:join(dir,'missions.sqlite'),modelRouter:localRouter});
+ t.after(()=>runtime.close());
+ const created=await register(runtime);
+ const auth={'x-eternyx-preview-session':created.value.sessionToken};
+ const session=await call(runtime,{path:'/api/session',method:'GET',headers:auth});
+ assert.equal(session.value.historyEnabled,true);
+ // Nothing recorded before anything runs.
+ const before=await fetch(runtime.origin+'/api/missions',{headers:auth});
+ assert.equal(before.status,200);
+ assert.deepEqual((await before.json()).missions,[]);
+ // Plan, approve and execute a real mission.
+ const plan=await call(runtime,{path:'/api/plan',body:{objective:'Compute the sum of 480 and 512.'},headers:auth});
+ assert.equal(plan.status,200);
+ const {reviewId,reviewHash}=plan.value;
+ const exec=await call(runtime,{path:'/api/execute',body:{reviewId,reviewHash,confirmation:'APPROVE '+reviewHash},headers:auth});
+ assert.equal(exec.status,200);
+ assert.equal(exec.value.result.receipts[0].output.sum,992);
+ // The mission now appears in history, completed with its task verified.
+ const after=await fetch(runtime.origin+'/api/missions',{headers:auth});
+ assert.equal(after.status,200);
+ const body=await after.json();
+ assert.equal(body.missions.length,1);
+ assert.equal(body.missions[0].status,'completed');
+ assert.equal(body.missions[0].taskCount,1);
+ assert.equal(body.missions[0].verifiedCount,1);
+ assert.equal(body.summary.total,1);
+ assert.equal(body.summary.verified,1);
+});
