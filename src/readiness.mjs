@@ -12,18 +12,22 @@
 // absent, false, or set by a run that did not reach the thing it claims leaves
 // the condition unmet, because a skipped gate closes no limitation.
 //
-// The conditions that are not met in this repository are not placeholders: they
-// are the work that remains, and each names what would close it. Point-in-time
-// recovery is split in two on purpose. The procedure itself — a base backup and
-// archived WAL replayed to a chosen moment — is real engine behaviour and is
-// exercised by a drill that starts its own PostgreSQL cluster, so that condition
-// is met. What a managed provider's restore console does on top of that is a
-// separate claim that needs provider-issued credentials this sandbox does not
-// hold, so it stays a named blocker rather than being folded into the one that
-// is met. The other blocker is a real code gap: the four core hosted drills
-// connect as the schema owner, so their refusals are the functions' and not a
-// policy's, and closing it means running them under a non-owner role with a
-// signed-token claim.
+// The conditions are not placeholders: each names what would close it, and the
+// verdict is a computation over evidence rather than a literal, so it moves as
+// the evidence moves. Point-in-time recovery is split in two on purpose. The
+// procedure itself — a base backup and archived WAL replayed to a chosen moment
+// — is real engine behaviour and is exercised by a drill that starts its own
+// PostgreSQL cluster, so that condition is met. What a managed provider's
+// restore console does on top of that is a separate claim that needs
+// provider-issued credentials this sandbox does not hold, so it stays a named
+// blocker rather than being folded into the one that is met.
+//
+// Whether the hosted conditions are met depends on whether the run reached a
+// hosted database. A bare checkout has no connection, so those conditions are
+// unmet there; with the connection strings the environment provides they are
+// met, and the verdict is computed from the flags either way. Nothing here is
+// asserted, so a checkout without credentials cannot claim readiness and a run
+// with them cannot hide a condition it did not exercise.
 //
 // What this does not close: a met condition is a claim that a specific drill
 // passed against a real system, not a proof that the whole platform is correct;
