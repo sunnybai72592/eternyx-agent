@@ -47,3 +47,18 @@ test('only a postgres connection is accepted, so a stray URL is not mistaken for
   assert.equal(report.state, 'skipped');
   assert.equal(report.reason, 'NO_HOSTED_CONNECTION');
 });
+
+test('the canonical suite is skipped, not passed, with no canonical connection', async () => {
+  const {execFileSync} = await import('node:child_process');
+  const env = {...process.env};
+  delete env.SUPABASE_DATABASE_URL;
+  delete env.SUPABASE_DATABASE_URL_POOLED;
+  const out = execFileSync(process.execPath, ['src/hosted-suite-cli.mjs', '--canonical'], {
+    encoding: 'utf8',
+    env
+  });
+  const report = JSON.parse(out);
+  assert.equal(report.state, 'skipped');
+  assert.equal(report.reason, 'NO_CANONICAL_CONNECTION');
+  assert.equal(report.hostedVerified, false);
+});

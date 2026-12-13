@@ -9,7 +9,7 @@ import {superviseNext} from './objective-supervisor.mjs';
 import {buildPreview} from '../scripts/build-edge-preview.mjs';
 import {rehearse as rehearseHostedMigration} from '../scripts/rehearse-hosted-migration.mjs';
 import {applyHostedMigrations, CONFIRMATIONS, migrationPlan} from '../scripts/apply-hosted-migration.mjs';
-import {redactEndpoint} from './hosted-connection.mjs';
+import {canonicalProjectRef,redactEndpoint} from './hosted-connection.mjs';
 import {authenticateHostedIdentity, HOSTED_FIXTURE_IDENTITIES, PLATFORM_STRING_COLUMNS, provisionStatement} from './hosted-authentication.mjs';
 import {BACKUP_SOURCE_SCHEMA, buildRestorePlan, restoreSchemaName, runHostedBackupDrill} from './hosted-backup.mjs';
 import {HostedRefusal, createHostedSupervisedStore, validOwnerId} from './hosted-supervised.mjs';
@@ -106,7 +106,7 @@ import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url));
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
- let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false,hostedExecutionRehearsed=false,hostedCallVerified=false,channelCallVerified=false,auditSinkCallVerified=false,networkPartitionExercised=false,hostedDatabaseVerified=false,tenantIsolationVerified=false;
+ let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false,hostedExecutionRehearsed=false,hostedCallVerified=false,channelCallVerified=false,auditSinkCallVerified=false,networkPartitionExercised=false,hostedDatabaseVerified=false,tenantIsolationVerified=false,canonicalDeploymentVerified=false,canonicalAuthenticationVerified=false;
  const pass=(id,start)=>checks.push({id,state:'passed',durationMs:Math.round(performance.now()-start)});
  const start=()=>performance.now();
  try{
@@ -1209,6 +1209,36 @@ export async function acceptLocalRelease(){
       assert.match(script,/survived rollback/);
       for(const block of script.match(/\$\$[\s\S]*?\$\$/g)||[])assert.doesNotMatch(block,/:'/);
       pass('hosted-authentication-path-is-guarded-and-honest',t);
+     }
+     t=start();{
+      // The canonical authentication acceptance. Offline it cannot run, so it
+      // is skipped and never passed. When the operator environment holds the
+      // canonical connection and the publishable key, it provisions two real
+      // identities, signs one in through the platform's own Auth API, validates
+      // the token with the identity gateway, proves the signed-token tenant
+      // isolation and the supervised acceptance, and removes the identities.
+      const canonicalUrl=process.env.SUPABASE_DATABASE_URL_POOLED||process.env.SUPABASE_DATABASE_URL||null;
+      const publishableKey=process.env.SUPABASE_PUBLISHABLE_KEY||null;
+      if(canonicalUrl===null||publishableKey===null){
+       checks.push({id:'a-signed-token-binds-tenant-isolation-on-the-canonical-project',state:'skipped',reason:'NO_CANONICAL_CONNECTION'});
+      }else{
+       const auth=await authenticateHostedIdentity({databaseUrl:canonicalUrl,publishableKey});
+       assert.equal(auth.status,'passed',JSON.stringify(auth.reasons));
+       assert.equal(auth.hostedVerified,true);
+       assert.equal(auth.projectRef,canonicalProjectRef());
+       assert.equal(auth.signIn,'accepted');
+       assert.equal(auth.wrongSecret,'refused');
+       assert.equal(auth.tamperedToken,'refused');
+       assert.equal(auth.gateway,'accepted');
+       assert.equal(auth.ownerBound,true);
+       assert.equal(auth.tenantIsolation.ownProfile,true);
+       assert.equal(auth.tenantIsolation.otherProfileHidden,true);
+       assert.equal(auth.tenantIsolation.forgedWrite,'denied');
+       assert.equal(auth.tenantIsolation.unclaimed,'denied');
+       assert.equal(auth.supervisedAcceptance,'passed');
+       canonicalAuthenticationVerified=true;
+       pass('a-signed-token-binds-tenant-isolation-on-the-canonical-project',t);
+      }
      }
      t=start();{
       // The hosted backup and restore path. Offline, this gate proves four
@@ -3723,6 +3753,26 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       assert.equal(tenantIsolationVerified,true,'the rls drill did not prove tenant isolation');
       pass('the-hosted-suite-passes-on-a-real-database',t);
      }
+     // The canonical deployment. This is the same suite run against the project
+     // the system ships on, addressed by its canonical project reference. With
+     // no canonical connection it is skipped and never passed, because a gate
+     // that did not reach the canonical project closes no limitation.
+     const canonicalSuiteUrl=process.env.SUPABASE_DATABASE_URL_POOLED||process.env.SUPABASE_DATABASE_URL||null;
+     if(canonicalSuiteUrl===null){
+      checks.push({id:'the-canonical-deployment-passes-the-hosted-suite',state:'skipped',reason:'NO_CANONICAL_CONNECTION'});
+     }else{
+      const t2=start();
+      const canonical=await runHostedSuite({databaseUrl:canonicalSuiteUrl,target:'supabase'});
+      assert.equal(canonical.state,'passed',JSON.stringify(canonical.drills));
+      for(const name of ['lease','supervised','business','backup','rls'])assert.equal(canonical.drills[name]?.state,'passed',name+':'+JSON.stringify(canonical.drills[name]));
+      assert.equal(canonical.hostedVerified,true);
+      // The report names the canonical project, and it is the one the config
+      // names, so a look-alike host cannot stand in for it.
+      assert.equal(canonical.canonical,true);
+      assert.equal(canonical.projectRef,canonicalProjectRef());
+      canonicalDeploymentVerified=true;
+      pass('the-canonical-deployment-passes-the-hosted-suite',t2);
+     }
     }
      // `externalActions` is false at the gate level because no request left
      // this machine: the external action leg drove a fixture transport. The
@@ -3733,6 +3783,6 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      // machine during this run. It is false unless one did, and it is not
      // the same claim as `hostedExecutionVerified`, which is about the
      // hosted execution surface and is still false.
-     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,channelCallVerified:channelCallVerified,auditSinkCallVerified:auditSinkCallVerified,networkPartitionExercised:networkPartitionExercised,hostedDatabaseVerified:hostedDatabaseVerified,tenantIsolationVerified:tenantIsolationVerified,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:false,externalActions:(hostedCallVerified||channelCallVerified||auditSinkCallVerified)};
+     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,channelCallVerified:channelCallVerified,auditSinkCallVerified:auditSinkCallVerified,networkPartitionExercised:networkPartitionExercised,hostedDatabaseVerified:hostedDatabaseVerified,tenantIsolationVerified:tenantIsolationVerified,canonicalDeploymentVerified:canonicalDeploymentVerified,canonicalAuthenticationVerified:canonicalAuthenticationVerified,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:false,externalActions:(hostedCallVerified||channelCallVerified||auditSinkCallVerified)};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}
 }
