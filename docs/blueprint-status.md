@@ -2406,3 +2406,44 @@ one local SQLite file with no confirmation, reset or recovery; the quota
 bounds model calls and not every request, so the per-address request limit
 still does that part; and nothing here makes a hosted deployment, an operator
 console or an external channel exist.
+
+## The hosted provider path
+
+The only inference until now ran on IPv4 loopback against a local Ollama
+server. That is a real model call, but it is not a hosted path: nothing in it
+proved that a request can leave this machine, be answered by a provider on
+another network and come back as a failure the operator can see.
+
+There is now such a path. `src/hosted-provider.mjs` speaks the OpenAI
+chat-completions wire shape to an explicitly named provider over HTTPS. The
+candidate is the free, anonymous tier of Pollinations: no account, no card
+and no key, which is what makes it exercisable from a sandbox. Baseten was
+examined first and is recorded as pending a manual approval, so no key exists
+for it and no call could be made.
+
+The transport is deliberately narrow. The provider host is allow-listed by
+the operator and there is no any-host mode; the scheme must be https; the
+outbound record is screened by the same guard the rest of the system uses, and
+a withheld record is never dispatched; the answer must be a single assistant
+message or it is refused; and there is no retry, no fallback and no provider
+switch anywhere on the path.
+
+The locality cannot be misreported. The model router has two modes and the
+provider has to match the one it is registered under: a remote provider is
+refused under `local-rehearsal`, and a local provider is refused under
+`hosted-candidate`. The router's status reports the mode and the locality of
+every provider.
+
+Chat in the live preview can be served by the hosted provider, and planning
+stays on the local model: planning proposes what the machine will do and a
+person reads it, so it is computed where the operator can see it. The session
+reports the locality and the interface says that the messages leave the
+machine.
+
+What this does not close: reaching a provider is not the same as trusting it.
+The path proves that one request left this machine, one answer came back and
+one provider failure was handled; it does not close the provider's retention,
+terms, data handling, geography, availability or quota, it does not close the
+anonymity of the free tier, it does not close the network between this
+machine and the provider, and it does not close the production question. The
+release gate still reports `productionReady: false`.

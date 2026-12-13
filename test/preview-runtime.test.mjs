@@ -219,3 +219,34 @@ test('registration can be closed and sign-in is required for the workspace',asyn
  assert.equal(closed.status,403);
  assert.equal(closed.value.error,'REGISTRATION_DISABLED');
 });
+
+test('chat can be served by a hosted provider while planning stays local',async t=>{
+ const dir=scratch(t);
+ const localRouter=createModelRouter({
+  mode:'local-rehearsal',
+  providers:[{id:'local',adapter:{generate:async()=>JSON.stringify({status:'planned',tasks:[{id:'t1',tool:'math.sum',input:{values:[1,2]}}]})},maxActive:1}],
+  routes:{planning:'local'},
+  maxCalls:16,maxActive:1,maxInputBytes:65536
+ });
+ const hostedRouter=createModelRouter({
+  mode:'hosted-candidate',
+  providers:[{id:'hosted',adapter:{locality:'remote',generate:async()=>JSON.stringify({reply:'hosted reply'})},maxActive:1}],
+  routes:{chat:'hosted'},
+  maxCalls:16,maxActive:1,maxInputBytes:65536
+ });
+ const runtime=await startPreviewRuntime({port:0,host:'127.0.0.1',accountsPath:join(dir,'accounts.sqlite'),modelRouter:localRouter,chatRouter:hostedRouter,chatModelName:'hosted-model',chatLocality:'remote'});
+ t.after(()=>runtime.close());
+ const created=await register(runtime);
+ const auth={'x-eternyx-preview-session':created.value.sessionToken};
+ const session=await call(runtime,{path:'/api/session',method:'GET',headers:auth});
+ assert.equal(session.value.chatLocality,'remote');
+ assert.equal(session.value.chatModel,'hosted-model');
+ assert.equal(session.value.chatEnabled,true);
+ assert.equal(session.value.planningEnabled,true);
+ const chat=await call(runtime,{path:'/api/chat',body:{message:'hello'},headers:auth});
+ assert.equal(chat.status,200);
+ assert.equal(chat.value.reply,'hosted reply');
+ const plan=await call(runtime,{path:'/api/plan',body:{objective:'sum the values'},headers:auth});
+ assert.equal(plan.status,200);
+ assert.equal(plan.value.state,'awaiting_review');
+});

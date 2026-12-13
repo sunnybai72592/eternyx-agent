@@ -57,6 +57,9 @@ const integer = (value, min, max) => Number.isSafeInteger(value) && value >= min
 // no path traversal, no relative form.
 function parseBaseUrl(raw, allowedHosts) {
   if (typeof raw !== 'string' || raw.length > 512) deny('INVALID_HOSTED_BASE_URL');
+  // The URL parser normalises a path away, so a traversal segment has to be
+  // refused in the raw text or it is invisible by the time it is parsed.
+  if (raw.includes('..')) deny('INVALID_HOSTED_BASE_URL');
   let url;
   try {
     url = new URL(raw);

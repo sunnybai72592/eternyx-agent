@@ -41,16 +41,22 @@ const assets=new Map([
 // This is the real product path, running in a sandbox: real accounts, a real
 // local model, real reviewed missions and real receipts. It is exposed to a
 // public preview host, so it is deliberately smaller than the local operator
-// workspace. There is no external channel, no host execution, no credential
-// access and no hosted model here: the only computation is the five
-// deterministic local tools, and the only inference is the offline Ollama
-// model on IPv4 loopback.
+// workspace. There is no external channel, no host execution and no
+// credential access here: the only computation is the five deterministic
+// local tools, and the planning model is the offline Ollama model on IPv4
+// loopback.
+//
+// Chat may be served by a hosted provider instead. That is an operator's
+// choice, made with one environment variable, and the session reports the
+// locality so the operator and the person at the keyboard both know which
+// one is in use. The hosted path is the only thing in this runtime that can
+// leave the machine.
 //
 // What this does not close: this is a sandboxed preview, not a production
 // deployment. The account store is one local SQLite file with no recovery, no
 // email confirmation and no password reset. Sessions live in one process and
-// are lost when it stops. The model is local, so the hosted inference path is
-// still unexercised, and no external channel was contacted at all.
+// are lost when it stops. Planning stays local, so the hosted inference path
+// covers chat only, and no external channel was contacted at all.
 export async function startPreviewRuntime({
   port=4000,
   host='0.0.0.0',
@@ -59,6 +65,9 @@ export async function startPreviewRuntime({
   memoryPath=null,
   modelRouter=null,
   modelName=null,
+  chatRouter=null,
+  chatModelName=null,
+  chatLocality='local',
   allowRegistration=true,
   maxModelCallsPerHour=MAX_MODEL_CALLS_PER_HOUR
 }={}){
@@ -68,16 +77,26 @@ export async function startPreviewRuntime({
  if(!Number.isInteger(maxModelCallsPerHour)||maxModelCallsPerHour<1||maxModelCallsPerHour>10000)deny('INVALID_MODEL_QUOTA');
  if(memoryPath!==null&&(typeof memoryPath!=='string'||!memoryPath.trim()))deny('INVALID_MEMORY_PATH');
  if(modelRouter!==null&&typeof modelRouter.adapter!=='function')deny('INVALID_MODEL_CONFIG');
+ if(chatRouter!==null&&typeof chatRouter.adapter!=='function')deny('INVALID_MODEL_CONFIG');
+ if(chatLocality!=='local'&&chatLocality!=='remote')deny('INVALID_INFERENCE_LOCALITY');
+ if(chatRouter!==null&&chatModelName===null)deny('INVALID_MODEL_CONFIG');
  const accounts=openPreviewAccounts({path:accountsPath,clock});
  const memory=memoryPath===null?null:openMemoryStore(memoryPath,{clock});
  // A purpose the router does not serve leaves its surface off, and says so
  // in the session instead of failing at the first request.
+ //
+ // Chat may be served by a second router. The planner stays on the local
+ // router: planning is the step that proposes what the machine will do, and
+ // that proposal is read and reviewed by a person, so it is computed where
+ // the operator can see it. Chat is the surface that can leave the machine,
+ // so the operator turns that on deliberately and the session says so.
  function purpose(name){
-  if(modelRouter===null)return null;
-  try{return modelRouter.adapter(name);}catch{return null;}
+  const router=name==='chat'&&chatRouter!==null?chatRouter:modelRouter;
+  if(router===null)return null;
+  try{return router.adapter(name);}catch{return null;}
  }
  const planner=(()=>{const adapter=purpose('planning');return adapter===null?null:createPlanner(adapter);})();
- const conversation=(()=>{const adapter=purpose('chat');return adapter===null?null:createConversation(adapter);})();
+ const conversation=(()=>{const adapter=purpose('chat');return adapter===null?null:createConversation(adapter,{locality:chatLocality});})();
  const content=new Map([...assets].map(([route,[file,type]])=>[route,{type,body:readFileSync(new URL('../web/'+file,import.meta.url))}]));
  const sessions=new Map();
  const limits=new Map();
@@ -150,7 +169,7 @@ export async function startPreviewRuntime({
     const route=(req.url||'/').split('?')[0];
     if(route==='/api/session'){
      const session=sessionFor(req);
-     return json(200,{mode:'preview-rehearsal',banner:'Preview rehearsal. Local sandbox runtime, not a production deployment.',authenticated:!!session,account:session?session.account:null,planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,model:modelName,tools:catalog,registrationEnabled:allowRegistration});
+      return json(200,{mode:'preview-rehearsal',banner:'Preview rehearsal. Local sandbox runtime, not a production deployment.',authenticated:!!session,account:session?session.account:null,planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,model:modelName,chatModel:chatModelName,chatLocality,tools:catalog,registrationEnabled:allowRegistration});
     }
     const asset=content.get(route);
     if(!asset)return json(404,{error:'NOT_FOUND'});
