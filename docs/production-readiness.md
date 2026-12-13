@@ -75,16 +75,25 @@ the hosted connection strings are present, because the last condition is a
 provider action and not a local one. It is `false` by computation and not by
 assertion.
 
-### What would close the last blocker
+### The last blocker has a drill, and it needs a credential
 
-Closing `managed-point-in-time-restore` needs three things this sandbox does not
-hold: a provider personal access token with restore permission, a project on
-that provider whose database can be destroyed and rebuilt, and a chosen restore
-timestamp with a row written after it. With those, the drill is: write a marker
-row, wait past the restore point, ask the provider to restore to that point, then
-reconnect and prove the marker exists and the later row does not. Until a
-provider-issued restore is actually exercised, the condition stays unmet, and
-this document does not claim otherwise.
+Closing `managed-point-in-time-restore` needs a provider token and a project, so
+the drill exists and runs only when they do. `src/hosted-managed-restore-drill.mjs`
+writes a marker row, records the database's own clock as the target, writes a
+second row after it, asks the provider to create a branch from that timestamp,
+and then reads the restored branch back. The marker must be present, the later
+row must be absent, the source must be untouched, and the branch and probe table
+must be cleaned up. Only then is the condition met.
+
+```
+NEON_API_KEY=... NEON_PROJECT_ID=... DATABASE_URL=... npm run restore:drill
+```
+
+In the gate the leg is `a-managed-provider-restored-the-hosted-database-to-a-chosen-moment`.
+With `NEON_API_KEY` and `NEON_PROJECT_ID` missing it is `skipped` with
+`NO_PROVIDER_CREDENTIALS`, so the condition stays unmet and `productionReady`
+stays `false`. It is not asserted either way; it is computed from what ran.
+`docs/managed-restore.md` describes the drill and its boundaries.
 
 ### The operator CLI
 

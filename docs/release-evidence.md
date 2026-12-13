@@ -1897,3 +1897,39 @@ so a condition proved there is not a proof about a deployed fleet; the verdict
 says nothing about capacity, latency or cost; the condition list is only as
 complete as the conditions someone thought to add; and `productionReady` stays
 `false` until a provider-issued restore is exercised and verified.
+
+## The managed restore drill
+
+The readiness condition `managed-point-in-time-restore` is a provider action, so
+it was the one condition a local engine could not close. It now has a drill:
+`src/hosted-managed-restore-drill.mjs`, run as `npm run restore:drill` and as the
+gate leg `a-managed-provider-restored-the-hosted-database-to-a-chosen-moment`.
+
+The drill writes a marker row, records the database's own clock as the target,
+writes a row strictly after the target, and asks the provider to create a branch
+from that timestamp. It reads the restored branch back and sets:
+
+- `markerPresent` — the row written before the target survived the restore;
+- `laterRowExcluded` — the row written after the target did not, so the target
+  was honoured and the current state was not simply copied;
+- `sourceUntouched` — the parent still holds both rows;
+- `restoreIssued`, `restoredBranchReached`, `branchCleanedUp`,
+  `probeTableDropped` — the restore was issued, the restored database answered,
+  and the drill left the project as it found it.
+
+`hostedVerified` is true only when the restore checks hold **and** the cleanup
+happened, so a drill that leaks a paid branch is a failure even when the restore
+was correct. The flag `managedPointInTimeRestoreVerified` is set from the drill's
+own result. With `NEON_API_KEY` or `NEON_PROJECT_ID` missing the leg is
+`skipped` with `NO_PROVIDER_CREDENTIALS`, so the condition stays a blocker and
+`productionReady` stays `false`.
+
+The offline tests (`test/hosted-managed-restore.test.mjs`) drive the same code
+through an injected provider and SQL runner, so the failure paths are proven
+without a credential: a restored branch that still holds the later row fails, a
+missing marker fails, a mutated source fails, an unreachable branch fails, a
+provider that returns no branch fails, and a branch left behind fails.
+
+What this does not close: one provider, one branch, one project; the rows the
+drill wrote and not the whole database; no measurement of restore time or cost;
+and no proof that a restore requested during an incident would succeed.
