@@ -118,6 +118,7 @@ function createOutboxTransport({ clock = Date.now } = {}) {
   return Object.freeze({
     name: 'local-outbox',
     contacted: false,
+    external: false,
     deliver: () => ({ ok: true, at: clock(), contacted: false })
   });
 }
@@ -132,7 +133,7 @@ export function openEscalationSurface(path, {
   backoffMs = 60000,
   operatorKey = null
 } = {}) {
-  if (mode !== 'local-rehearsal') deny('ESCALATION_SURFACE_LOCKED');
+  if (mode !== 'local-rehearsal' && mode !== 'external-candidate') deny('ESCALATION_SURFACE_LOCKED');
   if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) deny('INVALID_ESCALATION_CONFIG');
   if (!exact(scope, ['actor', 'tenant']) || !Object.values(scope).every(label)) deny('INVALID_ESCALATION_SCOPE');
   if (typeof clock !== 'function') deny('INVALID_ESCALATION_CLOCK');
@@ -142,6 +143,12 @@ export function openEscalationSurface(path, {
   const owner = { actor: scope.actor, tenant: scope.tenant };
   const channel = transport ?? createOutboxTransport({ clock });
   if (!channel || typeof channel.deliver !== 'function' || typeof channel.name !== 'string') deny('INVALID_ESCALATION_TRANSPORT');
+  // The mode and the transport have to agree. A transport that reaches
+  // another network cannot be opened under the local mode, because the mode
+  // is what the evidence and the operator read, and a local rehearsal that
+  // contacts a channel is not a local rehearsal.
+  if (mode === 'local-rehearsal' && channel.external === true) deny('EXTERNAL_TRANSPORT_IN_LOCAL_MODE');
+  if (mode === 'external-candidate' && channel.external !== true) deny('EXTERNAL_TRANSPORT_REQUIRED');
   const boundary = guard ?? createAdversarialGuard({ clock });
 
   // The operator key.
@@ -326,12 +333,12 @@ export function openEscalationSurface(path, {
         results.push({ id: row.id, delivered: true, attempt, reason: null });
         continue;
       }
-      const spent = attempt >= maxAttempts;
-      tx(() => {
+       const spent = attempt >= maxAttempts;
+       tx(() => {
         db.prepare("UPDATE escalations SET state=?,attempts=?,updated_at=?,next_attempt_at=? WHERE id=?")
-          .run(spent ? 'undeliverable' : 'pending', attempt, t, t + backoffMs, row.id);
-        appendEvent(row.id, 'escalation.delivery_failed', { route: row.route, attempt, reason: outcome.reason ?? 'DELIVERY_FAILED', exhausted: spent });
-      });
+         .run(spent ? 'undeliverable' : 'pending', attempt, t, t + backoffMs, row.id);
+        appendEvent(row.id, 'escalation.delivery_failed', { route: row.route, attempt, reason: outcome.reason ?? 'DELIVERY_FAILED', exhausted: spent, contacted: outcome.contacted === true });
+       });
       results.push({ id: row.id, delivered: false, attempt, reason: spent ? 'ESCALATION_UNDELIVERABLE' : (outcome.reason ?? 'DELIVERY_FAILED') });
     }
     return { attempted: results.length, results, channel: channel.name, channelContacted: channel.contacted === true };
@@ -421,12 +428,22 @@ export function openEscalationSurface(path, {
   function evidence() {
     const rows = db.prepare('SELECT state,count(*) AS n FROM escalations GROUP BY state').all();
     const states = Object.fromEntries(rows.map(r => [r.state, r.n]));
+    // Whether an external channel was really used is a question about the
+    // attempts, not about what the transport says about itself. A transport
+    // that never reached anybody leaves this false.
+    const attempts = db.prepare("SELECT detail FROM escalation_events WHERE kind IN ('escalation.delivered','escalation.delivery_failed')").all();
+    let contacted = false;
+    for (const row of attempts) {
+      let detail = null;
+      try { detail = JSON.parse(row.detail); } catch { detail = null; }
+      if (detail && detail.contacted === true) { contacted = true; break; }
+    }
     return {
       escalationsRaised: rows.reduce((n, r) => n + r.n, 0),
       byState: states,
       channel: channel.name,
       channelContacted: channel.contacted === true,
-      externalChannelUsed: false,
+      externalChannelUsed: contacted,
       operatorKeyHeld: operatorDigest !== null,
       modelCalls: 0,
       evidenceRenderedToModel: false,
