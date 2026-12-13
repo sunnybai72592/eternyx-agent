@@ -72,9 +72,9 @@ node src/escalation-acceptance-cli.mjs catalog
 
 ## What this does not close
 
-- **No external channel was contacted.** The transport is a local outbox. The surface reports `channelContacted: false` and `externalChannelUsed: false`, and the acceptance asserts both. A real chat, email or webhook transport has not been written or exercised.
+- **The default transport contacts nobody.** The transport is a local outbox, so the surface reports `channelContacted: false` and `externalChannelUsed: false`, and the acceptance asserts both. A real transport now exists in `src/channel-delivery.mjs` and is exercised on purpose; the mode cannot be misreported, because the surface refuses to open a local rehearsal with a transport that reaches another network and refuses to open an external candidate without one. See `docs/channel-delivery.md` for what that path does and does not close.
 - **The operator identity is a label.** The key proves that *a* holder of the secret decided, not who they were. There is no per-operator identity, no signing, no attribution beyond the `by` string the caller supplies.
-- **The channel is not yet chosen.** The surface is transport-agnostic and that is deliberate, but "which channel" is still an open product decision.
+- **The channel is still a fixture in production.** The surface is transport-agnostic and that is deliberate, but the exercised transport is an echo endpoint and not a chat, email or webhook provider; a delivered message is a message a channel accepted and not a message a human read.
 - **The escalation does not resume anything.** A resolved escalation is a recorded human decision; what the mandate does next is the caller's problem, and no automatic resumption exists.
 - **No model was called** (`modelCalls: 0`) and **no evidence was rendered to a model** (`evidenceRenderedToModel: false`).
 - **No hosted candidate was run** (`hostedVerified: false`). This is a local rehearsal against a SQLite file.
