@@ -31,3 +31,21 @@
 .chip:hover{border-color:var(--accent)}
 .chip:disabled{opacity:.55;cursor:not-allowed}
 @media(max-width:760px){.start-steps{grid-template-columns:minmax(0,1fr)}}
+
+/* Recent missions read as a scannable record when collapsed and as the exact
+   stored task graph when opened. */
+.history-item{background:var(--field);border:1px solid var(--edge);border-radius:12px;padding:0}
+.history-item>summary{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:12px 14px;cursor:pointer;min-height:44px}
+.history-item>summary strong{flex:1 1 260px;min-width:0;overflow-wrap:anywhere}
+.history-item.verified>summary strong::before{content:"✓ ";color:var(--success)}
+.history-when{font-size:.78rem;color:var(--muted);white-space:nowrap}
+.history-meta{margin:0 14px 12px;font-size:.82rem;color:var(--muted)}
+.history-tasks{list-style:none;padding:0 14px;margin:0 0 12px;display:grid;gap:8px}
+.history-tasks li{display:grid;gap:4px;padding:10px;background:var(--surface);border:1px solid var(--edge);border-radius:10px;min-width:0}
+.history-tasks li strong{font-size:.85rem}
+.history-tasks li code{font-size:.78rem;color:var(--muted);overflow-wrap:anywhere;white-space:pre-wrap}
+/* A closed disclosure must hide everything but its summary. Setting a display
+   on the children would otherwise beat the browser's own rule, so it is stated
+   here explicitly. */
+.history-item:not([open])>:not(summary){display:none}
+.history-item>button{margin:0 14px 14px}

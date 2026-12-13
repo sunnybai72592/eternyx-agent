@@ -382,6 +382,12 @@ async function getJson(path){
  if(!r.ok)throw Error(result.error||'REQUEST_FAILED');
  return result;
 }
+function formatWhen(at){
+ if(typeof at!=='number'||!Number.isFinite(at))return '';
+ const when=new Date(at);
+ if(Number.isNaN(when.getTime()))return '';
+ return when.toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'});
+}
 async function loadMissions(){
  if(!session?.historyEnabled)return;
  try{
@@ -391,29 +397,63 @@ async function loadMissions(){
   const s=result.summary||{};
   if(!result.missions.length){show('history-summary','No missions executed yet. Approve and run a mission and it will appear here.');return;}
   for(const m of result.missions){
-   const item=document.createElement('div');
-   item.className='summary-item'+(m.status==='completed'?' verified':'');
+   // Each mission is a disclosure so the record is scannable when collapsed
+   // and inspectable when opened. The task graph shown is the one that was
+   // stored, which is exactly what Replay would review again.
+   const item=document.createElement('details');
+   item.className='history-item'+(m.status==='completed'?' verified':'');
+   const summary=document.createElement('summary');
    const heading=document.createElement('strong');
    heading.textContent=m.objective.length>90?m.objective.slice(0,90)+'…':m.objective;
-   const detail=document.createElement('p');
+   const when=document.createElement('span');
+   when.className='history-when';
+   when.textContent=formatWhen(m.at);
+   const tag=document.createElement('span');
+   tag.className='tag';
+   tag.textContent=m.status;
+   summary.append(heading,when,tag);
+   item.append(summary);
    const cost=(m.costMicro/MICRO).toFixed(6);
-   detail.textContent=m.status+' · '+m.verifiedCount+'/'+m.taskCount+' tasks verified · '+cost+' micro-USD';
-   item.append(heading,detail);
-   // Replay loads the stored task graph into a fresh review. It never
-   // executes: the operator approves it again, exactly as a new plan.
-   if(Array.isArray(m.tasks)&&m.tasks.length){
+   const meta=document.createElement('p');
+   meta.className='history-meta';
+   meta.textContent=m.verifiedCount+'/'+m.taskCount+' tasks verified · '+cost+' micro-USD';
+   item.append(meta);
+   const tasks=Array.isArray(m.tasks)?m.tasks:[];
+   if(tasks.length){
+    const taskList=document.createElement('ul');
+    taskList.className='history-tasks';
+    for(const task of tasks){
+     const row=document.createElement('li');
+     const name=document.createElement('strong');
+     name.textContent=task.id+' · '+task.tool;
+     const input=document.createElement('code');
+     const text=JSON.stringify(task.input);
+     input.textContent=text.length>200?text.slice(0,200)+'…':text;
+     row.append(name,input);
+     taskList.append(row);
+    }
+    item.append(taskList);
+    // Replay loads the stored task graph into a fresh review. It never
+    // executes: the operator approves it again, exactly as a new plan.
     const replay=document.createElement('button');
     replay.type='button';
     replay.className='secondary';
-    replay.textContent='Replay';
+    replay.textContent='Review this again';
     replay.addEventListener('click',async()=>{
      if(busy)return;
      busy=true;refresh();
-     try{const value=await request('/api/missions/replay',{missionId:m.missionId});presentReview(value);show('history-summary','Loaded a replay of “'+(m.objective.length>60?m.objective.slice(0,60)+'…':m.objective)+'”. Review and approve it to run again.');}
+     try{const value=await request('/api/missions/replay',{missionId:m.missionId});presentReview(value);show('history-summary','Loaded a replay of “'+(m.objective.length>60?m.objective.slice(0,60)+'…':m.objective)+'”. Nothing has run — review the plan and approve it to run again.');}
      catch(error){show('history-summary','Could not replay the mission: '+error.message);}
      finally{busy=false;refresh();}
     });
     item.append(replay);
+   }else{
+    // A row recorded before the task graph was stored is shown but not
+    // replayable, and it says so instead of offering a button that fails.
+    const note=document.createElement('p');
+    note.className='history-meta';
+    note.textContent='This mission was recorded before its task list was kept, so it can be read but not replayed.';
+    item.append(note);
    }
    list.append(item);
   }

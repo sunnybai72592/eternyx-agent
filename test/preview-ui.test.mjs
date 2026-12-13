@@ -65,7 +65,7 @@ async function launch(url){
 test('a person can sign up, prepare a mission, approve it and read the receipt',{skip:chrome?false:'Chrome is not installed'},async t=>{
  const dir=mkdtempSync(join(tmpdir(),'eternyx-preview-ui-'));
  t.after(()=>rmSync(dir,{recursive:true,force:true}));
- const runtime=await startPreviewRuntime({port:0,host:'127.0.0.1',accountsPath:join(dir,'accounts.sqlite'),memoryPath:join(dir,'memory.sqlite')});
+ const runtime=await startPreviewRuntime({port:0,host:'127.0.0.1',accountsPath:join(dir,'accounts.sqlite'),memoryPath:join(dir,'memory.sqlite'),historyPath:join(dir,'missions.sqlite')});
  t.after(()=>runtime.close());
  const page=await launch(runtime.origin+'/');
  t.after(()=>page.close());
@@ -93,4 +93,20 @@ test('a person can sign up, prepare a mission, approve it and read the receipt',
  assert.equal(await page.waitFor("document.getElementById('status').textContent.includes('verified')"),true);
  const receipts=await page.evaluate("document.getElementById('receipt-summary').textContent");
  assert.ok(receipts.includes('math.sum'));
+ // The executed mission lands in the ledger as a disclosure: collapsed it
+ // shows the objective, when it ran and its status; opened it shows the exact
+ // stored task graph, which is what "Review this again" would replay.
+ assert.equal(await page.waitFor("document.querySelectorAll('#history-list details.history-item').length===1"),true);
+ assert.equal(await page.evaluate("document.querySelector('#history-list .history-when').textContent.length>0"),true);
+ assert.equal(await page.evaluate("document.querySelector('#history-list .history-item .tag').textContent"),'completed');
+ const beforeOpen=await page.evaluate("(()=>{const n=document.querySelector('#history-list .history-tasks');return n!==null&&n.offsetParent!==null;})()");
+ assert.equal(beforeOpen,false,'the task graph must stay collapsed until opened');
+ await page.evaluate("document.querySelector('#history-list details.history-item').open=true");
+ assert.equal(await page.evaluate("(()=>{const n=document.querySelector('#history-list .history-tasks');return n!==null&&n.offsetParent!==null;})()"),true);
+ assert.equal(await page.evaluate("document.querySelectorAll('#history-list .history-tasks li').length"),1);
+ assert.ok(await page.evaluate("document.querySelector('#history-list .history-tasks').textContent.includes('math.sum')"));
+ // Reviewing it again loads a fresh review and does not execute anything.
+ await page.evaluate("[...document.querySelectorAll('#history-list button')].find(b=>b.textContent==='Review this again').click()");
+ assert.equal(await page.waitFor("document.getElementById('review-state').textContent==='Awaiting approval'"),true);
+ assert.equal(await page.evaluate("document.getElementById('status').textContent.includes('verified')"),true,'replay must not run anything');
 });
