@@ -1758,3 +1758,25 @@ application-layer connection pool, no point-in-time recovery and no network
 partition between the hosts and the database; and the release gate still
 reports `productionReady: false`.
 
+## Connection pool and readiness evidence
+
+- **The pool.** `SUPABASE_DATABASE_URL_POOLED=... npm run pool:drill --
+  --canonical` proved against a real hosted PostgreSQL that the pool hands out
+  distinct connections to concurrent callers (`concurrentCallersIsolated`),
+  reuses a released connection without opening a new one (`connectionReused`),
+  refuses past its bound with `POOL_ACQUIRE_TIMEOUT` (`boundRespected`),
+  round-trips a health check (`healthChecked`), evicts an idle connection
+  (`idleEvicted`) and drains on close with `POOL_CLOSED` (`drained`). The gate
+  leg is `the-connection-pool-reuses-bounds-evicts-and-drains` and the flag is
+  `connectionPoolVerified`.
+- **The readiness verdict.** `npm run readiness` derives `productionReady` from
+  the gate's flags. Against the canonical project it reports five of eight
+  conditions met and names the three blockers: core drills under a non-owner
+  role, point-in-time recovery and host-database partition.
+
+What this does not close: the pool bounds one process and not the fleet and does
+not speak the managed pooler's protocol; the readiness list is only as complete
+as the conditions added; the verdict says nothing about capacity, latency or
+cost; and `productionReady` is `false` by computation because three conditions
+are unmet.
+
