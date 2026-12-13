@@ -43,6 +43,9 @@ import {createModelRouter} from './model-router.mjs';
 import {createHostedProviderAdapter,createHostedProviderScreener,DEFAULT_HOSTED_BASE_URL,DEFAULT_HOSTED_HOSTS} from './hosted-provider.mjs';
 import {createChannelTransport,createChannelScreener,DEFAULT_CHANNEL_ENDPOINT,DEFAULT_CHANNEL_HOSTS} from './channel-delivery.mjs';
 import {openEscalationSurface} from './escalation-surface.mjs';
+import {openOperatorIdentity} from './operator-identity.mjs';
+import {createAuditSinkTransport,createAuditSinkScreener,DEFAULT_AUDIT_SINK_ENDPOINT,DEFAULT_AUDIT_SINK_HOSTS} from './audit-sink.mjs';
+import {openAuditExporter} from './audit-export.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
 import {rehearseMissionBackup} from './mission-backup-rehearsal.mjs';
@@ -101,7 +104,7 @@ import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url));
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
- let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false,hostedExecutionRehearsed=false,hostedCallVerified=false,channelCallVerified=false;
+ let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false,hostedExecutionRehearsed=false,hostedCallVerified=false,channelCallVerified=false,auditSinkCallVerified=false;
  const pass=(id,start)=>checks.push({id,state:'passed',durationMs:Math.round(performance.now()-start)});
  const start=()=>performance.now();
  try{
@@ -3553,6 +3556,95 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      }
      pass('the-real-channel-delivers-retries-and-expires',t);
     }
+     // The identity and the audit sink.
+     //
+     // This leg proves that an operator identity can be rotated and revoked
+     // and that the refusals are distinct, and that the audit exporter is
+     // narrow and that its refusals are real. It does not pretend that a
+     // batch left this machine: whether a live shipment happened is recorded
+     // by `auditSinkCallVerified`, and that flag is only ever set by a
+     // shipment that actually happened.
+    {
+     let t=start();
+     const identitySource=readFileSync(join(root,'src','operator-identity.mjs'),'utf8');
+     assert.match(identitySource,/What this does not close/);
+     const sinkSource=readFileSync(join(root,'src','audit-sink.mjs'),'utf8');
+     assert.match(sinkSource,/What this does not close/);
+     const exportSource=readFileSync(join(root,'src','audit-export.mjs'),'utf8');
+     assert.match(exportSource,/What this does not close/);
+     const identityDoc=readFileSync(join(root,'docs','operator-identity.md'),'utf8');
+     assert.match(identityDoc,/What this does not close/);
+     const sinkDoc=readFileSync(join(root,'docs','audit-sink.md'),'utf8');
+     assert.match(sinkDoc,/What this does not close/);
+     const identityScope={actor:'release',tenant:'release'};
+     // The identity store is locked by default.
+     assert.throws(()=>openOperatorIdentity(join(dir,'identity-locked.sqlite'),{scope:identityScope,key:randomBytes(32)}),{message:'OPERATOR_IDENTITY_LOCKED'});
+     const identity=openOperatorIdentity(join(dir,'identity.sqlite'),{mode:'local-rehearsal',scope:identityScope,key:randomBytes(32)});
+     try{
+      const issued=identity.issue('release-operator');
+      assert.equal(issued.version,1);
+      // The store keeps only a digest of the token.
+      assert.ok(!JSON.stringify(identity.identities()).includes(issued.token));
+      assert.throws(()=>identity.verify('oi1.'+issued.id+'.1.'+issued.expiresAt+'.'+'0'.repeat(64)),{message:'OPERATOR_IDENTITY_SIGNATURE_INVALID'});
+      const rotated=identity.rotate(issued.id);
+      assert.equal(rotated.version,2);
+      // A rotated identity stops working immediately.
+      assert.throws(()=>identity.verify(issued.token),{message:'OPERATOR_IDENTITY_SUPERSEDED'});
+      assert.equal(identity.verify(rotated.token).valid,true);
+      identity.revoke(issued.id,'release-revoked');
+      // A revoked identity is refused forever.
+      assert.throws(()=>identity.verify(rotated.token),{message:'OPERATOR_IDENTITY_REVOKED'});
+      assert.equal(identity.verifyChain().valid,true);
+     }finally{identity.close();}
+     // The audit sink is narrow: off unless enabled, https, allow-listed, and
+     // a screen is not optional.
+     assert.throws(()=>createAuditSinkTransport({enabled:false}),{message:'AUDIT_SINK_DISABLED'});
+     assert.throws(()=>createAuditSinkTransport({enabled:true,endpoint:'http://httpbingo.org/post',screener:createAuditSinkScreener()}),{message:'AUDIT_SINK_REQUIRES_HTTPS'});
+     assert.throws(()=>createAuditSinkTransport({enabled:true,endpoint:'https://elsewhere.example/post',screener:createAuditSinkScreener()}),{message:'AUDIT_SINK_HOST_NOT_ALLOWED'});
+     assert.throws(()=>createAuditSinkTransport({enabled:true}),{message:'AUDIT_SINK_SCREENER_REQUIRED'});
+     const chain=openAuditChain(join(dir,'audit-sink-chain.sqlite'),{key:randomBytes(32)});
+     try{
+      for(let i=0;i<3;i++)chain.append(identityScope,'release.event',{i});
+      const offlineSink=createAuditSinkTransport({enabled:true,endpoint:DEFAULT_AUDIT_SINK_ENDPOINT,allowedHosts:[...DEFAULT_AUDIT_SINK_HOSTS],screener:createAuditSinkScreener(),fetcher:async()=>({ok:true,status:200,headers:{get:()=>'application/json'},async text(){return '{}';}})});
+      // The exporter refuses a local rehearsal with a transport that reaches
+      // another network, and refuses an external candidate without one.
+      assert.throws(()=>openAuditExporter(join(dir,'export-local.sqlite'),{mode:'local-rehearsal',scope:identityScope,chain,transport:offlineSink}),{message:'EXTERNAL_TRANSPORT_IN_LOCAL_MODE'});
+      assert.throws(()=>openAuditExporter(join(dir,'export-none.sqlite'),{mode:'external-candidate',scope:identityScope,chain}),{message:'INVALID_AUDIT_EXPORT_TRANSPORT'});
+      // A failing sink ends the batch as failed and never as shipped.
+      let shipAttempts=0;
+      const failingSink=createAuditSinkTransport({enabled:true,endpoint:DEFAULT_AUDIT_SINK_ENDPOINT,allowedHosts:[...DEFAULT_AUDIT_SINK_HOSTS],screener:createAuditSinkScreener(),fetcher:async()=>{shipAttempts++;return {ok:false,status:503,headers:{get:()=>'application/json'},async text(){return '{}';}};}});
+      const failingExporter=openAuditExporter(join(dir,'export-failing.sqlite'),{mode:'external-candidate',scope:identityScope,chain,transport:failingSink,maxAttempts:2,backoffMs:0,batchSize:8});
+      try{
+       failingExporter.cut();
+       let outcome=await failingExporter.ship();
+       while(outcome.results[0]&&outcome.results[0].reason!=='AUDIT_BATCH_FAILED')outcome=await failingExporter.ship();
+       assert.equal(failingExporter.batches()[0].state,'failed');
+       assert.equal(shipAttempts,2);
+      }finally{failingExporter.close();}
+      // The evidence says an external sink was used only when one was.
+      const quietExporter=openAuditExporter(join(dir,'export-quiet.sqlite'),{mode:'external-candidate',scope:identityScope,chain,transport:offlineSink,batchSize:8,backoffMs:0});
+      try{
+       assert.equal(quietExporter.evidence().externalSinkUsed,false);
+       quietExporter.cut();
+       await quietExporter.ship();
+       assert.equal(quietExporter.evidence().externalSinkUsed,true);
+       assert.equal(quietExporter.evidence().chainVerified,true);
+      }finally{quietExporter.close();}
+      // A live shipment happens only when an operator asks for it.
+      if(process.env.ETERNYX_AUDIT_SINK_LIVE==='1'){
+       const liveSink=createAuditSinkTransport({enabled:true,endpoint:DEFAULT_AUDIT_SINK_ENDPOINT,allowedHosts:[...DEFAULT_AUDIT_SINK_HOSTS],screener:createAuditSinkScreener(),fetcher:globalThis.fetch,timeoutMs:15000});
+       const liveExporter=openAuditExporter(join(dir,'export-live.sqlite'),{mode:'external-candidate',scope:identityScope,chain,transport:liveSink,batchSize:8,backoffMs:0});
+       try{
+        liveExporter.cut();
+        const liveOutcome=await liveExporter.ship();
+        assert.equal(liveOutcome.results[0].shipped,true);
+        assert.equal(liveSink.status().lastStatus,200);
+        auditSinkCallVerified=true;
+       }finally{liveExporter.close();}
+      }
+     }finally{chain.close();}
+     pass('identity-rotates-revokes-and-the-audit-chain-ships',t);
+    }
      // `externalActions` is false at the gate level because no request left
      // this machine: the external action leg drove a fixture transport. The
      // rehearsal happened, so it is said so here rather than left to be
@@ -3562,6 +3654,6 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      // machine during this run. It is false unless one did, and it is not
      // the same claim as `hostedExecutionVerified`, which is about the
      // hosted execution surface and is still false.
-     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,channelCallVerified:channelCallVerified,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:false,externalActions:(hostedCallVerified||channelCallVerified)};
+     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,channelCallVerified:channelCallVerified,auditSinkCallVerified:auditSinkCallVerified,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:false,externalActions:(hostedCallVerified||channelCallVerified||auditSinkCallVerified)};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}
 }

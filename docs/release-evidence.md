@@ -1618,3 +1618,32 @@ rotation and no revocation and the host identity is still a label rather than
 an authenticated principal; and the release gate still reports
 `productionReady: false`. The channel call is only reported as verified when
 it actually happened.
+
+## Identity and audit sink evidence
+
+The identity store and the audit sink were exercised in this sandbox.
+`node src/audit-sink-cli.mjs --live` produced three pieces of evidence and
+nothing else:
+
+- one real shipment: HTTP 200 from the sink, the batch became `shipped`, and
+  the transport reported one contact;
+- one real failure: HTTP 503 from the sink, the batch became `failed` with
+  `AUDIT_BATCH_FAILED` and was never marked shipped;
+- the identity lifecycle: a token was issued, rotated and revoked, and a
+  superseded token and a revoked token were refused with distinct reasons
+  (`OPERATOR_IDENTITY_SUPERSEDED` and `OPERATOR_IDENTITY_REVOKED`).
+
+The refusals are measured offline and by the release gate: the identity store
+is locked by default and scoped, the sink is off unless it is enabled, the
+scheme must be https, the host must be on the operator's allow-list, a screen
+is not optional, a withheld batch is never sent, an expired batch is never
+sent, the exporter refuses a local rehearsal with an external sink and refuses
+an external candidate without one, and a failed batch ends `failed` rather than
+`shipped`.
+
+What this does not close: an identity proves that a holder of a secret decided
+and not who they were; a shipped batch is a copy a destination this repository
+does not control holds and not a copy that was read; the signing key does not
+leave this process; there is no acknowledgement path; no network partition is
+exercised; and the release gate still reports `productionReady: false`. The
+audit sink call is only reported as verified when it actually happened.
