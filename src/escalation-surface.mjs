@@ -61,9 +61,12 @@ import { createAdversarialGuard } from './adversarial-degradation.mjs';
 //      it rather than serving an unproven one.
 //
 // What this does not close, and it is written into the evidence as well:
-// no external channel was contacted by this module. The default transport
-// writes into a local outbox and says so. It is a fixture, and the surface
-// reports `channelContacted: false` until a real transport is plugged in.
+// the default transport writes into a local outbox and says so, so the
+// surface reports `channelContacted: false` until a real transport is
+// plugged in. A real transport now exists in `src/channel-delivery.mjs` and
+// is exercised on purpose; the mode cannot be misreported, because the
+// surface refuses to open a local rehearsal with a transport that reaches
+// another network and refuses to open an external candidate without one.
 // The host identity is a label, not an authenticated principal. No model was
 // called, and no evidence was rendered to one.
 export const ESCALATION_SURFACE_SCHEMA = 'eternyx-escalation-surface-v1';

@@ -2447,3 +2447,44 @@ terms, data handling, geography, availability or quota, it does not close the
 anonymity of the free tier, it does not close the network between this
 machine and the provider, and it does not close the production question. The
 release gate still reports `productionReady: false`.
+
+## The external channel path
+
+The escalation surface has always had a queue, a retry budget, a backoff and
+an expiry. Every one of those paths was exercised against a fixture that
+wrote into a local outbox and reported `contacted: false`, because it
+contacted nobody. That was honest, and it also meant nobody could say what
+the delivery path does when the channel is real: slow, down, or gone.
+
+There is now a transport that actually sends. `src/channel-delivery.mjs`
+posts an escalation body to an allow-listed HTTPS endpoint. The candidate is
+an echo endpoint that needs no account and no key, which is what makes it
+exercisable from a sandbox.
+
+The transport is narrow for the same reasons the hosted provider transport is:
+the host is allow-listed by the operator with no any-host mode, the scheme
+must be https, redirects are not followed, the outbound body is screened and a
+withheld body is never sent, and the delivery key is derived from the
+escalation and the body rather than supplied, so a retry cannot become a
+second page.
+
+The deadline is real. An expired delivery is refused and never sent and
+reports no contact; a timeout is reported as uncertain because the request may
+have arrived. A failing channel is retried within a bounded budget and ends
+`undeliverable`, never `resolved`, because delivery failure is not resolution.
+
+The mode cannot be misreported. The surface refuses to open a local rehearsal
+with a transport that reaches another network, refuses to open an external
+candidate without one, and `evidence().externalChannelUsed` is derived from
+the delivery events rather than hardcoded.
+
+What this does not close: a delivered message is a message a channel accepted,
+not a message a human read or acted on; the channel is not this repository, so
+its retention, logging and forwarding are outside every boundary here, and
+the network between this machine and it is not inspected; there is no
+acknowledgement path, so a delivered escalation stays `delivered` until a human
+resolves it; a bounded retry against a channel that is down produces an
+undeliverable escalation and not a page; the operator key is still a single
+shared secret with no rotation and no revocation and the host identity is
+still a label rather than an authenticated principal, so who was paged is not
+established; and the release gate still reports `productionReady: false`.

@@ -1587,3 +1587,34 @@ free tier is anonymous and best-effort, the network between this machine and
 the provider is not inspected here, and no customer traffic is authorized on
 this path. The release gate still reports `productionReady: false`, and the
 hosted call is only reported as verified when it actually happened.
+
+## External channel evidence
+
+The channel path was exercised in this sandbox against a real endpoint on
+another network. `node src/channel-delivery-cli.mjs --live` produced three
+pieces of evidence and nothing else:
+
+- one real delivery: HTTP 200 from the channel, the escalation state became
+  `delivered`, and the transport reported one contact;
+- one real retry: three real attempts against a channel that returns 503,
+  ending `undeliverable` with the status kept as `CHANNEL_HTTP_503` and never
+  marked delivered;
+- one real expiry: a deadline already passed, so nothing was sent at all —
+  `CHANNEL_DELIVERY_EXPIRED`, `contacted` stayed zero.
+
+The refusals are measured offline and by the release gate: the transport is
+off unless it is enabled, the scheme must be https, the host must be on the
+operator's allow-list, a screen is not optional, a withheld body is never
+sent, an expired delivery is never sent, the surface refuses a local
+rehearsal with an external transport and refuses an external candidate
+without one, and `externalChannelUsed` is false until a delivery actually
+happened.
+
+What this does not close: a delivered message is a message a channel accepted
+and not a message a human read; the channel's own retention and forwarding are
+outside every boundary here and the network between this machine and it is
+not inspected; there is no acknowledgement path; the operator key has no
+rotation and no revocation and the host identity is still a label rather than
+an authenticated principal; and the release gate still reports
+`productionReady: false`. The channel call is only reported as verified when
+it actually happened.
