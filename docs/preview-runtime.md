@@ -79,6 +79,24 @@ The runtime refuses rather than half-answering:
   password and a model call beyond the account's budget are each refused with
   their own name.
 
+## When the model cannot answer
+
+A local model is not a reliable JSON machine, and the runtime fails closed when
+it is not: nothing is executed and nothing is approved. What the caller is told
+distinguishes the failure modes rather than hiding them behind one opaque code.
+A model that did not answer in time is `MODEL_TIMEOUT` (504); a model server
+that returned an unusable or truncated answer is `MODEL_UNAVAILABLE` (502); a
+model that answered with something that was not a safe plan is
+`MODEL_OUTPUT_UNUSABLE` (502), with the specific reason; and a plan already in
+flight is `PREVIEW_BUSY` (409). Each carries a plain statement that nothing was
+executed. The message changes what the operator is told, never what the system
+does: the plan is still refused, the pending review is still empty, and an
+execution still cannot proceed without a review that a refused plan never
+produced. The router sits between the planner and the adapter and reports a
+single `ROUTED_MODEL_FAILED` rather than the adapter's own code, so through the
+router the finer distinction is `MODEL_UNAVAILABLE` and not a claim about which
+part failed.
+
 ## What this does not close
 
 This is a preview rehearsal, not a production deployment. The account store is

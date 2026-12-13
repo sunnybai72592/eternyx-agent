@@ -154,6 +154,23 @@ export async function startPreviewRuntime({
   session.pending={mission,reviewHash,reviewId,createdAt:clock()};
   return {state:'awaiting_review',mission,reviewHash,reviewId};
  }
+ // A model call fails for different reasons, and the caller deserves to know
+ // which: the server was unreachable, it ran out of time, or it answered with
+ // something that was not a safe plan. The system fails closed in every case —
+ // nothing is executed — but a bare "model failed" hides whether the operator
+ // should retry, fix the model, or rephrase the objective. Only a whitelist of
+ // known, non-sensitive codes is ever echoed; anything else is a generic
+ // failure. This changes what the caller is told, never what the system does.
+ const OUTPUT_UNUSABLE=new Set(['INVALID_MODEL_JSON','INVALID_MODEL_OUTPUT','INVALID_MISSION','INVALID_TASK','TOOL_DENIED','INVALID_INPUT','COST_LIMIT_EXCEEDED']);
+ const TRANSPORT_UNKNOWN=new Set(['MODEL_CONNECTION_ERROR','MODEL_HTTP_ERROR','MODEL_RESPONSE_TOO_LARGE','INVALID_MODEL_RESPONSE','ROUTED_MODEL_FAILED']);
+ function modelFailure(error,generic){
+  const code=error&&typeof error.message==='string'?error.message:'';
+  if(code==='PLANNER_BUSY'||code==='MODEL_ROUTER_BUSY')return {status:409,body:{error:'PREVIEW_BUSY'}};
+  if(code==='MODEL_TIMEOUT'||code==='ROUTED_MODEL_TIMEOUT')return {status:504,body:{error:'MODEL_TIMEOUT',reason:'the local model did not answer within the time limit; nothing was executed'}};
+  if(TRANSPORT_UNKNOWN.has(code))return {status:502,body:{error:'MODEL_UNAVAILABLE',reason:'the local model did not return a usable answer; nothing was executed'}};
+  if(OUTPUT_UNUSABLE.has(code))return {status:502,body:{error:'MODEL_OUTPUT_UNUSABLE',reason:code.toLowerCase().replace(/_/g,' ')+'; the plan was refused and nothing was executed'}};
+  return {status:502,body:{error:generic}};
+ }
  const server=createServer({requestTimeout:15000,headersTimeout:8000},async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
   res.setHeader('X-Content-Type-Options','nosniff');
@@ -260,7 +277,7 @@ export async function startPreviewRuntime({
     if(planning)return json(409,{error:'PREVIEW_BUSY'});
     planning=true;
     try{return json(200,await conversation.reply(body));}
-    catch{return json(502,{error:'MODEL_CHAT_FAILED'});}
+    catch(error){const f=modelFailure(error,'MODEL_CHAT_FAILED');return json(f.status,f.body);}
     finally{planning=false;}
    }
    if(url==='/api/plan'){
@@ -281,8 +298,8 @@ export async function startPreviewRuntime({
      const proposal=await planner.plan(body.objective,selected);
      if(proposal.status==='unsupported')return json(200,{state:'unsupported',reason:proposal.reason,executed:false});
      return json(200,{...review(session,proposal.mission),executed:false,contextWithheld:withheldMemory.length?withheldMemory:undefined});
-    }catch{return json(502,{error:'MODEL_PLAN_FAILED'});}
-    finally{planning=false;}
+     }catch(error){const f=modelFailure(error,'MODEL_PLAN_FAILED');return json(f.status,f.body);}
+     finally{planning=false;}
    }
    if(url==='/api/review'){
     if(!exact(body,['objective','tasks']))return json(400,{error:'INVALID_REVIEW'});

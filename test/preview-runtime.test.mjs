@@ -250,3 +250,28 @@ test('chat can be served by a hosted provider while planning stays local',async 
  assert.equal(plan.status,200);
  assert.equal(plan.value.state,'awaiting_review');
 });
+
+test('a plan that the model could not produce is refused with a reason, and nothing executes',async t=>{
+ const dir=scratch(t);
+ const localRouter=createModelRouter({
+  mode:'local-rehearsal',
+  providers:[{id:'local',adapter:{generate:async()=>{throw Error('boom');}},maxActive:1}],
+  routes:{planning:'local'},
+  maxCalls:16,maxActive:1,maxInputBytes:65536
+ });
+ const runtime=await startPreviewRuntime({port:0,host:'127.0.0.1',accountsPath:join(dir,'accounts.sqlite'),memoryPath:join(dir,'memory.sqlite'),modelRouter:localRouter});
+ t.after(()=>runtime.close());
+ const created=await register(runtime);
+ const auth={'x-eternyx-preview-session':created.value.sessionToken};
+ const plan=await call(runtime,{path:'/api/plan',body:{objective:'sum the values'},headers:auth});
+ // The router reports that the model failed; the preview tells the caller that
+ // honestly and says nothing ran, rather than a bare opaque failure.
+ assert.equal(plan.status,502);
+ assert.equal(plan.value.error,'MODEL_UNAVAILABLE');
+ assert.match(plan.value.reason,/nothing was executed/);
+ assert.equal(plan.value.executed,undefined);
+ // Nothing was approved, so there is nothing to execute.
+ const exec=await call(runtime,{path:'/api/execute',body:{reviewId:'x',reviewHash:'y',confirmation:'APPROVE y'},headers:auth});
+ assert.notEqual(exec.status,200);
+ assert.equal(exec.value.state,undefined);
+});
