@@ -84,6 +84,17 @@ export function openPreviewAccounts({path,clock=Date.now}={}){
   return publicAccount(row);
  }
  function profile(id){check();const row=byId.get(id);return row?publicAccount(row):null;}
+ // Deleting an account removes the row and nothing else: the caller owns
+ // whatever that account left behind in another store.
+ function remove(id){
+  check();
+  if(typeof id!=='string'||!id.trim())deny('INVALID_ACCOUNT_ID');
+  const row=byId.get(id);
+  if(!row)deny('ACCOUNT_UNKNOWN');
+  db.prepare('DELETE FROM accounts WHERE id=?').run(id);
+  return true;
+ }
+ function total(){check();return count.get().n;}
  function setProfile(id,{displayName}={}){
   check();
   if(!display(displayName))deny('INVALID_DISPLAY_NAME');
@@ -100,5 +111,5 @@ export function openPreviewAccounts({path,clock=Date.now}={}){
   updateSettings.run(theme,accent,id);
   return publicAccount(byId.get(id));
  }
- return Object.freeze({register,authenticate,profile,setProfile,setSettings,close:()=>{if(closed)return;closed=true;db.close();}});
+ return Object.freeze({register,authenticate,profile,setProfile,setSettings,remove,total,close:()=>{if(closed)return;closed=true;db.close();}});
 }

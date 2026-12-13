@@ -38,9 +38,13 @@ const router=modelEnabled?createModelRouter({
  maxInputBytes:2097152,
  maxDurationMs:120000
 }):null;
-const runtime=await startPreviewRuntime({port,accountsPath,memoryPath,modelRouter:router,modelName:modelEnabled?model:null});
+// Registration can be closed by an operator without changing the code: a
+// public preview that should be read-only is one environment variable away.
+const registrationEnabled=process.env.ETERNYX_PREVIEW_REGISTRATION!=='0';
+const runtime=await startPreviewRuntime({port,accountsPath,memoryPath,modelRouter:router,modelName:modelEnabled?model:null,allowRegistration:registrationEnabled});
 console.log('ETERNYX live preview on '+runtime.origin);
 console.log(modelEnabled?'Local model '+model+' enabled for chat and planning.':'Local model disabled: no Ollama model server answered on 127.0.0.1:'+ollamaPort+'.');
 console.log('Accounts and memory live in '+root+'.');
+console.log(registrationEnabled?'Account creation is open.':'Account creation is closed: existing accounts can sign in.');
 console.log('Preview rehearsal. Local sandbox runtime, not a production deployment.');
 for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{router?.close();await runtime.close();process.exitCode=0;});

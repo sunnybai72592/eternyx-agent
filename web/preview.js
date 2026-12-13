@@ -221,6 +221,34 @@ $('profile-form').addEventListener('submit',async e=>{
 $('theme').addEventListener('change',()=>applyAppearance($('theme').value,$('accent').value));
 $('accent').addEventListener('change',()=>applyAppearance($('theme').value,$('accent').value));
 
+$('sign-out-everywhere').addEventListener('click',async()=>{
+ if(busy)return;
+ busy=true;refresh();
+ show('profile-status','Signing out everywhere…');
+ try{
+  await request('/api/account/sign-out-everywhere',{});
+  storeToken(null);
+  session=await readSession();
+  signedOutView();
+  show('account-status','Signed out on every device.');
+ }catch(error){show('profile-status','Could not sign out everywhere: '+error.message);}
+ finally{busy=false;refresh();}
+});
+$('delete-account').addEventListener('click',async()=>{
+ if(busy)return;
+ const password=prompt('Confirm your password to delete this account.');
+ if(!password)return;
+ busy=true;refresh();
+ show('profile-status','Deleting the account…');
+ try{
+  await request('/api/account/delete',{password});
+  storeToken(null);
+  session=await readSession();
+  signedOutView();
+  show('account-status','The account and its saved notes were deleted.');
+ }catch(error){show('profile-status','Could not delete the account: '+error.message);}
+ finally{busy=false;refresh();}
+});
 $('chat-form').addEventListener('submit',async e=>{
  e.preventDefault();
  if(busy||!session?.chatEnabled)return;
