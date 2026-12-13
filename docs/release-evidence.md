@@ -1647,3 +1647,28 @@ does not control holds and not a copy that was read; the signing key does not
 leave this process; there is no acknowledgement path; no network partition is
 exercised; and the release gate still reports `productionReady: false`. The
 audit sink call is only reported as verified when it actually happened.
+
+## Network-partition evidence
+
+The failover drill cuts a real socket. `node src/network-partition-cli.mjs`
+runs it and reports what it exercised:
+
+- a lease authority on its own TCP port, and two host processes each reaching
+  it through their own TCP proxy;
+- host A acquires under fence 1, its proxy is severed, and its renew and
+  release both fail with a real connection failure;
+- the lease expires while host A is cut off, and host B takes the work over
+  under a strictly higher fence and is told who held it before;
+- proxy A is restored and host A is still refused — its renew and settle are
+  `FENCE_STALE`, so the partition did not let two hosts run the same work;
+- host B settles under its own fence, and the authority's hash chain verifies.
+
+The report carries its limits as flags and not as a comment:
+`twoMachines: false`, `realRemoteHost: false`, `hostedDatabase: false`,
+`authenticatedPrincipal: false`.
+
+What this does not close: the authority is one process on one machine, so
+"another network" is loopback and not a real network; the holder is a label and
+not an authenticated principal; the clock is one clock; the proxy models a
+clean cut and not packet loss, a half-open link or a partition that hangs; and
+the release gate still reports `productionReady: false`.
