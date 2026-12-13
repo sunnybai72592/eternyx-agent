@@ -13,12 +13,17 @@
 // the condition unmet, because a skipped gate closes no limitation.
 //
 // The conditions that are not met in this repository are not placeholders: they
-// are the work that remains, and each names what would close it. Two are
-// infrastructure this sandbox cannot exercise (point-in-time recovery and a
-// partition between the hosts and the database). One is a real code gap: the
-// four core hosted drills connect as the schema owner, so their refusals are
-// the functions' and not a policy's, and closing it means running them under a
-// non-owner role with a signed-token claim.
+// are the work that remains, and each names what would close it. Point-in-time
+// recovery is split in two on purpose. The procedure itself — a base backup and
+// archived WAL replayed to a chosen moment — is real engine behaviour and is
+// exercised by a drill that starts its own PostgreSQL cluster, so that condition
+// is met. What a managed provider's restore console does on top of that is a
+// separate claim that needs provider-issued credentials this sandbox does not
+// hold, so it stays a named blocker rather than being folded into the one that
+// is met. The other blocker is a real code gap: the four core hosted drills
+// connect as the schema owner, so their refusals are the functions' and not a
+// policy's, and closing it means running them under a non-owner role with a
+// signed-token claim.
 //
 // What this does not close: a met condition is a claim that a specific drill
 // passed against a real system, not a proof that the whole platform is correct;
@@ -72,8 +77,17 @@ export const READINESS_CONDITIONS = Object.freeze([
   {
     id: 'point-in-time-recovery',
     flag: 'pointInTimeRecoveryVerified',
-    evidence: 'the hosted database was restored to a point in time',
-    closes: 'a managed point-in-time restore is exercised and verified'
+    evidence: 'a base backup and archived WAL were replayed to a chosen moment on a real PostgreSQL',
+    closes: 'the point-in-time recovery drill passed: a base backup plus archived WAL was restored to two ' +
+      'distinct moments, the earlier target excluded the later row, and both servers promoted out of recovery'
+  },
+  {
+    id: 'managed-point-in-time-restore',
+    flag: 'managedPointInTimeRestoreVerified',
+    evidence: 'a managed provider restored the hosted database to a point in time',
+    closes: 'a provider-issued restore was exercised against the hosted database and its result verified; ' +
+      'this needs provider credentials the sandbox does not hold, so the procedure is proved on a real engine ' +
+      'and the provider restore stays a named boundary'
   },
   {
     id: 'host-database-partition',

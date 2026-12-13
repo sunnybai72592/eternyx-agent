@@ -21,6 +21,7 @@
     "pool:drill": "node src/hosted-pool-cli.mjs",
     "isolation:drill": "node src/hosted-api-isolation-cli.mjs",
     "partition:db": "node src/host-db-partition-cli.mjs",
+    "pitr:drill": "node src/hosted-pitr-cli.mjs",
     "readiness": "node src/readiness-cli.mjs",
     "demo": "node src/cli.mjs examples/mission.json",
     "start": "node src/cli.mjs",

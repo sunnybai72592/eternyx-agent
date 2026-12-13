@@ -1832,3 +1832,31 @@ blackholed route; the network is not the real network between the deployment and
 the database; one host recovers and not a fleet; and `productionReady` is `false`
 for the one condition.
 
+
+## Point-in-time recovery evidence
+
+`npm run pitr:drill` proved point-in-time recovery on a real PostgreSQL engine
+the drill provisioned itself, with no provider credential:
+
+- `baseBackupTaken` — `pg_basebackup` produced a consistent starting point;
+- `midRowCameFromWalReplay` — a row written after the base backup appeared only
+  after archived WAL was replayed;
+- `afterTargetExcluded` — a row written after the target moment was absent;
+- `promotedOutOfRecovery` — the restored server left recovery instead of
+  pausing;
+- `earlierTargetHonoured` — a restore to an earlier moment had the base row and
+  neither later row;
+- `beforeBaseRowPreserved` — the row that predates the base backup survived the
+  earlier restore.
+
+The gate leg is `a-base-backup-and-archived-wal-restore-to-a-chosen-moment` and
+the flag is `pointInTimeRecoveryVerified`. It is skipped, never passed, on a
+machine with no PostgreSQL server binaries. The readiness verdict keeps the
+procedure and a managed provider's restore console as two conditions, so a local
+engine restore is never read as a managed restore; the managed restore stays a
+named blocker and `productionReady` stays `false` by computation.
+
+What this does not close: the drill restores a cluster it started and not the
+managed hosted database; it restores on the same machine and not across hosts or
+regions; it does not prove the WAL archive is durable off the machine; and the
+managed provider's restore console is not exercised.
