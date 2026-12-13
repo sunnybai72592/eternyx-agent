@@ -50,6 +50,7 @@ import {runNetworkPartitionDrill} from './network-partition-drill.mjs';
 import {runHostedSuite} from './hosted-suite-drill.mjs';
 import {runHostedPoolDrill} from './hosted-pool-drill.mjs';
 import {runHostedApiIsolationDrill} from './hosted-api-isolation-drill.mjs';
+import {runHostDbPartitionDrill} from './host-db-partition-drill.mjs';
 import {deriveReadiness} from './readiness.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
@@ -109,7 +110,7 @@ import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url));
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
- let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false,hostedExecutionRehearsed=false,hostedCallVerified=false,channelCallVerified=false,auditSinkCallVerified=false,networkPartitionExercised=false,hostedDatabaseVerified=false,tenantIsolationVerified=false,canonicalDeploymentVerified=false,canonicalAuthenticationVerified=false,connectionPoolVerified=false,apiRoleIsolationVerified=false;
+ let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false,hostedExecutionRehearsed=false,hostedCallVerified=false,channelCallVerified=false,auditSinkCallVerified=false,networkPartitionExercised=false,hostedDatabaseVerified=false,tenantIsolationVerified=false,canonicalDeploymentVerified=false,canonicalAuthenticationVerified=false,connectionPoolVerified=false,apiRoleIsolationVerified=false,hostDatabasePartitionVerified=false;
  const pass=(id,start)=>checks.push({id,state:'passed',durationMs:Math.round(performance.now()-start)});
  const start=()=>performance.now();
  try{
@@ -3812,6 +3813,22 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       apiRoleIsolationVerified=true;
       pass('no-api-role-can-reach-the-agent-schemas',t4);
      }
+     // The host-database partition. A local proxy sits in front of the real
+     // database, the link is cut, and the host must see a real connection
+     // failure and recover when the link returns.
+     const partUrl=canonicalSuiteUrl||(process.env.DATABASE_URL||null);
+     const partTarget=canonicalSuiteUrl?'supabase':'rehearsal';
+     if(partUrl===null){
+      checks.push({id:'a-cut-link-to-the-database-is-survived-and-recovered',state:'skipped',reason:'NO_HOSTED_CONNECTION'});
+     }else{
+      const t5=start();
+      const part=await runHostDbPartitionDrill({databaseUrl:partUrl,target:partTarget});
+      assert.equal(part.status,'passed',JSON.stringify({checks:part.checks,reasons:part.reasons}));
+      for(const name of ['initialQuerySucceeded','queryFailedWhenCut','newConnectionRefusedWhenCut','recoveredAfterRestore','poolDiscardedBrokenConnection'])assert.equal(part.checks[name],true,name);
+      assert.equal(part.hostedVerified,true);
+      hostDatabasePartitionVerified=true;
+      pass('a-cut-link-to-the-database-is-survived-and-recovered',t5);
+     }
     }
      // `externalActions` is false at the gate level because no request left
      // this machine: the external action leg drove a fixture transport. The
@@ -3829,7 +3846,7 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      // conditions cannot be exercised here (point-in-time recovery and a
      // host-database partition) and one is a real code gap (the four core
      // drills connect as the schema owner).
-     const readiness=deriveReadiness({hostedDatabaseVerified,tenantIsolationVerified,canonicalDeploymentVerified,canonicalAuthenticationVerified,connectionPoolVerified,apiRoleIsolationVerified});
-     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,channelCallVerified:channelCallVerified,auditSinkCallVerified:auditSinkCallVerified,networkPartitionExercised:networkPartitionExercised,hostedDatabaseVerified:hostedDatabaseVerified,tenantIsolationVerified:tenantIsolationVerified,canonicalDeploymentVerified:canonicalDeploymentVerified,canonicalAuthenticationVerified:canonicalAuthenticationVerified,connectionPoolVerified:connectionPoolVerified,apiRoleIsolationVerified:apiRoleIsolationVerified,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:readiness.productionReady,readiness,externalActions:(hostedCallVerified||channelCallVerified||auditSinkCallVerified)};
+     const readiness=deriveReadiness({hostedDatabaseVerified,tenantIsolationVerified,canonicalDeploymentVerified,canonicalAuthenticationVerified,connectionPoolVerified,apiRoleIsolationVerified,hostDatabasePartitionVerified});
+     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,channelCallVerified:channelCallVerified,auditSinkCallVerified:auditSinkCallVerified,networkPartitionExercised:networkPartitionExercised,hostedDatabaseVerified:hostedDatabaseVerified,tenantIsolationVerified:tenantIsolationVerified,canonicalDeploymentVerified:canonicalDeploymentVerified,canonicalAuthenticationVerified:canonicalAuthenticationVerified,connectionPoolVerified:connectionPoolVerified,apiRoleIsolationVerified:apiRoleIsolationVerified,hostDatabasePartitionVerified:hostDatabasePartitionVerified,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:readiness.productionReady,readiness,externalActions:(hostedCallVerified||channelCallVerified||auditSinkCallVerified)};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}
 }
