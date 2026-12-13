@@ -37,7 +37,10 @@ if (raw) {
       tenantIsolationVerified: report.tenantIsolationVerified,
       canonicalDeploymentVerified: report.canonicalDeploymentVerified,
       canonicalAuthenticationVerified: report.canonicalAuthenticationVerified,
-      connectionPoolVerified: report.connectionPoolVerified
+      connectionPoolVerified: report.connectionPoolVerified,
+      apiRoleIsolationVerified: report.apiRoleIsolationVerified,
+      hostDatabasePartitionVerified: report.hostDatabasePartitionVerified,
+      pointInTimeRecoveryVerified: report.pointInTimeRecoveryVerified
     };
   }
 }

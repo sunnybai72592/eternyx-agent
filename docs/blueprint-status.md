@@ -2712,3 +2712,29 @@ why the grant audit is a gate leg and not a one-time check; and the release gate
 still reports `productionReady: false` for the two infrastructure conditions it
 cannot exercise.
 
+## A partition between a host and the database
+
+Every hosted drill reached the database directly, so the release gate named a
+host-database partition as a gap and could not close it. `src/host-db-partition-drill.mjs`
+closes it. It stands a transparent TCP proxy in front of the real database,
+reaches it through the proxy with the real host's certificate verified, proves a
+query works, severs the proxy so every live socket dies and every new connection
+is refused, and proves the host sees a real connection failure and not an
+injected flag; it then restores the proxy and proves the host recovers, including
+the pool discarding the broken connection and opening a new one. The proxy
+forwards bytes and does not terminate TLS, so the transport is the same verified
+transport a direct connection is and only the path to it is cut.
+
+The drill is a gate leg, `a-cut-link-to-the-database-is-survived-and-recovered`,
+and its flag `hostDatabasePartitionVerified` feeds the readiness verdict, which
+now reports seven of eight conditions met against the canonical project. The one
+condition that remains is point-in-time recovery, which needs the managed
+provider's restore API and not only the connection string this sandbox holds.
+
+What this does not close: the proxy is loopback and the cut is a destroyed
+socket, so this is a clean cut and not packet loss, a half-open link or a route
+that blackholes traffic; the network is not the real network between the
+deployment and the database; the drill proves one host recovers and not that a
+fleet does; and the release gate still reports `productionReady: false` for the
+one condition it cannot exercise.
+

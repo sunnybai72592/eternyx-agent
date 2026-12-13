@@ -391,7 +391,12 @@ export async function connectPostgres({
   url,
   ca = null,
   applicationName = 'eternyx-agent',
-  timeoutMs = 20000
+  timeoutMs = 20000,
+  // The name the certificate is verified against. It defaults to the host in
+  // the URL. A drill that reaches the database through a local proxy connects
+  // to the proxy's address and still verifies the real host's certificate, so
+  // it passes the real host here.
+  tlsServername = null
 } = {}) {
   const {host, port, database, user, password} = parsePostgresUrl(url);
   const raw = await new Promise((resolve, reject) => {
@@ -422,7 +427,7 @@ export async function connectPostgres({
     raw.pause();
     const options = {
       socket: raw,
-      servername: host,
+      servername: tlsServername || host,
       rejectUnauthorized: true
     };
     if (ca) options.ca = readFileSync(ca, 'utf8');

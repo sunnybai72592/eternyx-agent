@@ -30,13 +30,16 @@ condition unmet, because a skipped gate closes no limitation.
 
 ## The current verdict
 
-Against the canonical project, six of the eight conditions are met and two are
+Against the canonical project, seven of the eight conditions are met and one is
 not:
 
-- **point-in-time-recovery** — infrastructure this sandbox cannot exercise: a
-  managed point-in-time restore.
-- **host-database-partition** — infrastructure this sandbox cannot exercise: a
-  partition between the hosts and the database.
+- **point-in-time-recovery** — the one condition this sandbox cannot exercise:
+  it needs the managed provider's restore API, and the sandbox holds only the
+  database connection string and not the provider's credentials.
+
+The **host-database-partition** condition is met: a local proxy in front of the
+real database is cut, the host sees a real connection failure, and it recovers
+when the link returns, including the pool discarding the broken connection.
 
 The **api-role-isolation** condition is met: the Agent's private schemas are
 reached by the server and never by the public API roles, so no API role has

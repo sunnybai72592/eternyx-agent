@@ -1806,3 +1806,29 @@ that the HTTP surface has no route; it does not prove a future migration will
 not grant an API role access; and `productionReady` is `false` for the two
 infrastructure conditions.
 
+## Host-database partition evidence
+
+`SUPABASE_DATABASE_URL_POOLED=... npm run partition:db -- --canonical` proved
+that a host survives a cut link to the real database:
+
+- `initialQuerySucceeded` — the database was reachable through a loopback proxy
+  whose certificate was verified against the real host;
+- `queryFailedWhenCut` — the live connection's next query failed with
+  `CONNECTION_CLOSED`, a real connection error and not an injected flag;
+- `newConnectionRefusedWhenCut` — a new connection through the cut link was
+  refused;
+- `recoveredAfterRestore` — a fresh connection worked after the link returned;
+- `poolDiscardedBrokenConnection` — the pool discarded the broken connection and
+  opened a new one after restore.
+
+The gate leg is `a-cut-link-to-the-database-is-survived-and-recovered` and the
+flag is `hostDatabasePartitionVerified`. With it the readiness verdict reports
+seven of eight conditions met; the one that remains is point-in-time recovery,
+which needs the managed provider's restore API.
+
+What this does not close: the proxy is loopback and the cut is a destroyed
+socket, so this is a clean cut and not packet loss, a half-open link or a
+blackholed route; the network is not the real network between the deployment and
+the database; one host recovers and not a fleet; and `productionReady` is `false`
+for the one condition.
+
