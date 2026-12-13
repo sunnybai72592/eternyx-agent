@@ -2353,3 +2353,34 @@ the comparison is between the model now and the model when the baseline was
 recorded, and it says nothing about the world; no external channel and no
 network path beyond loopback is contacted; and the scope of a run is a
 caller-supplied label and not an authenticated person.
+
+## The live preview runtime
+
+The preview is no longer a static page. `src/preview-runtime.mjs` serves the
+real runtime to a public preview host: a real local account store
+(`src/preview-accounts.mjs`, `scrypt` hashes, constant-time verification), a
+real local Ollama model, the real reviewed-mission path with the same
+approval phrase, the same five-minute review expiry and the same verified
+receipts, and notes scoped to the signed-in account. `npm run dev` and
+`npm run preview:live` start it on port 4000; `npm run preview:serve` still
+serves the static edge preview.
+
+The interface (`web/preview.html`, `web/preview.js`) carries account creation
+and sign-in, a profile and settings surface, the conversation, the planner,
+manual missions, review and authorization, receipts and saved notes, and it
+states in the banner that this is a preview rehearsal and not a production
+deployment.
+
+The refusals are part of the product: the route set is closed, so there is no
+shell, file, credential, environment, webhook, payment or network route; the
+tool set is the five deterministic local computations; a cross-site write is
+refused; the workspace needs a signed-in account; and a saved note lands in
+the account's own scope in the local store rather than in the browser.
+
+What this does not close: this is a preview rehearsal, not a production
+deployment; the account store is one local SQLite file with no confirmation,
+no reset and no recovery; sessions are process-local; the model is local, so
+the hosted inference path is still unexercised; no external channel was
+contacted; there is no operator console, no audit sink, no identity rotation
+or revocation and no multi-tenant isolation beyond a per-account scope label;
+and the release gate still reports `productionReady: false`.

@@ -3,7 +3,7 @@ import {randomBytes,randomUUID,scryptSync,timingSafeEqual} from 'node:crypto';
 
 const deny=code=>{throw Error(code);};
 const APP_ID=1163152733;
-const MAX_ACCOUNTS=64;
+const MAX_ACCOUNTS=256;
 const email=v=>typeof v==='string'&&v.length<=254&&v.trim()===v&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
 const password=v=>typeof v==='string'&&v.length>=12&&v.length<=1024;
 const display=v=>typeof v==='string'&&v.length<=64&&v.trim()===v&&v.length>0;

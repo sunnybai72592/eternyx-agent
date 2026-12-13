@@ -1,0 +1,160 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {startPreviewRuntime} from '../src/preview-runtime.mjs';
+import {openPreviewAccounts,hashPassword,verifyPassword} from '../src/preview-accounts.mjs';
+
+function scratch(t){
+ const dir=mkdtempSync(join(tmpdir(),'eternyx-preview-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ return dir;
+}
+async function start(t,{modelRouter=null,allowRegistration=true}={}){
+ const dir=scratch(t);
+ const runtime=await startPreviewRuntime({
+  port:0,
+  host:'127.0.0.1',
+  accountsPath:join(dir,'accounts.sqlite'),
+  memoryPath:join(dir,'memory.sqlite'),
+  modelRouter,
+  allowRegistration
+ });
+ t.after(()=>runtime.close());
+ return runtime;
+}
+async function call(runtime,{path,method='POST',body={},headers={}}={}){
+ const r=await fetch(runtime.origin+path,{method,headers:{'Content-Type':'application/json','X-Eternyx-Preview':'1',...headers},body:method==='GET'?undefined:JSON.stringify(body)});
+ let value=null;
+ try{value=await r.json();}catch{value=null;}
+ return {status:r.status,value,headers:r.headers};
+}
+async function register(runtime,email='operator@example.com',password='correct horse battery'){
+ const result=await call(runtime,{path:'/api/account/register',body:{email,password,displayName:'Operator'}});
+ return result;
+}
+
+test('the preview account store hashes passwords and refuses duplicates',t=>{
+ const dir=scratch(t);
+ const accounts=openPreviewAccounts({path:join(dir,'accounts.sqlite')});
+ t.after(()=>accounts.close());
+ const account=accounts.register({email:'Person@Example.com',password:'correct horse battery'});
+ assert.equal(account.email,'person@example.com');
+ assert.equal(account.displayName,'Person');
+ assert.ok(account.id);
+ assert.throws(()=>accounts.register({email:'person@example.com',password:'correct horse battery'}),/ACCOUNT_EXISTS/);
+ assert.equal(accounts.authenticate({email:'person@example.com',password:'correct horse battery'}).id,account.id);
+ assert.throws(()=>accounts.authenticate({email:'person@example.com',password:'wrong password here'}),/INVALID_CREDENTIALS/);
+ const {salt,hash}=hashPassword('correct horse battery');
+ assert.equal(verifyPassword('correct horse battery',salt,hash),true);
+ assert.equal(verifyPassword('wrong password here',salt,hash),false);
+ assert.ok(!salt.includes('correct horse battery'));
+ accounts.setProfile(account.id,{displayName:'Renamed'});
+ accounts.setSettings(account.id,{theme:'light',accent:'teal'});
+ assert.deepEqual(
+  {displayName:accounts.profile(account.id).displayName,theme:accounts.profile(account.id).theme,accent:accounts.profile(account.id).accent},
+  {displayName:'Renamed',theme:'light',accent:'teal'}
+ );
+ accounts.close();
+ assert.throws(()=>accounts.profile(account.id),/ACCOUNTS_CLOSED/);
+});
+
+test('the preview runtime reports its rehearsal mode and refuses anonymous workspace calls',async t=>{
+ const runtime=await start(t);
+ const session=await call(runtime,{path:'/api/session',method:'GET'});
+ assert.equal(session.status,200);
+ assert.equal(session.value.mode,'preview-rehearsal');
+ assert.equal(session.value.authenticated,false);
+ assert.equal(session.value.registrationEnabled,true);
+ assert.ok(session.value.banner.includes('not a production deployment'));
+ assert.equal(session.value.tools.length,5);
+ const chat=await call(runtime,{path:'/api/chat',body:{message:'hello'}});
+ assert.equal(chat.status,401);
+ assert.equal(chat.value.error,'SIGN_IN_REQUIRED');
+ const plan=await call(runtime,{path:'/api/plan',body:{objective:'sum'}});
+ assert.equal(plan.status,401);
+});
+
+test('a signed-in account reviews and executes a real mission',async t=>{
+ const runtime=await start(t);
+ const created=await register(runtime);
+ assert.equal(created.status,200);
+ assert.equal(created.value.account.email,'operator@example.com');
+ const cookie=created.headers.get('set-cookie');
+ assert.ok(cookie.includes('eternyx_preview='));
+ assert.ok(cookie.includes('HttpOnly'));
+ assert.ok(cookie.includes('SameSite=Strict'));
+ const auth={cookie};
+ const tokenAuth={'x-eternyx-preview-session':created.value.sessionToken};
+ const session=await call(runtime,{path:'/api/session',method:'GET',headers:auth});
+ assert.equal(session.value.authenticated,true);
+ const tokenSession=await call(runtime,{path:'/api/session',method:'GET',headers:tokenAuth});
+ assert.equal(tokenSession.value.authenticated,true);
+ assert.equal(tokenSession.value.account.email,'operator@example.com');
+ assert.equal(session.value.authenticated,true);
+ const review=await call(runtime,{path:'/api/review',body:{objective:'Sum the sample values',tasks:[{id:'task-1',tool:'math.sum',input:{values:[12,25,8]}}]},headers:auth});
+ assert.equal(review.status,200);
+ assert.equal(review.value.state,'awaiting_review');
+ const unapproved=await call(runtime,{path:'/api/execute',body:{reviewId:review.value.reviewId,reviewHash:review.value.reviewHash,confirmation:'APPROVE wrong'},headers:auth});
+ assert.equal(unapproved.status,403);
+ assert.equal(unapproved.value.error,'APPROVAL_REQUIRED');
+ const executed=await call(runtime,{path:'/api/execute',body:{reviewId:review.value.reviewId,reviewHash:review.value.reviewHash,confirmation:'APPROVE '+review.value.reviewHash},headers:auth});
+ assert.equal(executed.status,200);
+ assert.equal(executed.value.state,'completed');
+ assert.equal(executed.value.result.receipts[0].status,'verified');
+ assert.equal(executed.value.result.receipts[0].output.sum,45);
+});
+
+test('the preview runtime refuses cross-origin writes and missing preview headers',async t=>{
+ const runtime=await start(t);
+ const crossOrigin=await call(runtime,{path:'/api/account/register',body:{email:'x@example.com',password:'correct horse battery'},headers:{origin:'https://evil.example'}});
+ assert.equal(crossOrigin.status,403);
+ assert.equal(crossOrigin.value.error,'CROSS_ORIGIN_DENIED');
+ const noHeader=await fetch(runtime.origin+'/api/account/register',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'x@example.com',password:'correct horse battery'})});
+ assert.equal(noHeader.status,403);
+ const body=await noHeader.json();
+ assert.equal(body.error,'PREVIEW_HEADER_REQUIRED');
+});
+
+test('the preview runtime exposes no external channel, host execution or credential route',async t=>{
+ const runtime=await start(t);
+ for(const path of ['/api/exec','/api/shell','/api/credentials','/api/env','/api/webhook','/api/send','/api/pay']){
+  const result=await call(runtime,{path,body:{}});
+  assert.equal(result.status,404);
+ }
+ const created=await register(runtime);
+ const auth={cookie:created.headers.get('set-cookie')};
+ const session=await call(runtime,{path:'/api/session',method:'GET',headers:auth});
+ assert.deepEqual(session.value.tools,['text.stats','math.sum','math.summary','text.find','data.columnTotals']);
+});
+
+test('a denied tool is refused before execution',async t=>{
+ const runtime=await start(t);
+ const created=await register(runtime);
+ const auth={cookie:created.headers.get('set-cookie')};
+ const review=await call(runtime,{path:'/api/review',body:{objective:'Run something',tasks:[{id:'task-1',tool:'shell.exec',input:{command:'ls'}}]},headers:auth});
+ assert.equal(review.status,400);
+ assert.equal(review.value.error,'INVALID_REVIEW');
+});
+
+test('saved notes stay scoped to the signed-in account',async t=>{
+ const runtime=await start(t);
+ const first=await register(runtime,'one@example.com');
+ const second=await register(runtime,'two@example.com');
+ const firstCookie={cookie:first.headers.get('set-cookie')};
+ const secondCookie={cookie:second.headers.get('set-cookie')};
+ const saved=await call(runtime,{path:'/api/memory/save',body:{kind:'note',title:'Private',body:'Only mine'},headers:firstCookie});
+ assert.equal(saved.status,200);
+ const listed=await call(runtime,{path:'/api/memory/list',body:{},headers:secondCookie});
+ assert.equal(listed.value.records.length,0);
+ const own=await call(runtime,{path:'/api/memory/list',body:{},headers:firstCookie});
+ assert.equal(own.value.records.length,1);
+});
+
+test('registration can be closed and sign-in is required for the workspace',async t=>{
+ const runtime=await start(t,{allowRegistration:false});
+ const closed=await register(runtime);
+ assert.equal(closed.status,403);
+ assert.equal(closed.value.error,'REGISTRATION_DISABLED');
+});

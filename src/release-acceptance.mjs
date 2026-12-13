@@ -38,6 +38,7 @@ import {acceptConversationEndToEnd} from './conversation-acceptance.mjs';
 import {acceptStaleMandateEndToEnd} from './stale-mandate-acceptance.mjs';
 import {acceptAssuranceEndToEnd} from './assurance-acceptance.mjs';
 import {createOsSandbox} from './os-sandbox.mjs';
+import {startPreviewRuntime} from './preview-runtime.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
 import {rehearseMissionBackup} from './mission-backup-rehearsal.mjs';
@@ -3318,6 +3319,63 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      assert.match(planDoc,/What this does not close/);
      pass('a-model-authored-plan-is-analysed-before-it-runs',t);
    }
+    // The live preview is the product running for real. This leg starts the
+    // preview runtime over HTTP, creates an account, signs in, reviews and
+    // executes a mission, and proves the refusals: a cross-site write, an
+    // unknown route, a denied tool and an anonymous workspace call.
+    {
+     let t=start();
+     const preview=await startPreviewRuntime({port:0,host:'127.0.0.1',accountsPath:join(dir,'preview-accounts.sqlite'),memoryPath:join(dir,'preview-memory.sqlite')});
+     try{
+      const post=(path,body,headers={})=>fetch(preview.origin+path,{method:'POST',headers:{'Content-Type':'application/json','X-Eternyx-Preview':'1',...headers},body:JSON.stringify(body)});
+      const session=await (await fetch(preview.origin+'/api/session')).json();
+      assert.equal(session.mode,'preview-rehearsal');
+      assert.equal(session.authenticated,false);
+      assert.equal(session.tools.length,5);
+      const anonymous=await post('/api/chat',{message:'hello'});
+      assert.equal(anonymous.status,401);
+      const crossSite=await post('/api/account/register',{email:'release@example.com',password:'correct horse battery'},{origin:'https://evil.example'});
+      assert.equal(crossSite.status,403);
+      assert.equal((await crossSite.json()).error,'CROSS_ORIGIN_DENIED');
+      const created=await post('/api/account/register',{email:'release@example.com',password:'correct horse battery'});
+      assert.equal(created.status,200);
+      const createdAccount=await created.json();
+      const token=createdAccount.sessionToken;
+      assert.equal(createdAccount.account.email,'release@example.com');
+      const auth={'X-Eternyx-Preview-Session':token};
+      const signedIn=await (await fetch(preview.origin+'/api/session',{headers:auth})).json();
+      assert.equal(signedIn.authenticated,true);
+      assert.equal(signedIn.account.email,'release@example.com');
+      const deniedTool=await post('/api/review',{objective:'Run something',tasks:[{id:'task-1',tool:'shell.exec',input:{command:'ls'}}]},auth);
+      assert.equal(deniedTool.status,400);
+      const unknown=await post('/api/exec',{},auth);
+      assert.equal(unknown.status,404);
+      const review=await post('/api/review',{objective:'Sum the release values',tasks:[{id:'task-1',tool:'math.sum',input:{values:[12,25,8]}}]},auth);
+      assert.equal(review.status,200);
+      const proposal=await review.json();
+      const unapproved=await post('/api/execute',{reviewId:proposal.reviewId,reviewHash:proposal.reviewHash,confirmation:'APPROVE wrong'},auth);
+      assert.equal(unapproved.status,403);
+      const executed=await post('/api/execute',{reviewId:proposal.reviewId,reviewHash:proposal.reviewHash,confirmation:'APPROVE '+proposal.reviewHash},auth);
+      assert.equal(executed.status,200);
+      const outcome=await executed.json();
+      assert.equal(outcome.state,'completed');
+      assert.equal(outcome.result.receipts[0].status,'verified');
+      assert.equal(outcome.result.receipts[0].output.sum,45);
+      const saved=await post('/api/memory/save',{kind:'note',title:'Release note',body:'Scoped to the account'},auth);
+      assert.equal(saved.status,200);
+      const listed=await post('/api/memory/list',{},auth);
+      assert.equal((await listed.json()).records.length,1);
+      const signOut=await post('/api/account/sign-out',{},auth);
+      assert.equal(signOut.status,200);
+      const afterSignOut=await post('/api/memory/list',{},auth);
+      assert.equal(afterSignOut.status,401);
+     }finally{await preview.close();}
+     const previewSource=readFileSync(join(root,'src','preview-runtime.mjs'),'utf8');
+     assert.match(previewSource,/What this does not close/);
+     const previewDoc=readFileSync(join(root,'docs','preview-runtime.md'),'utf8');
+     assert.match(previewDoc,/What this does not close/);
+     pass('the-live-preview-runs-the-real-product',t);
+    }
     // `externalActions` is false at the gate level because no request left
     // this machine: the external action leg drove a fixture transport. The
     // rehearsal happened, so it is said so here rather than left to be
