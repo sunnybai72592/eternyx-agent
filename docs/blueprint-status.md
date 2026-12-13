@@ -2797,3 +2797,34 @@ so a condition proved there is not a proof about a deployed fleet; the verdict
 says nothing about capacity, latency or cost; the condition list is only as
 complete as the conditions someone thought to add; and `productionReady` remains
 `false` until a provider-issued restore is exercised and verified.
+
+## The managed restore
+
+The readiness verdict kept one condition open because it needs a provider action
+and not a local one: `managed-point-in-time-restore`. That condition now has a
+drill, so it can be closed by evidence rather than assumed either way.
+
+`src/hosted-managed-restore-drill.mjs` writes a marker row to the hosted
+database, records the database's own clock as the restore target, writes a
+second row strictly after it, and asks the provider to create a branch from that
+timestamp — the provider's restore. It connects to the restored branch and
+requires the marker to be present and the later row to be absent, which is only
+true if the target was honoured and not if the current state was copied. It also
+requires the parent to still hold both rows, so a restore that mutated its
+source is a failure. The branch it created is deleted and its probe table is
+dropped, and a drill that leaves a branch behind does not pass even when the
+restore itself was correct.
+
+The leg is `a-managed-provider-restored-the-hosted-database-to-a-chosen-moment`
+and the flag is `managedPointInTimeRestoreVerified`. It is skipped with
+`NO_PROVIDER_CREDENTIALS` when `NEON_API_KEY` or `NEON_PROJECT_ID` is missing,
+because a drill that could not run closes no limitation. The live path needs the
+credential; the offline tests drive the same code through an injected provider
+and SQL runner and prove it cannot pass on a wrong restore, a missing marker, a
+mutated source, an unreachable branch or a branch left behind.
+
+What this does not close: it proves one provider's restore of one branch on one
+project, so it says nothing about a second provider or a second region; it
+verifies the rows it wrote and not the whole database; it does not measure how
+long the restore took or what it cost; and `productionReady` stays `false` until
+the drill runs with a credential and verifies.

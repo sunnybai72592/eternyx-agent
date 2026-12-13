@@ -52,6 +52,7 @@ import {runHostedPoolDrill} from './hosted-pool-drill.mjs';
 import {runHostedApiIsolationDrill} from './hosted-api-isolation-drill.mjs';
 import {runHostDbPartitionDrill} from './host-db-partition-drill.mjs';
 import {runPointInTimeRecoveryDrill, findLocalPostgresBinaries} from './hosted-pitr-drill.mjs';
+import {runManagedRestoreDrill} from './hosted-managed-restore-drill.mjs';
 import {deriveReadiness} from './readiness.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
@@ -3850,6 +3851,23 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       pointInTimeRecoveryVerified=true;
       pass('a-base-backup-and-archived-wal-restore-to-a-chosen-moment',t6);
      }
+     // The managed provider's own restore. This is the one readiness condition a
+     // local engine cannot close: it is a provider action, so it runs only when
+     // a provider token and a project are present, and with them missing it is
+     // skipped and never passed. It proves the provider restored the database to
+     // a chosen moment by reading back a marker written before the target and
+     // proving the row written after it is absent.
+     if(!process.env.NEON_API_KEY||!process.env.NEON_PROJECT_ID){
+      checks.push({id:'a-managed-provider-restored-the-hosted-database-to-a-chosen-moment',state:'skipped',reason:'NO_PROVIDER_CREDENTIALS'});
+     }else{
+      const t7=start();
+      const managed=await runManagedRestoreDrill({});
+      assert.equal(managed.status,'passed',JSON.stringify({checks:managed.checks,reasons:managed.reasons}));
+      for(const name of ['restoreIssued','restoredBranchReached','markerPresent','laterRowExcluded','sourceUntouched','branchCleanedUp','probeTableDropped'])assert.equal(managed.checks[name],true,name);
+      assert.equal(managed.hostedVerified,true);
+      managedPointInTimeRestoreVerified=true;
+      pass('a-managed-provider-restored-the-hosted-database-to-a-chosen-moment',t7);
+     }
      // `externalActions` is false at the gate level because no request left
      // this machine: the external action leg drove a fixture transport. The
      // rehearsal happened, so it is said so here rather than left to be
@@ -3867,6 +3885,6 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      // managed provider's restore console, which needs provider-issued
      // credentials this sandbox does not hold.
      const readiness=deriveReadiness({hostedDatabaseVerified,tenantIsolationVerified,canonicalDeploymentVerified,canonicalAuthenticationVerified,connectionPoolVerified,apiRoleIsolationVerified,hostDatabasePartitionVerified,pointInTimeRecoveryVerified,managedPointInTimeRestoreVerified});
-     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,channelCallVerified:channelCallVerified,auditSinkCallVerified:auditSinkCallVerified,networkPartitionExercised:networkPartitionExercised,hostedDatabaseVerified:hostedDatabaseVerified,tenantIsolationVerified:tenantIsolationVerified,canonicalDeploymentVerified:canonicalDeploymentVerified,canonicalAuthenticationVerified:canonicalAuthenticationVerified,connectionPoolVerified:connectionPoolVerified,apiRoleIsolationVerified:apiRoleIsolationVerified,hostDatabasePartitionVerified:hostDatabasePartitionVerified,pointInTimeRecoveryVerified:pointInTimeRecoveryVerified,managedPointInTimeRestoreVerified:managedPointInTimeRestoreVerified,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:readiness.productionReady,readiness,externalActions:(hostedCallVerified||channelCallVerified||auditSinkCallVerified)};
+     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,channelCallVerified:channelCallVerified,auditSinkCallVerified:auditSinkCallVerified,networkPartitionExercised:networkPartitionExercised,hostedDatabaseVerified:hostedDatabaseVerified,tenantIsolationVerified:tenantIsolationVerified,canonicalDeploymentVerified:canonicalDeploymentVerified,canonicalAuthenticationVerified:canonicalAuthenticationVerified,connectionPoolVerified:connectionPoolVerified,apiRoleIsolationVerified:apiRoleIsolationVerified,hostDatabasePartitionVerified:hostDatabasePartitionVerified,pointInTimeRecoveryVerified:pointInTimeRecoveryVerified,managedPointInTimeRestoreVerified:managedPointInTimeRestoreVerified,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:readiness.productionReady,readiness,externalActions:(hostedCallVerified||channelCallVerified||auditSinkCallVerified||managedPointInTimeRestoreVerified)};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}
 }
