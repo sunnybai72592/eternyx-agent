@@ -2554,3 +2554,41 @@ skew between hosts is not exercised; the proxy models a clean cut and not
 packet loss, a half-open link or a partition that hangs; a partition longer
 than the lease is indistinguishable from a dead host, so a slow host loses its
 work by design; and the release gate still reports `productionReady: false`.
+
+## The hosted suite in the release gate
+
+Every hosted drill was written on its own and proved by hand from its own
+operator entry point. The release gate could only report `hostedVerified:
+false`, because nothing inside the gate ever reached a hosted database. The
+contract was real and the gate could not see it.
+
+There is now one suite. `src/hosted-suite-drill.mjs` runs the cross-host lease,
+the supervised runtime, the business acceptance and the backup and restore
+against one connection, one after another because each one provisions and
+cleans up its own rows in the same schema and a parallel run would contend.
+`src/hosted-suite-cli.mjs` is the operator entry point and
+`npm run hosted:suite` runs it. The release gate has a leg,
+`the-hosted-suite-passes-on-a-real-database`, that runs the suite when a
+connection is supplied and records a skipped check when none is.
+
+The honesty rules are the point. The suite runs only when a connection is
+supplied: with no connection it returns `state: skipped` with
+`reason: NO_HOSTED_CONNECTION` and `hostedVerified: false`, and never a passed
+report, because a gate that did not run closes no limitation and upholds no
+capability. It reads verification from both the drills that report it at the
+top level and the one that reports it inside its evidence, so the consolidated
+`hostedVerified` cannot be true unless every drill passed and every drill said
+it reached the database. A single failing drill fails the suite and keeps that
+drill's own reason. The report names the target it addressed and the project
+reference it found, so a rehearsal stand-in cannot be read as the canonical
+project.
+
+What this does not close: the managed rehearsal database is a real hosted
+PostgreSQL and it is not the canonical project, so the contract is proved on
+foreign infrastructure and not on the deployment the system ships on; the
+connection is the schema owner, so row level security is bypassed and the
+refusals proved here are the functions' and not a policy's; there is still no
+authenticated end user, no connection pool, no point-in-time recovery and no
+network partition between the hosts and the database; and the release gate
+still reports `productionReady: false`.
+
