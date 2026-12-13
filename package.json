@@ -18,6 +18,8 @@
     "hosted:suite": "node src/hosted-suite-cli.mjs",
     "hosted:suite:canonical": "node src/hosted-suite-cli.mjs --canonical",
     "tenant:isolation": "node src/hosted-tenant-isolation-cli.mjs",
+    "pool:drill": "node src/hosted-pool-cli.mjs",
+    "readiness": "node src/readiness-cli.mjs",
     "demo": "node src/cli.mjs examples/mission.json",
     "start": "node src/cli.mjs",
     "plan": "node src/plan-cli.mjs",

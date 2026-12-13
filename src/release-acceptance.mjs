@@ -48,6 +48,8 @@ import {createAuditSinkTransport,createAuditSinkScreener,DEFAULT_AUDIT_SINK_ENDP
 import {openAuditExporter} from './audit-export.mjs';
 import {runNetworkPartitionDrill} from './network-partition-drill.mjs';
 import {runHostedSuite} from './hosted-suite-drill.mjs';
+import {runHostedPoolDrill} from './hosted-pool-drill.mjs';
+import {deriveReadiness} from './readiness.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
 import {rehearseMissionBackup} from './mission-backup-rehearsal.mjs';
@@ -106,7 +108,7 @@ import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url));
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
- let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false,hostedExecutionRehearsed=false,hostedCallVerified=false,channelCallVerified=false,auditSinkCallVerified=false,networkPartitionExercised=false,hostedDatabaseVerified=false,tenantIsolationVerified=false,canonicalDeploymentVerified=false,canonicalAuthenticationVerified=false;
+ let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false,hostedExecutionRehearsed=false,hostedCallVerified=false,channelCallVerified=false,auditSinkCallVerified=false,networkPartitionExercised=false,hostedDatabaseVerified=false,tenantIsolationVerified=false,canonicalDeploymentVerified=false,canonicalAuthenticationVerified=false,connectionPoolVerified=false;
  const pass=(id,start)=>checks.push({id,state:'passed',durationMs:Math.round(performance.now()-start)});
  const start=()=>performance.now();
  try{
@@ -3773,6 +3775,24 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       canonicalDeploymentVerified=true;
       pass('the-canonical-deployment-passes-the-hosted-suite',t2);
      }
+     // The application-layer connection pool. Offline it cannot run, so it is
+     // skipped and never passed. When a connection is present it runs against
+     // the canonical project if there is one and the rehearsal database
+     // otherwise, and proves the pool reuses, bounds, evicts and drains against
+     // a real database.
+     const poolUrl=canonicalSuiteUrl||(process.env.DATABASE_URL||null);
+     const poolTarget=canonicalSuiteUrl?'supabase':'rehearsal';
+     if(poolUrl===null){
+      checks.push({id:'the-connection-pool-reuses-bounds-evicts-and-drains',state:'skipped',reason:'NO_HOSTED_CONNECTION'});
+     }else{
+      const t3=start();
+      const pool=await runHostedPoolDrill({databaseUrl:poolUrl,target:poolTarget});
+      assert.equal(pool.status,'passed',JSON.stringify(pool.checks));
+      for(const name of ['concurrentCallersIsolated','connectionReused','boundRespected','healthChecked','idleEvicted','drained'])assert.equal(pool.checks[name],true,name);
+      assert.equal(pool.hostedVerified,true);
+      connectionPoolVerified=true;
+      pass('the-connection-pool-reuses-bounds-evicts-and-drains',t3);
+     }
     }
      // `externalActions` is false at the gate level because no request left
      // this machine: the external action leg drove a fixture transport. The
@@ -3783,6 +3803,14 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      // machine during this run. It is false unless one did, and it is not
      // the same claim as `hostedExecutionVerified`, which is about the
      // hosted execution surface and is still false.
-     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,channelCallVerified:channelCallVerified,auditSinkCallVerified:auditSinkCallVerified,networkPartitionExercised:networkPartitionExercised,hostedDatabaseVerified:hostedDatabaseVerified,tenantIsolationVerified:tenantIsolationVerified,canonicalDeploymentVerified:canonicalDeploymentVerified,canonicalAuthenticationVerified:canonicalAuthenticationVerified,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:false,externalActions:(hostedCallVerified||channelCallVerified||auditSinkCallVerified)};
+     // `productionReady` is derived from the flags this run set, not written as
+     // a literal. It is true only when every readiness condition is met, and
+     // when it is false the report names every blocker, so "why not yet" is a
+     // list and not a sentence. In this repository it is false because two
+     // conditions cannot be exercised here (point-in-time recovery and a
+     // host-database partition) and one is a real code gap (the four core
+     // drills connect as the schema owner).
+     const readiness=deriveReadiness({hostedDatabaseVerified,tenantIsolationVerified,canonicalDeploymentVerified,canonicalAuthenticationVerified,connectionPoolVerified});
+     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,channelCallVerified:channelCallVerified,auditSinkCallVerified:auditSinkCallVerified,networkPartitionExercised:networkPartitionExercised,hostedDatabaseVerified:hostedDatabaseVerified,tenantIsolationVerified:tenantIsolationVerified,canonicalDeploymentVerified:canonicalDeploymentVerified,canonicalAuthenticationVerified:canonicalAuthenticationVerified,connectionPoolVerified:connectionPoolVerified,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:readiness.productionReady,readiness,externalActions:(hostedCallVerified||channelCallVerified||auditSinkCallVerified)};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}
 }

@@ -1,0 +1,74 @@
+# The production-readiness verdict
+
+## What this is
+
+The release gate used to return `productionReady: false` as a literal. A
+literal is honest only by accident: it is right when something is missing and
+wrong the moment everything is in place, and it never says what is missing.
+
+`src/readiness.mjs` computes the verdict from a fixed list of conditions, each
+bound to a flag the gate sets from a real run. `productionReady` is true only
+when every condition is met. When it is false the report names every blocker,
+so the answer to "why not yet" is a list and not a sentence.
+
+A condition is met only when its flag is exactly `true`. A flag that is absent,
+false, or set by a run that did not reach the thing it claims leaves the
+condition unmet, because a skipped gate closes no limitation.
+
+## The conditions
+
+| Condition | Flag | Met when |
+|---|---|---|
+| hosted-database | `hostedDatabaseVerified` | the hosted suite passed against a real hosted PostgreSQL |
+| tenant-isolation | `tenantIsolationVerified` | the tenant policy enforced under a non-bypass role |
+| canonical-deployment | `canonicalDeploymentVerified` | the hosted suite passed against the canonical project |
+| canonical-authentication | `canonicalAuthenticationVerified` | a signed token bound tenant isolation on the canonical project |
+| connection-pool | `connectionPoolVerified` | the pool reused, bounded, evicted and drained against a real database |
+| core-drills-under-non-owner-role | `coreDrillsNonOwnerVerified` | the lease, supervised, business and backup drills ran under a non-owner role |
+| point-in-time-recovery | `pointInTimeRecoveryVerified` | the hosted database was restored to a point in time |
+| host-database-partition | `hostDatabasePartitionVerified` | a partition between the hosts and the database was survived |
+
+## The current verdict
+
+Against the canonical project, five of the eight conditions are met and three
+are not:
+
+- **core-drills-under-non-owner-role** — a real code gap: the lease, supervised,
+  business and backup drills connect as the schema owner, so their refusals are
+  the functions' and not a policy's. Closing it means running them under a
+  non-bypass role with a signed-token claim.
+- **point-in-time-recovery** — infrastructure this sandbox cannot exercise: a
+  managed point-in-time restore.
+- **host-database-partition** — infrastructure this sandbox cannot exercise: a
+  partition between the hosts and the database.
+
+`productionReady` is therefore `false`, and it is `false` by computation and not
+by assertion.
+
+## Running it
+
+```
+npm run accept:release-local > /tmp/gate.json
+npm run readiness /tmp/gate.json
+```
+
+or on stdin:
+
+```
+npm run accept:release-local | npm run readiness
+```
+
+With no input the verdict is derived from no flags, which is the honest answer
+when nothing has run: every condition is a blocker.
+
+## What this does not close
+
+A met condition is a claim that a specific drill passed against a real system,
+not a proof that the whole platform is correct. This does not close:
+
+- the completeness question: the list is only as complete as the conditions
+  someone thought to add, and a missing condition is a silent gap;
+- the capacity question: the verdict says nothing about throughput, latency or
+  cost, which are measured elsewhere and not gated here;
+- the fleet question: a condition proved in one process or one connection is not
+  a proof about a deployed fleet.

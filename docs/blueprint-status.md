@@ -2657,3 +2657,31 @@ and not by the suite; there is no application-layer connection pool, no
 point-in-time recovery and no network partition between the hosts and the
 database; and the release gate still reports `productionReady: false`.
 
+## The connection pool, and a derived readiness verdict
+
+Every hosted path opened its own connection and closed it when done, so a
+server would pay a TLS handshake and SCRAM exchange per request and a burst of
+requests would open a burst of connections. There is now an application-layer
+pool, `src/hosted-connection-pool.mjs`, written against an injected `connect` so
+it is exercised offline with a fake client (ten tests) and against a real
+database with the same code. It is bounded, reuses a free connection before
+opening one, queues waiters first-in-first-out, refuses past its bound with
+`POOL_ACQUIRE_TIMEOUT`, discards a connection that threw, evicts an idle
+connection, and drains on close rejecting waiters with `POOL_CLOSED`. The pool
+drill, `npm run pool:drill`, proves reuse, the bound, eviction and drain against
+a real hosted PostgreSQL and is a leg in the gate.
+
+`productionReady` is no longer a literal. `src/readiness.mjs` maps eight
+conditions to gate flags and is true only when every condition's flag is exactly
+true, so a skipped run leaves its condition unmet and the report names every
+blocker. Against the canonical project five of the eight are met. The three
+unmet are named: the four core drills still connect as the schema owner, so
+their refusals are the functions' and not a policy's; point-in-time recovery and
+a host-database partition cannot be exercised in this sandbox.
+
+What this does not close: the pool bounds one process and not the fleet, and it
+does not speak the managed pooler's protocol; the readiness list is only as
+complete as the conditions someone thought to add; the verdict says nothing
+about capacity, latency or cost; and `productionReady` is still `false` because
+the three conditions above are unmet.
+
