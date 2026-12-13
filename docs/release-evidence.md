@@ -1780,3 +1780,29 @@ as the conditions added; the verdict says nothing about capacity, latency or
 cost; and `productionReady` is `false` by computation because three conditions
 are unmet.
 
+## API-role isolation evidence
+
+`SUPABASE_DATABASE_URL_POOLED=... npm run isolation:drill -- --canonical` proved
+against the canonical project that no platform API role can reach an Agent
+schema:
+
+- `noSchemaUsageForApiRoles` — `anon`, `authenticated` and `service_role` hold
+  no `USAGE` on any of the four Agent schemas;
+- `noTableGrantsForApiRoles` — no table privilege for an API role in any Agent
+  schema;
+- `noFunctionGrantsForApiRoles` — no function-execute privilege for an API role;
+- `runtimeRefusalProven` — a session switched to `authenticated` was refused
+  with SQLSTATE `42501` on each schema;
+- `serverRoleReachesSchemas` — the server role the Agent runs as read every
+  schema, the positive control.
+
+The gate leg is `no-api-role-can-reach-the-agent-schemas` and the flag is
+`apiRoleIsolationVerified`. With it the readiness verdict reports six of eight
+conditions met; the two that remain are point-in-time recovery and a
+host-database partition, both infrastructure this sandbox cannot exercise.
+
+What this does not close: it proves the database refuses the API roles and not
+that the HTTP surface has no route; it does not prove a future migration will
+not grant an API role access; and `productionReady` is `false` for the two
+infrastructure conditions.
+
