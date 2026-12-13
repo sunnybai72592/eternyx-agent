@@ -1703,3 +1703,30 @@ level security is bypassed; there is no authenticated end user, no connection
 pool, no point-in-time recovery and no network partition between the hosts and
 the database; and the release gate still reports `productionReady: false`.
 
+## Tenant isolation evidence
+
+The suite used to connect as the schema owner, which bypasses row level
+security, so the tenant policy was described and not proved. `npm run
+tenant:isolation`, and the `rls` drill inside the hosted suite, now switch the
+session to the platform's own `authenticated` role and prove the policy binds
+against a real hosted PostgreSQL 17.12 over `verify-full` TLS:
+
+- `ownTenantVisible` — a session claiming tenant A sees A's row;
+- `otherTenantHidden` — another tenant's row is invisible and not missing;
+- `forgedWriteRefused` — a write for tenant B while claiming A is refused by
+  the policy's WITH CHECK, with SQLSTATE `42501`;
+- `crossTenantUpdateBlocked` — an update aimed at tenant B touches no row;
+- `noClaimDenied` — a session with no claim sees nothing;
+- `ownerBypassObserved` — the negative control: the same claim read as the owner
+  returns both rows, so the isolation is the role's and not the claim's alone.
+
+The gate's `tenantIsolationVerified` flag is true only when the `rls` drill
+passed and reported reaching the database. Everything runs inside a
+rolled-back transaction and leaves no row and no grant behind.
+
+What this does not close: the claim is set by the operator and not derived from
+a signed token; the rehearsal database is not the canonical project and the
+policy is the reviewed candidate; the role's privileges are granted inside the
+transaction; there is no API surface or browser session; and the release gate
+still reports `productionReady: false`.
+

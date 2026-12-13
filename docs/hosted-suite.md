@@ -2,15 +2,16 @@
 
 ## What this is
 
-Four drills proved the system's contract on a hosted PostgreSQL, and each was
+Five drills proved the system's contract on a hosted PostgreSQL, and each was
 run by hand from its own operator entry point: the cross-host lease, the
-supervised runtime, the backup and restore, and the business acceptance. The
-release gate could therefore only report `hostedVerified: false`, because
-nothing in the gate ever reached a hosted database.
+supervised runtime, the backup and restore, the business acceptance, and the
+tenant isolation. The release gate could therefore only report
+`hostedVerified: false`, because nothing in the gate ever reached a hosted
+database.
 
-`src/hosted-suite-drill.mjs` runs all four against one connection and reports
+`src/hosted-suite-drill.mjs` runs all five against one connection and reports
 them together, so the gate can measure them and the evidence is one record
-rather than four terminal scrollbacks.
+rather than five terminal scrollbacks.
 
 ## The rules
 
@@ -48,6 +49,7 @@ Against a real hosted PostgreSQL 17.12 over `verify-full` TLS:
 | supervised | a mission completes through the hosted store with a slot released, cross-tenant access refused at every step, and a tampered receipt refused |
 | business | an eight-task register reconciliation reaches a verified verdict while the drift control stays `not_verified` and no model is called |
 | backup | a mid-flight mission is backed up, restored into a second schema, resumes and completes, and a tampered restore is refused |
+| rls | the tenant policy enforces under the platform's non-bypass `authenticated` role: a session claiming tenant A sees only A's row, a write for tenant B is refused by the policy's WITH CHECK, a cross-tenant update touches no row, a session with no claim sees nothing, and the same claim read as the owner sees both rows |
 
 ## What this does not close
 
@@ -57,9 +59,12 @@ on the deployment the system is meant to ship on. This does not close:
 
 - the canonical-deployment question: the project the system ships on is not the
   database these drills ran against;
-- the policy question: the connection is the schema owner, so row level
-  security is bypassed and the refusals proved here are the refusals of the
-  functions and not of a policy;
+- the policy question: the lease, supervised, business and backup drills
+  connect as the schema owner, so for those the refusals are the functions'
+  and not a policy's; the rls drill does switch to a non-bypass role and
+  proves the tenant policy enforces, but the claim it sets is an operator
+  claim and not one derived from a signed token, and the policy under test is
+  the reviewed candidate and not the deployed project's own policies;
 - the identity question: there is no authenticated end user, so "who ran this"
   is the connection and not a person;
 - the resilience question: there is no connection pool, no point-in-time

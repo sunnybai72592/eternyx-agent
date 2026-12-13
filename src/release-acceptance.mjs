@@ -106,7 +106,7 @@ import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url));
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
- let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false,hostedExecutionRehearsed=false,hostedCallVerified=false,channelCallVerified=false,auditSinkCallVerified=false,networkPartitionExercised=false,hostedDatabaseVerified=false;
+ let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false,hostedExecutionRehearsed=false,hostedCallVerified=false,channelCallVerified=false,auditSinkCallVerified=false,networkPartitionExercised=false,hostedDatabaseVerified=false,tenantIsolationVerified=false;
  const pass=(id,start)=>checks.push({id,state:'passed',durationMs:Math.round(performance.now()-start)});
  const start=()=>performance.now();
  try{
@@ -3690,9 +3690,11 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      // TLS transport, provision their own rows and clean them up. What they
      // do not prove is the canonical deployment — the rehearsal target is a
      // real hosted database and it is not the project the system ships on,
-     // the connection is the schema owner so row level security is bypassed,
-     // and there is no authenticated end user. `productionReady` stays false
-     // for those reasons and not because the suite did not run.
+     // most of the drills connect as the schema owner so their refusals are
+     // the functions' and not a policy's, the rls drill proves the tenant
+     // policy under a non-bypass role but with an operator claim and not a
+     // signed token, and there is no authenticated end user. `productionReady`
+     // stays false for those reasons and not because the suite did not run.
     {
      let t=start();
      const suiteSource=readFileSync(join(root,'src','hosted-suite-drill.mjs'),'utf8');
@@ -3710,11 +3712,15 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      }else{
       const suite=await runHostedSuite({databaseUrl,target:'rehearsal'});
       assert.equal(suite.state,'passed',JSON.stringify(suite.drills));
-      for(const name of ['lease','supervised','business','backup'])assert.equal(suite.drills[name]?.state,'passed',name+':'+JSON.stringify(suite.drills[name]));
+      for(const name of ['lease','supervised','business','backup','rls'])assert.equal(suite.drills[name]?.state,'passed',name+':'+JSON.stringify(suite.drills[name]));
       assert.equal(suite.hostedVerified,true);
       // The rehearsal target is honest about what it is.
       assert.equal(suite.canonical,false);
       hostedDatabaseVerified=true;
+      // The rls drill proved the tenant policy enforces under a non-bypass
+      // role, and only then is the flag true.
+      tenantIsolationVerified=suite.drills.rls?.state==='passed'&&suite.drills.rls?.hostedVerified===true;
+      assert.equal(tenantIsolationVerified,true,'the rls drill did not prove tenant isolation');
       pass('the-hosted-suite-passes-on-a-real-database',t);
      }
     }
@@ -3727,6 +3733,6 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      // machine during this run. It is false unless one did, and it is not
      // the same claim as `hostedExecutionVerified`, which is about the
      // hosted execution surface and is still false.
-     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,channelCallVerified:channelCallVerified,auditSinkCallVerified:auditSinkCallVerified,networkPartitionExercised:networkPartitionExercised,hostedDatabaseVerified:hostedDatabaseVerified,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:false,externalActions:(hostedCallVerified||channelCallVerified||auditSinkCallVerified)};
+     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,channelCallVerified:channelCallVerified,auditSinkCallVerified:auditSinkCallVerified,networkPartitionExercised:networkPartitionExercised,hostedDatabaseVerified:hostedDatabaseVerified,tenantIsolationVerified:tenantIsolationVerified,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:false,externalActions:(hostedCallVerified||channelCallVerified||auditSinkCallVerified)};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}
 }

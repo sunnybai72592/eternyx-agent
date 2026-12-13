@@ -21,7 +21,7 @@ import {
 
 test('the suite names the four drills in the order they run', () => {
   assert.equal(HOSTED_SUITE_SCHEMA, 'eternyx-hosted-suite-v1');
-  assert.deepEqual([...HOSTED_SUITE_DRILLS], ['lease', 'supervised', 'business', 'backup']);
+  assert.deepEqual([...HOSTED_SUITE_DRILLS], ['lease', 'supervised', 'business', 'backup', 'rls']);
 });
 
 test('with no connection the suite is skipped and not passed', async () => {

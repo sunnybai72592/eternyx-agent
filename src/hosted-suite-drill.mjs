@@ -2,6 +2,7 @@ import { runHostedLeaseDrill } from './hosted-lease-runtime-drill.mjs';
 import { runHostedSupervisedDrill } from './hosted-supervised-drill.mjs';
 import { runHostedBackupDrill } from './hosted-backup.mjs';
 import { runHostedBusinessAcceptance } from './hosted-business-acceptance.mjs';
+import { runHostedTenantIsolationDrill } from './hosted-tenant-isolation-drill.mjs';
 import { identifyTarget, redactEndpoint } from './hosted-connection.mjs';
 
 // The hosted suite.
@@ -44,7 +45,8 @@ export const HOSTED_SUITE_DRILLS = Object.freeze([
   'lease',
   'supervised',
   'business',
-  'backup'
+  'backup',
+  'rls'
 ]);
 
 function failure(error) {
@@ -77,7 +79,7 @@ export async function runHostedSuite({ databaseUrl, target = 'rehearsal' } = {})
     canonical: target === 'supabase',
     drills: {},
     hostedVerified: false,
-    whatThisDoesNotClose: 'What this does not close: this is a real hosted PostgreSQL, and on the rehearsal target it is not the canonical project, so the contract is proved on foreign infrastructure and not on the deployment the system ships on. The connection is the schema owner, so row level security is bypassed and the refusals are the functions\' and not a policy\'s. There is no authenticated end user, no connection pool, no point-in-time recovery and no network partition between the hosts and the database.'
+    whatThisDoesNotClose: 'What this does not close: this is a real hosted PostgreSQL, and on the rehearsal target it is not the canonical project, so the contract is proved on foreign infrastructure and not on the deployment the system ships on. The lease, supervised, business and backup drills connect as the schema owner, so for those the refusals are the functions\' and not a policy\'s; the rls drill switches to a non-bypass role and proves the tenant policy enforces, but the tenant claim it sets is an operator claim and not one derived from a signed token. There is no authenticated end user, no connection pool, no point-in-time recovery and no network partition between the hosts and the database.'
   };
 
   const run = async (name, fn) => {
@@ -110,6 +112,7 @@ export async function runHostedSuite({ databaseUrl, target = 'rehearsal' } = {})
   allPassed = await run('supervised', () => runHostedSupervisedDrill({ databaseUrl, target })) && allPassed;
   allPassed = await run('business', () => runHostedBusinessAcceptance({ databaseUrl, target })) && allPassed;
   allPassed = await run('backup', () => runHostedBackupDrill({ databaseUrl, target })) && allPassed;
+  allPassed = await run('rls', () => runHostedTenantIsolationDrill({ databaseUrl, target })) && allPassed;
 
   // A drill that reached the database and passed is what `hostedVerified`
   // means here. A drill that failed does not make it true, and the suite
