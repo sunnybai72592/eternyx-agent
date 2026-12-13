@@ -1730,3 +1730,31 @@ policy is the reviewed candidate; the role's privileges are granted inside the
 transaction; there is no API surface or browser session; and the release gate
 still reports `productionReady: false`.
 
+## Canonical deployment and signed-token evidence
+
+Two gaps closed against the project the system ships on:
+
+- **The canonical suite.** `SUPABASE_DATABASE_URL_POOLED=... npm run
+  hosted:suite:canonical` ran all five drills against project
+  `devnstkszrtftfvcunwo` through its pooler over `verify-full` TLS. The report
+  named `canonical: true` and the project reference, and all five drills
+  passed: lease, supervised, business, backup and rls.
+- **The signed-token claim.** `node src/hosted-authentication-cli.mjs` signed a
+  real identity in through the platform's Auth API, validated the token with
+  the identity gateway, and proved the signed-token tenant isolation:
+  `ownProfile: true`, `otherProfileHidden: true`, `forgedWrite: denied`,
+  `unclaimed: denied`. A wrong password was refused by the platform and a
+  tampered token was refused by the gateway. The supervised acceptance passed
+  on the real identities and they were removed when the run ended.
+
+The gate's `canonicalDeploymentVerified` and `canonicalAuthenticationVerified`
+flags are true only when those runs happened and passed; with no canonical
+connection both legs are recorded as skipped.
+
+What this does not close: the four core drills connect as the schema owner, so
+their refusals are the functions' and not a policy's; the signed-token claim is
+proved by the authentication acceptance and not by the suite; there is no
+application-layer connection pool, no point-in-time recovery and no network
+partition between the hosts and the database; and the release gate still
+reports `productionReady: false`.
+

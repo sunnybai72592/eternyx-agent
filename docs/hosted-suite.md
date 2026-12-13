@@ -29,11 +29,19 @@ rather than five terminal scrollbacks.
 
 ## Running it
 
+The rehearsal database:
+
 ```
 DATABASE_URL=postgresql://... npm run hosted:suite
 ```
 
-or through the gate, which picks up `DATABASE_URL` when it is present:
+The canonical project, addressed by its project reference:
+
+```
+SUPABASE_DATABASE_URL_POOLED=postgresql://... npm run hosted:suite:canonical
+```
+
+Or through the gate, which picks up whichever connection is present:
 
 ```
 npm run accept:release-local
@@ -51,14 +59,23 @@ Against a real hosted PostgreSQL 17.12 over `verify-full` TLS:
 | backup | a mid-flight mission is backed up, restored into a second schema, resumes and completes, and a tampered restore is refused |
 | rls | the tenant policy enforces under the platform's non-bypass `authenticated` role: a session claiming tenant A sees only A's row, a write for tenant B is refused by the policy's WITH CHECK, a cross-tenant update touches no row, a session with no claim sees nothing, and the same claim read as the owner sees both rows |
 
+## The canonical deployment
+
+The same suite runs against the canonical project, addressed by its project
+reference `devnstkszrtftfvcunwo`. The canonical project is reached through its
+pooler over `verify-full` TLS, and the suite reports `canonical: true` and the
+project reference it found. Against the canonical project the same five drills
+pass, so the contract is proved on the deployment the system ships on and not
+only on the rehearsal stand-in. The gate's `canonicalDeploymentVerified` flag
+is true only when this run passed and named the canonical project, and
+`canonicalAuthenticationVerified` is true only when the canonical
+authentication acceptance passed.
+
 ## What this does not close
 
-The rehearsal target is a real hosted PostgreSQL and it is **not** the
-canonical project, so the contract is proved on foreign infrastructure and not
-on the deployment the system is meant to ship on. This does not close:
-
-- the canonical-deployment question: the project the system ships on is not the
-  database these drills ran against;
+When the suite runs on the rehearsal target, the contract is proved on foreign
+infrastructure and not on the deployment the system ships on; the canonical run
+closes that. Neither run closes:
 - the policy question: the lease, supervised, business and backup drills
   connect as the schema owner, so for those the refusals are the functions'
   and not a policy's; the rls drill does switch to a non-bypass role and

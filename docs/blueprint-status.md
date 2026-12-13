@@ -2622,3 +2622,38 @@ grant and the claim derivation are separate steps in production; there is no
 API surface and no browser session here; and the release gate still reports
 `productionReady: false`.
 
+## The canonical deployment, and a signed-token claim
+
+The whole hosted contract was proved on the rehearsal database, and the
+canonical project was named in the configuration but never reached. The tenant
+policy was proved with a claim the operator set. Both gaps are now closed.
+
+The same five drills run against the canonical project, addressed by its
+project reference `devnstkszrtftfvcunwo` through its pooler over `verify-full`
+TLS. `npm run hosted:suite:canonical` runs them and the report names
+`canonical: true` and the project reference it found, so a look-alike host
+cannot stand in. Against the canonical project all five pass.
+
+Separately, the canonical authentication acceptance provisions two real
+identities in the platform's own user table, signs one in through the platform's
+Auth API with the publishable key, validates the token with the identity
+gateway, and proves the signed-token tenant isolation: the owner sees its own
+profile, another owner's profile is invisible and cannot be written, and a
+session without claims sees nothing. A wrong password is refused by the
+platform, a tampered token is refused by the gateway, and the identities are
+removed when the run ends.
+
+The gate carries two new flags. `canonicalDeploymentVerified` is true only when
+the canonical suite passed and named the canonical project.
+`canonicalAuthenticationVerified` is true only when the canonical
+authentication acceptance passed. With no canonical connection both legs are
+recorded as skipped and never as passed.
+
+What this does not close: the four core drills (lease, supervised, business,
+backup) still connect as the schema owner, so their refusals are the functions'
+and not a policy's; the rls drill's claim is an operator claim, and the
+signed-token claim is proved only by the canonical authentication acceptance
+and not by the suite; there is no application-layer connection pool, no
+point-in-time recovery and no network partition between the hosts and the
+database; and the release gate still reports `productionReady: false`.
+
