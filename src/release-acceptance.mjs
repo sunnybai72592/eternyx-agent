@@ -47,6 +47,7 @@ import {openOperatorIdentity} from './operator-identity.mjs';
 import {createAuditSinkTransport,createAuditSinkScreener,DEFAULT_AUDIT_SINK_ENDPOINT,DEFAULT_AUDIT_SINK_HOSTS} from './audit-sink.mjs';
 import {openAuditExporter} from './audit-export.mjs';
 import {runNetworkPartitionDrill} from './network-partition-drill.mjs';
+import {runHostedSuite} from './hosted-suite-drill.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
 import {rehearseMissionBackup} from './mission-backup-rehearsal.mjs';
@@ -105,7 +106,7 @@ import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url));
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
- let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false,hostedExecutionRehearsed=false,hostedCallVerified=false,channelCallVerified=false,auditSinkCallVerified=false,networkPartitionExercised=false;
+ let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false,hostedExecutionRehearsed=false,hostedCallVerified=false,channelCallVerified=false,auditSinkCallVerified=false,networkPartitionExercised=false,hostedDatabaseVerified=false;
  const pass=(id,start)=>checks.push({id,state:'passed',durationMs:Math.round(performance.now()-start)});
  const start=()=>performance.now();
  try{
@@ -3677,6 +3678,46 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      networkPartitionExercised=true;
      pass('a-real-network-partition-fails-over-to-a-higher-fence',t);
     }
+     // The hosted suite.
+     //
+     // The four hosted drills were each proved by hand and nothing in the
+     // gate ever reached a hosted database. This leg runs all four against
+     // the connection in the operator environment. With no connection it is
+     // recorded as skipped and never as passed, because a gate that did not
+     // run closes no limitation.
+     //
+     // The drills are real: they reach a hosted PostgreSQL over a verified
+     // TLS transport, provision their own rows and clean them up. What they
+     // do not prove is the canonical deployment — the rehearsal target is a
+     // real hosted database and it is not the project the system ships on,
+     // the connection is the schema owner so row level security is bypassed,
+     // and there is no authenticated end user. `productionReady` stays false
+     // for those reasons and not because the suite did not run.
+    {
+     let t=start();
+     const suiteSource=readFileSync(join(root,'src','hosted-suite-drill.mjs'),'utf8');
+     assert.match(suiteSource,/What this does not close/);
+     const suiteDoc=readFileSync(join(root,'docs','hosted-suite.md'),'utf8');
+     assert.match(suiteDoc,/What this does not close/);
+     // With no connection the suite is skipped, not passed.
+     const skipped=await runHostedSuite({});
+     assert.equal(skipped.state,'skipped');
+     assert.equal(skipped.reason,'NO_HOSTED_CONNECTION');
+     assert.equal(skipped.hostedVerified,false);
+     const databaseUrl=process.env.DATABASE_URL||null;
+     if(databaseUrl===null){
+      checks.push({id:'the-hosted-suite-passes-on-a-real-database',state:'skipped',reason:'NO_HOSTED_CONNECTION'});
+     }else{
+      const suite=await runHostedSuite({databaseUrl,target:'rehearsal'});
+      assert.equal(suite.state,'passed',JSON.stringify(suite.drills));
+      for(const name of ['lease','supervised','business','backup'])assert.equal(suite.drills[name]?.state,'passed',name+':'+JSON.stringify(suite.drills[name]));
+      assert.equal(suite.hostedVerified,true);
+      // The rehearsal target is honest about what it is.
+      assert.equal(suite.canonical,false);
+      hostedDatabaseVerified=true;
+      pass('the-hosted-suite-passes-on-a-real-database',t);
+     }
+    }
      // `externalActions` is false at the gate level because no request left
      // this machine: the external action leg drove a fixture transport. The
      // rehearsal happened, so it is said so here rather than left to be
@@ -3686,6 +3727,6 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      // machine during this run. It is false unless one did, and it is not
      // the same claim as `hostedExecutionVerified`, which is about the
      // hosted execution surface and is still false.
-     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,channelCallVerified:channelCallVerified,auditSinkCallVerified:auditSinkCallVerified,networkPartitionExercised:networkPartitionExercised,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:false,externalActions:(hostedCallVerified||channelCallVerified||auditSinkCallVerified)};
+     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,channelCallVerified:channelCallVerified,auditSinkCallVerified:auditSinkCallVerified,networkPartitionExercised:networkPartitionExercised,hostedDatabaseVerified:hostedDatabaseVerified,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:false,externalActions:(hostedCallVerified||channelCallVerified||auditSinkCallVerified)};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}
 }
