@@ -19,14 +19,30 @@ const bounded=(v,max)=>typeof v==='string'&&v.trim().length>0&&v.isWellFormed()&
 const purposes=Object.freeze({chat:'conversation',planning:'context',engineering:'projectContext',research:'researchContext'});
 // Only trusted, explicitly registered local adapters. This cannot attest a
 // supplied adapter's behavior or the egress policy of its model server.
+// The router has two modes and only two.
+//
+// 'local-rehearsal' is the offline path: every provider is a loopback
+// process and nothing leaves the machine.
+//
+// 'hosted-candidate' is the hosted path: every provider is a remote
+// service reached over the network, and the router says so in its status.
+//
+// The mode is not a label that can be chosen freely. A remote provider
+// registered under the local mode would make the status a lie, so it is
+// refused; a local provider registered under the hosted mode would pretend
+// that a request left the machine. Both are refused.
+const MODES=Object.freeze(['local-rehearsal','hosted-candidate']);
 export function createModelRouter({mode='locked',providers,routes,maxCalls=32,maxActive=2,maxInputBytes=262144,maxDurationMs=125000}={}){
- if(mode!=='local-rehearsal')deny('MODEL_ROUTER_LOCKED');
+ if(!MODES.includes(mode))deny('MODEL_ROUTER_LOCKED');
  if(!Array.isArray(providers)||providers.length<1||providers.length>4||!routes||Object.getPrototypeOf(routes)!==Object.prototype||Object.keys(routes).length<1||Object.keys(routes).length>4||!integer(maxCalls,1,256)||!integer(maxActive,1,4)||!integer(maxInputBytes,4096,2097152)||!integer(maxDurationMs,1,300000))deny('INVALID_ROUTER_CONFIG');
  const entries=new Map(),mapping=new Map();
- for(const p of providers){
-  if(!exact(p,['id','adapter','maxActive'])||!label(p.id)||entries.has(p.id)||typeof p.adapter?.generate!=='function'||!integer(p.maxActive,1,4))deny('INVALID_ROUTER_PROVIDER');
-  entries.set(p.id,{generate:p.adapter.generate.bind(p.adapter),limit:p.maxActive,active:0,calls:0,failures:0});
- }
+  for(const p of providers){
+   if(!exact(p,['id','adapter','maxActive'])||!label(p.id)||entries.has(p.id)||typeof p.adapter?.generate!=='function'||!integer(p.maxActive,1,4))deny('INVALID_ROUTER_PROVIDER');
+   const locality=p.adapter.locality??'local';
+   if(mode==='local-rehearsal'&&locality!=='local')deny('REMOTE_PROVIDER_IN_LOCAL_MODE');
+   if(mode==='hosted-candidate'&&locality!=='remote')deny('LOCAL_PROVIDER_IN_HOSTED_MODE');
+   entries.set(p.id,{generate:p.adapter.generate.bind(p.adapter),limit:p.maxActive,active:0,calls:0,failures:0,locality});
+  }
  for(const [purpose,id] of Object.entries(routes)){
   if(!Object.hasOwn(purposes,purpose)||!entries.has(id))deny('INVALID_ROUTER_ROUTE');
   mapping.set(purpose,id);
@@ -73,7 +89,7 @@ export function createModelRouter({mode='locked',providers,routes,maxCalls=32,ma
    }finally{clearTimeout(timer);}
   }});
  }
- function status(){return {closed,calls,active,inputBytes,maxCalls,maxActive,maxInputBytes,maxDurationMs,timeouts,routes:Object.fromEntries(mapping),providers:[...entries].map(([id,p])=>({id,active:p.active,calls:p.calls,failures:p.failures,maxActive:p.limit}))};}
+  function status(){return {mode,closed,calls,active,inputBytes,maxCalls,maxActive,maxInputBytes,maxDurationMs,timeouts,routes:Object.fromEntries(mapping),providers:[...entries].map(([id,p])=>({id,locality:p.locality,active:p.active,calls:p.calls,failures:p.failures,maxActive:p.limit}))};}
  function close(){closed=true;}
  return Object.freeze({adapter,status,close});
 }
