@@ -1672,3 +1672,34 @@ What this does not close: the authority is one process on one machine, so
 not an authenticated principal; the clock is one clock; the proxy models a
 clean cut and not packet loss, a half-open link or a partition that hangs; and
 the release gate still reports `productionReady: false`.
+
+## Hosted suite evidence
+
+The four hosted drills used to be run by hand, one at a time, from their own
+entry points, and the release gate could only report `hostedVerified: false`
+because nothing in the gate reached a hosted database. They now run as one
+suite. `set -a && . ./.env && set +a && npm run hosted:suite` runs the cross-host
+lease, the supervised runtime, the business acceptance and the backup and
+restore against the connection in `DATABASE_URL`, one after another, and prints
+one report.
+
+The report carries the evidence and its limits together:
+
+- `state: passed` with `hostedVerified: true` only when all four drills passed
+  and each one reported reaching the database;
+- per drill, the state, the duration, whether that drill verified, and the
+  cleanup and external-action counts it observed;
+- the target it addressed (`rehearsal`) and the project reference it found, so a
+  stand-in is never read as the canonical project.
+
+The release gate leg `the-hosted-suite-passes-on-a-real-database` runs the same
+suite when `DATABASE_URL` is exported, and records a skipped check with
+`reason: NO_HOSTED_CONNECTION` when it is not. A skipped leg is reported as
+skipped and never as passed.
+
+What this does not close: the rehearsal database is a real hosted PostgreSQL and
+it is not the canonical project; the connection is the schema owner, so row
+level security is bypassed; there is no authenticated end user, no connection
+pool, no point-in-time recovery and no network partition between the hosts and
+the database; and the release gate still reports `productionReady: false`.
+
