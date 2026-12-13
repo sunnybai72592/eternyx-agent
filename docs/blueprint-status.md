@@ -2764,3 +2764,36 @@ not that a provider's restore console was exercised; it restores on the same
 machine, so it does not prove a restore across hosts or regions; it does not
 prove the WAL archive is durable off the machine; and the release gate still
 reports `productionReady: false` for the managed restore it cannot exercise.
+
+## The verdict with the hosted connection present
+
+The readiness verdict was first written when the sandbox could not reach a
+hosted database, so the sections above describe a report where most conditions
+were unmet. That was true of the runs they describe and it is not the whole
+picture now: when the gate runs with the hosted connection strings this
+environment provides, it reaches a real hosted PostgreSQL and eight of the nine
+conditions are met — hosted-database, tenant-isolation, canonical-deployment,
+canonical-authentication, connection-pool, api-role-isolation,
+point-in-time-recovery and host-database-partition. Each of those is a drill
+that reached the thing it claims and set its flag from the result, not a literal.
+
+The one condition still unmet is `managed-point-in-time-restore`, a provider's
+own restore console. It is a provider action and not a local one: it needs a
+personal access token with restore permission, a project whose database may be
+destroyed and rebuilt, and a chosen restore timestamp with a row written after
+it. Until that is actually exercised the condition stays unmet, so
+`productionReady` is `false` both in a bare checkout and with the connection
+strings present. The verdict is computed from the flags, so neither case is
+asserted.
+
+`src/readiness-cli.mjs` had a real defect: it forwarded eight of the nine
+condition flags and silently dropped `managedPointInTimeRestoreVerified`, so a
+condition the gate had proved would still print as a blocker. That is fixed, and
+a test now reads `READINESS_CONDITIONS` and fails if any condition's flag is not
+forwarded, so the operator CLI cannot drift away from the verdict it prints.
+
+What this does not close: the drills reach one hosted database from one machine,
+so a condition proved there is not a proof about a deployed fleet; the verdict
+says nothing about capacity, latency or cost; the condition list is only as
+complete as the conditions someone thought to add; and `productionReady` remains
+`false` until a provider-issued restore is exercised and verified.

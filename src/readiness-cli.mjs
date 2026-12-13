@@ -14,7 +14,15 @@ import {deriveReadiness} from './readiness.mjs';
 
 async function readInput() {
   const path = process.argv[2];
-  if (path) return readFileSync(path, 'utf8');
+  if (path) {
+    try {
+      return readFileSync(path, 'utf8');
+    } catch (error) {
+      console.error('Could not read the report at ' + path + ': ' + error.message);
+      process.exitCode = 2;
+      return null;
+    }
+  }
   if (process.stdin.isTTY) return null;
   let data = '';
   for await (const chunk of process.stdin) data += chunk;
@@ -31,7 +39,10 @@ if (raw) {
     console.error('The input is not JSON. Give a release-gate report as a path argument or on stdin.');
     process.exitCode = 2;
   }
-  if (report) {
+  if (report !== undefined && (report === null || typeof report !== 'object' || Array.isArray(report))) {
+    console.error('The input is JSON but not a release-gate report object.');
+    process.exitCode = 2;
+  } else if (report) {
     flags = {
       hostedDatabaseVerified: report.hostedDatabaseVerified,
       tenantIsolationVerified: report.tenantIsolationVerified,
@@ -40,7 +51,8 @@ if (raw) {
       connectionPoolVerified: report.connectionPoolVerified,
       apiRoleIsolationVerified: report.apiRoleIsolationVerified,
       hostDatabasePartitionVerified: report.hostDatabasePartitionVerified,
-      pointInTimeRecoveryVerified: report.pointInTimeRecoveryVerified
+      pointInTimeRecoveryVerified: report.pointInTimeRecoveryVerified,
+      managedPointInTimeRestoreVerified: report.managedPointInTimeRestoreVerified
     };
   }
 }

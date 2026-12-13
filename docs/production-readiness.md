@@ -31,6 +31,22 @@ condition unmet, because a skipped gate closes no limitation.
 
 ## The current verdict
 
+The verdict is a computation, so it changes when the evidence changes. With the
+connection strings this repository's environment provides, the gate reaches a
+real hosted PostgreSQL and eight of the nine conditions are met:
+
+| Condition | State |
+|---|---|
+| hosted-database | met — the hosted suite reached a real hosted PostgreSQL |
+| tenant-isolation | met — the tenant policy enforced under a non-bypass role |
+| canonical-deployment | met — the suite passed against the canonical project reference |
+| canonical-authentication | met — a signed token bound tenant isolation on the canonical project |
+| connection-pool | met — the pool reused, bounded, evicted and drained |
+| api-role-isolation | met — no API role reaches the Agent schemas, and the refusal is proven at runtime |
+| point-in-time-recovery | met — a base backup plus archived WAL restored to two distinct moments |
+| host-database-partition | met — a cut link was survived and recovered |
+| managed-point-in-time-restore | **not met** — see below |
+
 The point-in-time recovery **procedure** is met: a drill starts its own
 PostgreSQL cluster, archives WAL, and restores a base backup to two distinct
 moments — the earlier target excludes the later row, the later target includes
@@ -54,8 +70,29 @@ the correct posture — the tables are private and unreachable through the API b
 design, which is a stronger property than running the drills under a non-owner
 role would be.
 
-`productionReady` is therefore `false`, and it is `false` by computation and not
-by assertion.
+`productionReady` is therefore `false` in a bare checkout and also `false` when
+the hosted connection strings are present, because the last condition is a
+provider action and not a local one. It is `false` by computation and not by
+assertion.
+
+### What would close the last blocker
+
+Closing `managed-point-in-time-restore` needs three things this sandbox does not
+hold: a provider personal access token with restore permission, a project on
+that provider whose database can be destroyed and rebuilt, and a chosen restore
+timestamp with a row written after it. With those, the drill is: write a marker
+row, wait past the restore point, ask the provider to restore to that point, then
+reconnect and prove the marker exists and the later row does not. Until a
+provider-issued restore is actually exercised, the condition stays unmet, and
+this document does not claim otherwise.
+
+### The operator CLI
+
+`src/readiness-cli.mjs` reads a gate report and forwards every condition flag.
+It used to drop `managedPointInTimeRestoreVerified`, which meant a condition the
+gate had proved would still print as a blocker; that is fixed, and a test now
+fails if any condition's flag is not read, so the CLI cannot silently drift away
+from `READINESS_CONDITIONS`.
 
 ## Running it
 
