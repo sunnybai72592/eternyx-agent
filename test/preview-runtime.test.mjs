@@ -312,3 +312,35 @@ test('an executed mission is recorded in durable history and read back',async t=
  assert.equal(body.summary.total,1);
  assert.equal(body.summary.verified,1);
 });
+
+test('a recorded mission can be replayed into a fresh review but never auto-executes',async t=>{
+ const dir=scratch(t);
+ const localRouter=createModelRouter({
+  mode:'local-rehearsal',
+  providers:[{id:'local',adapter:{generate:async()=>JSON.stringify({status:'planned',tasks:[{id:'t1',tool:'math.sum',input:{values:[480,512]}}]})},maxActive:1}],
+  routes:{planning:'local'},
+  maxCalls:16,maxActive:1,maxInputBytes:65536
+ });
+ const runtime=await startPreviewRuntime({port:0,host:'127.0.0.1',accountsPath:join(dir,'accounts.sqlite'),memoryPath:join(dir,'memory.sqlite'),historyPath:join(dir,'missions.sqlite'),modelRouter:localRouter});
+ t.after(()=>runtime.close());
+ const created=await register(runtime);
+ const auth={'x-eternyx-preview-session':created.value.sessionToken};
+ const plan=await call(runtime,{path:'/api/plan',body:{objective:'Compute the sum of 480 and 512.'},headers:auth});
+ const {reviewId,reviewHash}=plan.value;
+ const exec=await call(runtime,{path:'/api/execute',body:{reviewId,reviewHash,confirmation:'APPROVE '+reviewHash},headers:auth});
+ assert.equal(exec.status,200);
+ const missionId=exec.value.result.missionId;
+ // Replay returns a fresh review of the stored graph, not an execution.
+ const replay=await call(runtime,{path:'/api/missions/replay',body:{missionId},headers:auth});
+ assert.equal(replay.status,200);
+ assert.equal(replay.value.replayed,true);
+ assert.equal(replay.value.executed,false);
+ assert.deepEqual(replay.value.mission.tasks,[{id:'t1',tool:'math.sum',input:{values:[480,512]}}]);
+ // The replayed review can be approved and executed again, producing a new record.
+ const again=await call(runtime,{path:'/api/execute',body:{reviewId:replay.value.reviewId,reviewHash:replay.value.reviewHash,confirmation:'APPROVE '+replay.value.reviewHash},headers:auth});
+ assert.equal(again.status,200);
+ assert.equal(again.value.result.receipts[0].output.sum,992);
+ // A mission that does not exist is a 404, not a silent replay of nothing.
+ const missing=await call(runtime,{path:'/api/missions/replay',body:{missionId:'does-not-exist'},headers:auth});
+ assert.equal(missing.status,404);
+});

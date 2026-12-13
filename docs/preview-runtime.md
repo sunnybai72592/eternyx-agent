@@ -121,6 +121,32 @@ history along with its notes.
 The panel reads it through `GET /api/missions` and refreshes after an execution
 and on sign-in, so the record on screen is the record on disk.
 
+### Replaying a past mission
+
+A stored row keeps the mission's task graph alongside the receipts, in
+`tasks_json`. Schema v2 added that column; a database written by v1 is migrated
+in place with `ALTER TABLE ... ADD COLUMN`, so old rows survive and simply carry
+`[]`. A v1 row is still listed, but it is not replayable because its task graph
+was never recorded — the store does not invent one.
+
+`POST /api/missions/replay` takes a body of exactly `{missionId}` and looks the
+row up within the caller's account scope. An unknown id is `404
+MISSION_NOT_FOUND`; a row with no stored task graph is `409
+MISSION_NOT_REPLAYABLE`. Otherwise the runtime rebuilds the review from the
+stored objective and tasks and returns `{...review, executed: false,
+replayed: true}`. A replay is a fresh plan review, not a re-run: it never
+executes on its own, and the caller still has to approve it like any other
+mission. The task graph is re-validated on the way back in, so a tampered row
+fails closed rather than replaying something that was never planned.
+
+### Starting from zero
+
+The first panel on the page is a short "Start here" guide: describe an outcome,
+review the plan, approve and run. It sits above the forms and offers a few
+example objectives that fill the planner for someone who does not yet know what
+to type. The examples are fixed strings the visitor can edit — nothing is sent
+until they press plan, and the guide makes no claim about what a model can do.
+
 ## What this does not close
 
 This is a preview rehearsal, not a production deployment. The account store is

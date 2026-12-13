@@ -276,7 +276,7 @@ export async function startPreviewRuntime({
    if(url.startsWith('/api/account/'))return json(404,{error:'NOT_FOUND'});
    // The route set is closed. An unknown route is refused before the session
    // check, so a caller learns that the route does not exist at all.
-   const workspaceRoutes=['/api/chat','/api/plan','/api/review','/api/execute','/api/cancel','/api/memory/list','/api/memory/search','/api/memory/rank','/api/memory/related','/api/memory/save','/api/memory/remove'];
+   const workspaceRoutes=['/api/chat','/api/plan','/api/review','/api/execute','/api/cancel','/api/missions/replay','/api/memory/list','/api/memory/search','/api/memory/rank','/api/memory/related','/api/memory/save','/api/memory/remove'];
    if(!workspaceRoutes.includes(url))return json(404,{error:'NOT_FOUND'});
    // Everything below this line is the workspace, and the workspace needs a
    // signed-in account: a shared preview must not run missions anonymously.
@@ -338,10 +338,21 @@ export async function startPreviewRuntime({
       const receipts=Array.isArray(result.receipts)?result.receipts:[];
       const verifiedCount=receipts.filter(r=>r&&r.status==='verified').length;
       const status=result.status==='completed'&&receipts.length>0&&verifiedCount===receipts.length?'completed':'failed';
-      history.record(scope(session),{missionId:result.missionId,objective:result.objective,status,taskCount:receipts.length,verifiedCount,costUsd:typeof result.costUsd==='number'?result.costUsd:0});
+      history.record(scope(session),{missionId:result.missionId,objective:result.objective,status,taskCount:receipts.length,verifiedCount,costUsd:typeof result.costUsd==='number'?result.costUsd:0,tasks:mission.tasks});
      }catch{}
     }
     return json(200,{state:'completed',result});
+   }
+   if(url==='/api/missions/replay'){
+    if(!history)return json(503,{error:'LOCAL_HISTORY_DISABLED'});
+    if(!exact(body,['missionId']))return json(400,{error:'INVALID_REQUEST'});
+    const stored=history.get(scope(session),body.missionId);
+    if(!stored)return json(404,{error:'MISSION_NOT_FOUND'});
+    if(!Array.isArray(stored.tasks)||stored.tasks.length===0)return json(409,{error:'MISSION_NOT_REPLAYABLE'});
+    // A replay is a fresh review of the stored task graph. It is never an
+    // execution: the operator must approve it again, exactly as a new plan.
+    try{return json(200,{...review(session,{objective:stored.objective,tasks:stored.tasks}),executed:false,replayed:true});}
+    catch{return json(409,{error:'MISSION_NOT_REPLAYABLE'});}
    }
    if(url.startsWith('/api/memory/')){
     if(!memory)return json(503,{error:'LOCAL_MEMORY_DISABLED'});

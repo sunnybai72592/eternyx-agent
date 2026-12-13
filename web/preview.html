@@ -17,7 +17,7 @@
  <section class="panel account-gate" id="account-gate" aria-labelledby="account-gate-title">
   <p class="eyebrow">ACCOUNT</p>
   <h2 id="account-gate-title">Create an account to use the workspace</h2>
-  <p id="gate-intro">Sign up with an email address and a password of at least 12 characters. Your account, saved notes and sessions stay in this local preview sandbox.</p>
+  <p id="gate-intro">Sign up with an email address and a password of at least 12 characters. Your account, saved notes and sessions stay in this local preview sandbox. Once you are in, describe an outcome, review the exact plan, then approve it to run — every task returns a verified receipt.</p>
   <div class="actions">
    <button type="button" id="show-sign-in">Sign in</button>
    <button type="button" id="show-sign-up" class="secondary">Create account</button>
@@ -44,6 +44,22 @@
  </section>
 
  <div class="workspace" id="workspace" hidden>
+  <section class="panel start-panel" id="start" aria-labelledby="start-title">
+   <div class="panel-heading"><div><p class="eyebrow">START HERE</p><h2 id="start-title">Turn an objective into a verified result</h2></div><span class="tag">3 steps</span></div>
+   <p class="start-lead">ETERNYX plans the work, you review it, then it runs and returns a verified receipt. Nothing runs without your approval, and the model never executes anything on its own.</p>
+   <ol class="start-steps">
+    <li><span class="step-num" aria-hidden="true">1</span><div><strong>Describe an outcome</strong><p>Type a goal in plain language, or pick an example below.</p></div></li>
+    <li><span class="step-num" aria-hidden="true">2</span><div><strong>Review the plan</strong><p>See exactly which tasks and inputs will run, then tick the approval box.</p></div></li>
+    <li><span class="step-num" aria-hidden="true">3</span><div><strong>Approve &amp; run</strong><p>Get a receipt proving every task was verified. It is saved in Recent missions.</p></div></li>
+   </ol>
+   <p class="start-examples-label">Try an example:</p>
+   <div class="example-chips" id="example-chips">
+    <button type="button" class="chip" data-objective="Compute the sum of 480 and 512.">Add two numbers</button>
+    <button type="button" class="chip" data-objective="Report the count, sum, minimum and maximum of these integers: 4, 8, 15, 16, 23, 42.">Summarize a list</button>
+    <button type="button" class="chip" data-objective="Count characters, words and lines in the text: hello world.">Measure text</button>
+    <button type="button" class="chip" data-objective="Total each column of [[1,2],[3,4],[5,6]].">Add table columns</button>
+   </div>
+  </section>
   <div class="compose-column">
    <section class="panel conversation" id="chat" aria-labelledby="chat-title">
     <div class="panel-heading"><div><p class="eyebrow">INTELLIGENCE</p><h2 id="chat-title">Talk to ETERNYX</h2></div><span class="tag" id="chat-state">Checking</span></div>
@@ -110,14 +126,14 @@
     <div class="panel-heading"><div><p class="eyebrow">SENTINEL</p><h2 id="review-title">Review &amp; authorization</h2></div><span class="tag" id="review-state">No review</span></div>
     <p>Inspect every input before approving. Reviews expire after five minutes and nothing runs without your confirmation.</p>
     <div id="review-summary" class="item-list"></div>
-    <details open><summary>Exact mission manifest</summary><pre id="preview" tabindex="0">No mission awaiting review.</pre></details>
+    <details open><summary>Exact mission manifest</summary><pre id="preview" tabindex="0">Nothing to review yet. Pick an example above, describe an objective, or use the manual mission form — the plan will appear here for your approval.</pre></details>
     <label class="check"><input id="confirmation" type="checkbox" disabled> I reviewed the exact task and authorize local execution.</label>
     <div class="actions"><button type="button" id="execute" disabled>Approve &amp; execute</button><button type="button" id="cancel" class="secondary" disabled>Cancel review</button></div>
    </section>
 
    <section class="panel" id="results" aria-labelledby="results-title">
     <div class="panel-heading"><div><p class="eyebrow">VERITAS</p><h2 id="results-title">Execution receipts</h2></div></div>
-    <p id="status" role="status" aria-live="polite">Waiting for the runtime.</p>
+    <p id="status" role="status" aria-live="polite">No results yet. Approve a reviewed mission and its verified receipts will appear here.</p>
     <div id="receipt-summary" class="item-list"></div>
     <details open><summary>Exact execution record</summary><pre id="output" tabindex="0">Results will appear here.</pre></details>
    </section>
