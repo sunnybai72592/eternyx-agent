@@ -49,6 +49,7 @@ import {openAuditExporter} from './audit-export.mjs';
 import {runNetworkPartitionDrill} from './network-partition-drill.mjs';
 import {runHostedSuite} from './hosted-suite-drill.mjs';
 import {runHostedPoolDrill} from './hosted-pool-drill.mjs';
+import {runHostedApiIsolationDrill} from './hosted-api-isolation-drill.mjs';
 import {deriveReadiness} from './readiness.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
@@ -108,7 +109,7 @@ import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url));
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
- let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false,hostedExecutionRehearsed=false,hostedCallVerified=false,channelCallVerified=false,auditSinkCallVerified=false,networkPartitionExercised=false,hostedDatabaseVerified=false,tenantIsolationVerified=false,canonicalDeploymentVerified=false,canonicalAuthenticationVerified=false,connectionPoolVerified=false;
+ let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false,hostedExecutionRehearsed=false,hostedCallVerified=false,channelCallVerified=false,auditSinkCallVerified=false,networkPartitionExercised=false,hostedDatabaseVerified=false,tenantIsolationVerified=false,canonicalDeploymentVerified=false,canonicalAuthenticationVerified=false,connectionPoolVerified=false,apiRoleIsolationVerified=false;
  const pass=(id,start)=>checks.push({id,state:'passed',durationMs:Math.round(performance.now()-start)});
  const start=()=>performance.now();
  try{
@@ -3793,6 +3794,24 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       connectionPoolVerified=true;
       pass('the-connection-pool-reuses-bounds-evicts-and-drains',t3);
      }
+     // The API-role isolation. The Agent's private schemas are reached by the
+     // server and never by the public API roles, so there is no policy for a
+     // browser session to satisfy because a browser session has no way in. This
+     // leg proves that: no API role has schema usage, table grants or function
+     // grants, and a session switched to `authenticated` is refused at runtime.
+     const isoUrl=canonicalSuiteUrl||(process.env.DATABASE_URL||null);
+     const isoTarget=canonicalSuiteUrl?'supabase':'rehearsal';
+     if(isoUrl===null){
+      checks.push({id:'no-api-role-can-reach-the-agent-schemas',state:'skipped',reason:'NO_HOSTED_CONNECTION'});
+     }else{
+      const t4=start();
+      const iso=await runHostedApiIsolationDrill({databaseUrl:isoUrl,target:isoTarget});
+      assert.equal(iso.status,'passed',JSON.stringify({checks:iso.checks,reasons:iso.reasons}));
+      for(const name of ['noSchemaUsageForApiRoles','noTableGrantsForApiRoles','noFunctionGrantsForApiRoles','runtimeRefusalProven','serverRoleReachesSchemas'])assert.equal(iso.checks[name],true,name);
+      assert.equal(iso.hostedVerified,true);
+      apiRoleIsolationVerified=true;
+      pass('no-api-role-can-reach-the-agent-schemas',t4);
+     }
     }
      // `externalActions` is false at the gate level because no request left
      // this machine: the external action leg drove a fixture transport. The
@@ -3810,7 +3829,7 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      // conditions cannot be exercised here (point-in-time recovery and a
      // host-database partition) and one is a real code gap (the four core
      // drills connect as the schema owner).
-     const readiness=deriveReadiness({hostedDatabaseVerified,tenantIsolationVerified,canonicalDeploymentVerified,canonicalAuthenticationVerified,connectionPoolVerified});
-     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,channelCallVerified:channelCallVerified,auditSinkCallVerified:auditSinkCallVerified,networkPartitionExercised:networkPartitionExercised,hostedDatabaseVerified:hostedDatabaseVerified,tenantIsolationVerified:tenantIsolationVerified,canonicalDeploymentVerified:canonicalDeploymentVerified,canonicalAuthenticationVerified:canonicalAuthenticationVerified,connectionPoolVerified:connectionPoolVerified,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:readiness.productionReady,readiness,externalActions:(hostedCallVerified||channelCallVerified||auditSinkCallVerified)};
+     const readiness=deriveReadiness({hostedDatabaseVerified,tenantIsolationVerified,canonicalDeploymentVerified,canonicalAuthenticationVerified,connectionPoolVerified,apiRoleIsolationVerified});
+     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,channelCallVerified:channelCallVerified,auditSinkCallVerified:auditSinkCallVerified,networkPartitionExercised:networkPartitionExercised,hostedDatabaseVerified:hostedDatabaseVerified,tenantIsolationVerified:tenantIsolationVerified,canonicalDeploymentVerified:canonicalDeploymentVerified,canonicalAuthenticationVerified:canonicalAuthenticationVerified,connectionPoolVerified:connectionPoolVerified,apiRoleIsolationVerified:apiRoleIsolationVerified,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:readiness.productionReady,readiness,externalActions:(hostedCallVerified||channelCallVerified||auditSinkCallVerified)};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}
 }

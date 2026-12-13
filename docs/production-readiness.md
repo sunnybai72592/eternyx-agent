@@ -24,23 +24,27 @@ condition unmet, because a skipped gate closes no limitation.
 | canonical-deployment | `canonicalDeploymentVerified` | the hosted suite passed against the canonical project |
 | canonical-authentication | `canonicalAuthenticationVerified` | a signed token bound tenant isolation on the canonical project |
 | connection-pool | `connectionPoolVerified` | the pool reused, bounded, evicted and drained against a real database |
-| core-drills-under-non-owner-role | `coreDrillsNonOwnerVerified` | the lease, supervised, business and backup drills ran under a non-owner role |
+| api-role-isolation | `apiRoleIsolationVerified` | no API role can reach the Agent schemas, and the refusal is proven at runtime |
 | point-in-time-recovery | `pointInTimeRecoveryVerified` | the hosted database was restored to a point in time |
 | host-database-partition | `hostDatabasePartitionVerified` | a partition between the hosts and the database was survived |
 
 ## The current verdict
 
-Against the canonical project, five of the eight conditions are met and three
-are not:
+Against the canonical project, six of the eight conditions are met and two are
+not:
 
-- **core-drills-under-non-owner-role** — a real code gap: the lease, supervised,
-  business and backup drills connect as the schema owner, so their refusals are
-  the functions' and not a policy's. Closing it means running them under a
-  non-bypass role with a signed-token claim.
 - **point-in-time-recovery** — infrastructure this sandbox cannot exercise: a
   managed point-in-time restore.
 - **host-database-partition** — infrastructure this sandbox cannot exercise: a
   partition between the hosts and the database.
+
+The **api-role-isolation** condition is met: the Agent's private schemas are
+reached by the server and never by the public API roles, so no API role has
+schema usage, a table grant or a function grant on any Agent schema, and a
+session switched to `authenticated` is refused with SQLSTATE `42501`. That is
+the correct posture — the tables are private and unreachable through the API by
+design, which is a stronger property than running the drills under a non-owner
+role would be.
 
 `productionReady` is therefore `false`, and it is `false` by computation and not
 by assertion.

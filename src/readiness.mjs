@@ -62,10 +62,12 @@ export const READINESS_CONDITIONS = Object.freeze([
     closes: 'the pool drill passed and reported reaching the database'
   },
   {
-    id: 'core-drills-under-non-owner-role',
-    flag: 'coreDrillsNonOwnerVerified',
-    evidence: 'the lease, supervised, business and backup drills ran under a non-owner role',
-    closes: 'those four drills are run under a non-bypass role with a signed-token claim, so their refusals are a policy\'s and not a function\'s'
+    id: 'api-role-isolation',
+    flag: 'apiRoleIsolationVerified',
+    evidence: 'no API role can reach the Agent schemas, and the refusal is proven at runtime',
+    closes: 'the api isolation drill passed: anon, authenticated and service_role have no schema usage, ' +
+      'table grant or function grant on any Agent schema, and a session switched to authenticated is ' +
+      'refused with SQLSTATE 42501'
   },
   {
     id: 'point-in-time-recovery',

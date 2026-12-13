@@ -2685,3 +2685,30 @@ complete as the conditions someone thought to add; the verdict says nothing
 about capacity, latency or cost; and `productionReady` is still `false` because
 the three conditions above are unmet.
 
+## API-role isolation for the Agent schemas
+
+The lease and supervised tables are forced-row-level-security with no policy and
+their functions are `SECURITY INVOKER`. That is the right posture: the tables
+are reached by the Agent server and never by the public REST surface, so there
+is no policy for a browser session to satisfy because a browser session has no
+way in. The right proof is therefore that the API roles cannot reach the schemas
+at all, and that is stronger than a policy that filters rows.
+
+`src/hosted-api-isolation-drill.mjs` proves it. For every Agent schema it checks
+that `anon`, `authenticated` and `service_role` have no USAGE on the schema, no
+table privilege and no function-execute privilege, then switches a session to
+`authenticated` and proves the refusal at runtime with SQLSTATE `42501` on each
+schema; the positive control is that the server role the Agent runs as can read
+every schema. `service_role` bypasses row level security, so proving it cannot
+reach the Agent schemas is stronger than proving a policy filters its rows. The
+drill is a gate leg, `no-api-role-can-reach-the-agent-schemas`, and its flag
+`apiRoleIsolationVerified` feeds the readiness verdict, which now reports six of
+eight conditions met against the canonical project.
+
+What this does not close: it proves the database refuses the API roles and not
+that the HTTP surface has no route, so the PostgREST layer is not exercised; it
+does not prove a future migration will not grant an API role access, which is
+why the grant audit is a gate leg and not a one-time check; and the release gate
+still reports `productionReady: false` for the two infrastructure conditions it
+cannot exercise.
+
