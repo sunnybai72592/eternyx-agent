@@ -2592,3 +2592,33 @@ authenticated end user, no connection pool, no point-in-time recovery and no
 network partition between the hosts and the database; and the release gate
 still reports `productionReady: false`.
 
+## Tenant isolation under row level security
+
+Every hosted drill so far connected as the schema owner. The owner of a table
+bypasses row level security unless the table forces it, and on the rehearsal
+database the owner carries `rolbypassrls`, so the owner bypasses the policy
+even where the table forces it. The release gate could describe the tenant
+policy and could not prove it enforced anything.
+
+There is now a drill that proves it. `src/hosted-tenant-isolation-drill.mjs`
+provisions two tenants' rows as the owner, switches the session to the
+platform's own `authenticated` role which does not bypass row level security,
+and proves the policy binds. A session claiming tenant A sees only A's row, a
+write for tenant B while claiming A is refused by the policy's WITH CHECK with
+SQLSTATE `42501`, an update aimed at tenant B touches no row, and a session
+with no claim sees nothing. The negative control is that the same claim read as
+the owner returns both rows, so the isolation comes from the role and not from
+the claim alone. Everything runs inside one transaction that is rolled back, so
+the drill leaves no row and no grant behind. It is the fifth drill in the
+hosted suite and `npm run tenant:isolation` runs it alone.
+
+What this does not close: the tenant claim is set by the operator and not
+derived from a signed token, so this proves the policy enforces a claim and not
+that the claim is trustworthy; the rehearsal database is a real hosted
+PostgreSQL and not the canonical project, so the policy under test is the
+reviewed candidate and not the deployed project's own policies; the privileges
+the role needs are granted inside the rolled-back transaction, so the reviewed
+grant and the claim derivation are separate steps in production; there is no
+API surface and no browser session here; and the release gate still reports
+`productionReady: false`.
+
