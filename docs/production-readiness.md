@@ -25,17 +25,22 @@ condition unmet, because a skipped gate closes no limitation.
 | canonical-authentication | `canonicalAuthenticationVerified` | a signed token bound tenant isolation on the canonical project |
 | connection-pool | `connectionPoolVerified` | the pool reused, bounded, evicted and drained against a real database |
 | api-role-isolation | `apiRoleIsolationVerified` | no API role can reach the Agent schemas, and the refusal is proven at runtime |
-| point-in-time-recovery | `pointInTimeRecoveryVerified` | the hosted database was restored to a point in time |
+| point-in-time-recovery | `pointInTimeRecoveryVerified` | a base backup and archived WAL were replayed to a chosen moment on a real PostgreSQL |
+| managed-point-in-time-restore | `managedPointInTimeRestoreVerified` | a managed provider restored the hosted database to a point in time |
 | host-database-partition | `hostDatabasePartitionVerified` | a partition between the hosts and the database was survived |
 
 ## The current verdict
 
-Against the canonical project, seven of the eight conditions are met and one is
-not:
+The point-in-time recovery **procedure** is met: a drill starts its own
+PostgreSQL cluster, archives WAL, and restores a base backup to two distinct
+moments — the earlier target excludes the later row, the later target includes
+it, and both servers promote out of recovery. That is real engine behaviour and
+it needs no provider.
 
-- **point-in-time-recovery** — the one condition this sandbox cannot exercise:
-  it needs the managed provider's restore API, and the sandbox holds only the
-  database connection string and not the provider's credentials.
+What remains a named boundary is **managed-point-in-time-restore**: a provider's
+own restore console, which needs provider-issued credentials this sandbox does
+not hold. The condition is kept apart from the one the drill closes on purpose,
+so a local engine restore is never read as a managed restore.
 
 The **host-database-partition** condition is met: a local proxy in front of the
 real database is cut, the host sees a real connection failure, and it recovers

@@ -2738,3 +2738,29 @@ deployment and the database; the drill proves one host recovers and not that a
 fleet does; and the release gate still reports `productionReady: false` for the
 one condition it cannot exercise.
 
+
+## Point-in-time recovery
+
+A backup that can be replayed is not the same claim as a backup that can be
+replayed to a chosen instant. `src/hosted-pitr-drill.mjs` proves the latter on a
+real engine: it provisions a PostgreSQL cluster, turns on WAL archiving, takes a
+base backup with `pg_basebackup`, and restores the base backup plus archived WAL
+to two distinct moments. The later restore includes a row written after the base
+backup, which only archived WAL replay can supply; the earlier restore excludes
+that row while keeping the row that predates the base backup, which only a
+precise recovery target can produce; and both servers promote out of recovery.
+
+The drill is the gate leg
+`a-base-backup-and-archived-wal-restore-to-a-chosen-moment` and its flag
+`pointInTimeRecoveryVerified` feeds the readiness verdict. The verdict now keeps
+two conditions apart on purpose: `point-in-time-recovery`, which the drill
+closes, and `managed-point-in-time-restore`, a provider's own restore console,
+which needs provider-issued credentials this sandbox does not hold and stays a
+named blocker.
+
+What this does not close: the drill restores a cluster it started and not the
+managed hosted database, so it proves the procedure against a real engine and
+not that a provider's restore console was exercised; it restores on the same
+machine, so it does not prove a restore across hosts or regions; it does not
+prove the WAL archive is durable off the machine; and the release gate still
+reports `productionReady: false` for the managed restore it cannot exercise.

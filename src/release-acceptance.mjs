@@ -51,6 +51,7 @@ import {runHostedSuite} from './hosted-suite-drill.mjs';
 import {runHostedPoolDrill} from './hosted-pool-drill.mjs';
 import {runHostedApiIsolationDrill} from './hosted-api-isolation-drill.mjs';
 import {runHostDbPartitionDrill} from './host-db-partition-drill.mjs';
+import {runPointInTimeRecoveryDrill, findLocalPostgresBinaries} from './hosted-pitr-drill.mjs';
 import {deriveReadiness} from './readiness.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
@@ -110,7 +111,7 @@ import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url));
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
- let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false,hostedExecutionRehearsed=false,hostedCallVerified=false,channelCallVerified=false,auditSinkCallVerified=false,networkPartitionExercised=false,hostedDatabaseVerified=false,tenantIsolationVerified=false,canonicalDeploymentVerified=false,canonicalAuthenticationVerified=false,connectionPoolVerified=false,apiRoleIsolationVerified=false,hostDatabasePartitionVerified=false;
+ let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false,hostedExecutionRehearsed=false,hostedCallVerified=false,channelCallVerified=false,auditSinkCallVerified=false,networkPartitionExercised=false,hostedDatabaseVerified=false,tenantIsolationVerified=false,canonicalDeploymentVerified=false,canonicalAuthenticationVerified=false,connectionPoolVerified=false,apiRoleIsolationVerified=false,hostDatabasePartitionVerified=false,pointInTimeRecoveryVerified=false,managedPointInTimeRestoreVerified=false;
  const pass=(id,start)=>checks.push({id,state:'passed',durationMs:Math.round(performance.now()-start)});
  const start=()=>performance.now();
  try{
@@ -3830,6 +3831,25 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       pass('a-cut-link-to-the-database-is-survived-and-recovered',t5);
      }
     }
+     // Point-in-time recovery. This needs no hosted connection: the drill
+     // provisions its own PostgreSQL cluster, turns on WAL archiving, takes a
+     // base backup, and restores that backup plus the archived WAL to two
+     // distinct moments, proving the earlier target excludes the later row and
+     // that both servers promote out of recovery. It is skipped, never passed,
+     // when the machine has no PostgreSQL server binaries, because a drill that
+     // could not run closes no limitation.
+     const pitrBin=findLocalPostgresBinaries();
+     if(pitrBin===null){
+      checks.push({id:'a-base-backup-and-archived-wal-restore-to-a-chosen-moment',state:'skipped',reason:'NO_LOCAL_POSTGRES'});
+     }else{
+      const t6=start();
+      const pitr=await runPointInTimeRecoveryDrill({bin:pitrBin});
+      assert.equal(pitr.status,'passed',JSON.stringify({checks:pitr.checks,reasons:pitr.reasons}));
+      for(const name of ['baseBackupTaken','midRowCameFromWalReplay','afterTargetExcluded','promotedOutOfRecovery','earlierTargetHonoured','beforeBaseRowPreserved'])assert.equal(pitr.checks[name],true,name);
+      assert.equal(pitr.localVerified,true);
+      pointInTimeRecoveryVerified=true;
+      pass('a-base-backup-and-archived-wal-restore-to-a-chosen-moment',t6);
+     }
      // `externalActions` is false at the gate level because no request left
      // this machine: the external action leg drove a fixture transport. The
      // rehearsal happened, so it is said so here rather than left to be
@@ -3842,11 +3862,11 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      // `productionReady` is derived from the flags this run set, not written as
      // a literal. It is true only when every readiness condition is met, and
      // when it is false the report names every blocker, so "why not yet" is a
-     // list and not a sentence. In this repository it is false because two
-     // conditions cannot be exercised here (point-in-time recovery and a
-     // host-database partition) and one is a real code gap (the four core
-     // drills connect as the schema owner).
-     const readiness=deriveReadiness({hostedDatabaseVerified,tenantIsolationVerified,canonicalDeploymentVerified,canonicalAuthenticationVerified,connectionPoolVerified,apiRoleIsolationVerified,hostDatabasePartitionVerified});
-     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,channelCallVerified:channelCallVerified,auditSinkCallVerified:auditSinkCallVerified,networkPartitionExercised:networkPartitionExercised,hostedDatabaseVerified:hostedDatabaseVerified,tenantIsolationVerified:tenantIsolationVerified,canonicalDeploymentVerified:canonicalDeploymentVerified,canonicalAuthenticationVerified:canonicalAuthenticationVerified,connectionPoolVerified:connectionPoolVerified,apiRoleIsolationVerified:apiRoleIsolationVerified,hostDatabasePartitionVerified:hostDatabasePartitionVerified,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:readiness.productionReady,readiness,externalActions:(hostedCallVerified||channelCallVerified||auditSinkCallVerified)};
+     // list and not a sentence. The point-in-time recovery procedure is proved
+     // on a real engine by the drill above; what remains a named boundary is a
+     // managed provider's restore console, which needs provider-issued
+     // credentials this sandbox does not hold.
+     const readiness=deriveReadiness({hostedDatabaseVerified,tenantIsolationVerified,canonicalDeploymentVerified,canonicalAuthenticationVerified,connectionPoolVerified,apiRoleIsolationVerified,hostDatabasePartitionVerified,pointInTimeRecoveryVerified,managedPointInTimeRestoreVerified});
+     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,channelCallVerified:channelCallVerified,auditSinkCallVerified:auditSinkCallVerified,networkPartitionExercised:networkPartitionExercised,hostedDatabaseVerified:hostedDatabaseVerified,tenantIsolationVerified:tenantIsolationVerified,canonicalDeploymentVerified:canonicalDeploymentVerified,canonicalAuthenticationVerified:canonicalAuthenticationVerified,connectionPoolVerified:connectionPoolVerified,apiRoleIsolationVerified:apiRoleIsolationVerified,hostDatabasePartitionVerified:hostDatabasePartitionVerified,pointInTimeRecoveryVerified:pointInTimeRecoveryVerified,managedPointInTimeRestoreVerified:managedPointInTimeRestoreVerified,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:readiness.productionReady,readiness,externalActions:(hostedCallVerified||channelCallVerified||auditSinkCallVerified)};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}
 }
