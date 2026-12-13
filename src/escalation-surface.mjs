@@ -134,7 +134,8 @@ export function openEscalationSurface(path, {
   guard = null,
   maxAttempts = 5,
   backoffMs = 60000,
-  operatorKey = null
+  operatorKey = null,
+  identity = null
 } = {}) {
   if (mode !== 'local-rehearsal' && mode !== 'external-candidate') deny('ESCALATION_SURFACE_LOCKED');
   if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) deny('INVALID_ESCALATION_CONFIG');
@@ -143,6 +144,8 @@ export function openEscalationSurface(path, {
   if (!integer(maxAttempts, 1, 20)) deny('INVALID_ESCALATION_CONFIG');
   if (!integer(backoffMs, 0, 3600000)) deny('INVALID_ESCALATION_CONFIG');
   if (operatorKey !== null && (typeof operatorKey !== 'string' || operatorKey.length < 16 || operatorKey.length > 512)) deny('INVALID_OPERATOR_KEY');
+  if (identity !== null && (!identity || typeof identity.verify !== 'function')) deny('INVALID_ESCALATION_IDENTITY');
+  if (identity !== null && operatorKey !== null) deny('INVALID_ESCALATION_IDENTITY');
   const owner = { actor: scope.actor, tenant: scope.tenant };
   const channel = transport ?? createOutboxTransport({ clock });
   if (!channel || typeof channel.deliver !== 'function' || typeof channel.name !== 'string') deny('INVALID_ESCALATION_TRANSPORT');
@@ -163,14 +166,36 @@ export function openEscalationSurface(path, {
   // is length-independent so that a wrong key does not leak its own length
   // through the time it takes to reject.
   const operatorDigest = operatorKey === null ? null : sha('operator-key-v1:' + operatorKey);
+  // The operator key.
+  //
+  // It is held in memory and never written to the database, the chain or the
+  // event detail. A surface opened without one has no operator capability at
+  // all, which is the state the supervisor and the ledger bridge live in:
+  // they can raise an escalation and they cannot close one. The comparison
+  // is length-independent so that a wrong key does not leak its own length
+  // through the time it takes to reject.
+  //
+  // When an identity store is supplied instead, the presented token is
+  // verified against it and the recorded actor is the identity the store
+  // vouched for and not a label the caller supplied. That is the difference
+  // between "a holder of a secret decided" and "the record names who the
+  // store says decided": the second is attributable, and a rotated or
+  // revoked identity is refused with its own reason rather than with a
+  // generic invalid key.
   function requireOperator(presented) {
+    if (identity !== null) {
+      if (typeof presented !== 'string' || presented.length < 1) deny('ESCALATION_OPERATOR_IDENTITY_REQUIRED');
+      const verified = identity.verify(presented);
+      if (!verified || verified.valid !== true) deny('ESCALATION_OPERATOR_IDENTITY_INVALID');
+      return verified;
+    }
     if (operatorDigest === null) deny('ESCALATION_OPERATOR_KEY_REQUIRED');
     if (typeof presented !== 'string' || presented.length < 1) deny('ESCALATION_OPERATOR_KEY_REQUIRED');
     const candidate = sha('operator-key-v1:' + presented);
     let diff = candidate.length ^ operatorDigest.length;
     for (let i = 0; i < candidate.length; i++) diff |= candidate.charCodeAt(i) ^ operatorDigest.charCodeAt(i);
     if (diff !== 0) deny('ESCALATION_OPERATOR_KEY_INVALID');
-    return true;
+    return { id: null, label: null, valid: true };
   }
 
   try { if (!lstatSync(path).isFile()) deny('INVALID_ESCALATION_PATH'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
@@ -351,14 +376,15 @@ export function openEscalationSurface(path, {
   function acknowledge(id, by, noteText, operatorKeyPresented) {
     if (!label(id) || !label(by)) deny('INVALID_ESCALATION_REQUEST');
     if (!note(noteText) || noteText.length === 0) deny('INVALID_ESCALATION_REQUEST');
-    requireOperator(operatorKeyPresented);
+    const operator = requireOperator(operatorKeyPresented);
+    if (operator.id !== null && operator.label !== null && by !== operator.label) deny('ESCALATION_OPERATOR_IDENTITY_MISMATCH');
     return tx(() => {
       const t = now();
       const row = db.prepare('SELECT * FROM escalations WHERE id=?').get(id);
       if (!row) deny('ESCALATION_UNKNOWN');
       if (row.state === 'resolved') deny('ESCALATION_ALREADY_RESOLVED');
       db.prepare("UPDATE escalations SET state='acknowledged',updated_at=? WHERE id=?").run(t, id);
-      appendEvent(id, 'escalation.acknowledged', { by, note: noteText });
+      appendEvent(id, 'escalation.acknowledged', { by, note: noteText, operatorId: operator.id });
       return view(db.prepare('SELECT * FROM escalations WHERE id=?').get(id));
     });
   }
@@ -369,13 +395,14 @@ export function openEscalationSurface(path, {
     if (!label(request.id) || !label(request.by)) deny('INVALID_ESCALATION_REQUEST');
     if (!ESCALATION_DECISIONS.includes(request.decision)) deny('INVALID_ESCALATION_DECISION');
     if (!note(request.note) || request.note.length === 0) deny('INVALID_ESCALATION_REQUEST');
-    requireOperator(request.operatorKey);
+    const operator = requireOperator(request.operatorKey);
+    if (operator.id !== null && operator.label !== null && request.by !== operator.label) deny('ESCALATION_OPERATOR_IDENTITY_MISMATCH');
     return tx(() => {
       const t = now();
       const row = db.prepare('SELECT * FROM escalations WHERE id=?').get(request.id);
       if (!row) deny('ESCALATION_UNKNOWN');
       if (row.state === 'resolved') deny('ESCALATION_ALREADY_RESOLVED');
-      const resolution = { decision: request.decision, by: request.by, note: request.note, at: t };
+      const resolution = { decision: request.decision, by: request.by, note: request.note, at: t, operatorId: operator.id };
       db.prepare("UPDATE escalations SET state='resolved',resolution=?,resolved_by=?,resolved_at=?,updated_at=? WHERE id=?")
         .run(JSON.stringify(resolution), request.by, t, t, request.id);
       appendEvent(request.id, 'escalation.resolved', resolution);
@@ -448,6 +475,8 @@ export function openEscalationSurface(path, {
       channelContacted: channel.contacted === true,
       externalChannelUsed: contacted,
       operatorKeyHeld: operatorDigest !== null,
+      operatorIdentityUsed: identity !== null,
+      operatorIdentityAttributed: identity !== null,
       modelCalls: 0,
       evidenceRenderedToModel: false,
       authenticatedOperatorIdentity: false,
