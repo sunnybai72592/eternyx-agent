@@ -16,3 +16,18 @@
  .account-gate{margin:16px}
  #workspace{margin:0}
 }
+
+/* A guided start panel so a first-time visitor knows what to do next. */
+.workspace > .start-panel{grid-column:1/-1}
+.start-lead{max-width:720px}
+.start-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;list-style:none;padding:0;margin:16px 0}
+.start-steps li{display:flex;gap:12px;align-items:flex-start;padding:14px;background:var(--field);border:1px solid var(--edge);border-radius:12px;min-width:0}
+.start-steps li strong{display:block;font-size:.92rem}
+.start-steps li p{margin:4px 0 0;font-size:.82rem}
+.step-num{flex:none;display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--accent);color:var(--button-text);font-weight:800;font-size:.9rem}
+.start-examples-label{margin:14px 0 8px;font-weight:650;color:var(--text)}
+.example-chips{display:flex;flex-wrap:wrap;gap:8px}
+.chip{min-height:44px;padding:9px 14px;border-radius:999px;border:1px solid var(--edge);background:var(--field);color:var(--text);font-weight:650;font-size:.85rem;cursor:pointer;width:auto}
+.chip:hover{border-color:var(--accent)}
+.chip:disabled{opacity:.55;cursor:not-allowed}
+@media(max-width:760px){.start-steps{grid-template-columns:minmax(0,1fr)}}

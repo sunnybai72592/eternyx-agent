@@ -55,7 +55,10 @@ async function launch(url){
  return {
   evaluate,
   waitFor,
-  close:async()=>{try{socket.close();}catch{}child.kill('SIGKILL');rmSync(profile,{recursive:true,force:true});}
+  // Chrome keeps writing to its profile for a moment after the kill, so a
+  // single rmdir can race and fail with ENOTEMPTY. Retry briefly rather than
+  // letting teardown turn a passing test into a failure.
+  close:async()=>{try{socket.close();}catch{}child.kill('SIGKILL');rmSync(profile,{recursive:true,force:true,maxRetries:10,retryDelay:100});}
  };
 }
 
@@ -72,6 +75,13 @@ test('a person can sign up, prepare a mission, approve it and read the receipt',
  await page.evaluate("document.getElementById('sign-up-email').value='ui@example.com';document.getElementById('sign-up-password').value='correct horse battery';document.getElementById('sign-up-form').requestSubmit();");
  assert.equal(await page.waitFor("document.getElementById('workspace').hidden===false"),true);
  assert.equal(await page.evaluate("document.getElementById('account-state').textContent.includes('ui@example.com')"),true);
+ // The guided start panel is the first thing a new account sees, and an
+ // example chip must fill the planner for someone who does not know what to
+ // type. It only fills the field; nothing is planned until they ask.
+ assert.equal(await page.evaluate("document.getElementById('start').offsetParent!==null"),true);
+ assert.equal(await page.evaluate("document.querySelectorAll('#example-chips .chip').length"),4);
+ await page.evaluate("document.querySelector('#example-chips .chip').click()");
+ assert.equal(await page.evaluate("document.getElementById('objective').value"),'Compute the sum of 480 and 512.');
  // The manual mission path needs no model, so the browser leg measures the
  // interface and the review path rather than the model's behaviour.
  await page.evaluate("document.getElementById('manual-form').requestSubmit()");

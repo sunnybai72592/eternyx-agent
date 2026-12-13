@@ -104,7 +104,7 @@ function presentReview(value){
 }
 function clearReview(){
  pending=null;
- show('preview','No mission awaiting review.');
+ show('preview','Nothing to review yet. Pick an example above, describe an objective, or use the manual mission form — the plan will appear here for your approval.');
  $('review-summary').replaceChildren();
  show('review-state','No review');
  $('confirmation').checked=false;
@@ -272,6 +272,18 @@ $('chat-form').addEventListener('submit',async e=>{
 });
 $('chat-clear').addEventListener('click',()=>{if(!busy){chatTurns=[];$('chat-log').replaceChildren();show('chat-status','Temporary chat cleared.');refresh();}});
 
+// Example chips fill the objective so a first-time visitor never faces a blank
+// box. They only pre-fill text; the plan still needs the operator to sign in,
+// review it, and approve it.
+for(const chip of document.querySelectorAll('.chip[data-objective]')){
+ chip.addEventListener('click',()=>{
+  const field=$('objective');
+  field.value=chip.dataset.objective;
+  if(session?.planningEnabled){field.focus();}
+  $('planner').scrollIntoView({behavior:'smooth',block:'start'});
+  if(!session?.authenticated)show('plan-status','Sign in above, then press “Propose mission”.');
+ });
+}
 $('plan-form').addEventListener('submit',async e=>{
  e.preventDefault();
  if(busy||!session?.planningEnabled)return;
@@ -387,6 +399,22 @@ async function loadMissions(){
    const cost=(m.costMicro/MICRO).toFixed(6);
    detail.textContent=m.status+' · '+m.verifiedCount+'/'+m.taskCount+' tasks verified · '+cost+' micro-USD';
    item.append(heading,detail);
+   // Replay loads the stored task graph into a fresh review. It never
+   // executes: the operator approves it again, exactly as a new plan.
+   if(Array.isArray(m.tasks)&&m.tasks.length){
+    const replay=document.createElement('button');
+    replay.type='button';
+    replay.className='secondary';
+    replay.textContent='Replay';
+    replay.addEventListener('click',async()=>{
+     if(busy)return;
+     busy=true;refresh();
+     try{const value=await request('/api/missions/replay',{missionId:m.missionId});presentReview(value);show('history-summary','Loaded a replay of “'+(m.objective.length>60?m.objective.slice(0,60)+'…':m.objective)+'”. Review and approve it to run again.');}
+     catch(error){show('history-summary','Could not replay the mission: '+error.message);}
+     finally{busy=false;refresh();}
+    });
+    item.append(replay);
+   }
    list.append(item);
   }
   show('history-summary',(s.total||0)+' mission(s) · '+(s.completed||0)+' completed · '+(s.verified||0)+' tasks verified · '+((s.costMicro||0)/MICRO).toFixed(6)+' micro-USD total');
