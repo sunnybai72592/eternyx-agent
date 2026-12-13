@@ -22,6 +22,9 @@ set:
   path, with the same approval phrase, the same five-minute review expiry and
   the same verified receipts as the local workspace.
 - `POST /api/memory/*` — notes scoped to the signed-in account.
+- `GET /api/missions` — the account's durable mission history: every mission it
+  executed, newest first, with the objective, status, verified-task count and
+  exact cost.
 
 `src/preview-runtime-cli.mjs` is the entry point. `npm run dev` and
 `npm run preview:live` both start it on port 4000 and bind `0.0.0.0`, so the
@@ -97,6 +100,27 @@ single `ROUTED_MODEL_FAILED` rather than the adapter's own code, so through the
 router the finer distinction is `MODEL_UNAVAILABLE` and not a claim about which
 part failed.
 
+## Durable mission history
+
+The preview used to execute a mission and then forget it: the receipts were
+shown once and the next page load had nothing. That is a chat toy, not an
+operating system. `src/preview-mission-history.mjs` keeps one row per executed
+mission, scoped to the account that ran it, in a local SQLite file, so an
+account can see what it has actually done across sessions and restarts.
+
+A row is written only after the runtime returned receipts, so a mission that
+never ran leaves no row. A mission is stored as `completed` only when every
+receipt verified; otherwise it is stored as `failed` with the count that did
+verify, never rounded up to success. The cost is stored in integer micro-USD,
+the same unit the cost ledger uses, so a stored amount is exact and never a
+float that drifted. The store refuses an entry that claims more verified tasks
+than it ran, and it keeps only the most recent rows per account so a busy
+account cannot grow the file without bound. Deleting an account clears its
+history along with its notes.
+
+The panel reads it through `GET /api/missions` and refreshes after an execution
+and on sign-in, so the record on screen is the record on disk.
+
 ## What this does not close
 
 This is a preview rehearsal, not a production deployment. The account store is
@@ -108,5 +132,9 @@ the hosted inference path is still unexercised and this says nothing about a
 hosted model. No external channel was contacted, so no delivery, retry or
 expiry path was exercised either. There is no operator console, no audit
 sink, no rotation or revocation of identities, and no multi-tenant isolation
-beyond the per-account scope labels in the local store. Nothing here proves
+beyond the per-account scope labels in the local store. The mission history is
+one local SQLite file with no independent trust anchor, so a writer with
+filesystem access can rewrite it; it is per account and not a distributed or
+cross-device record; and it is a record of what this preview did, not a proof
+that a hosted deployment would do the same. Nothing here proves
 production readiness; the release gate still reports `productionReady: false`.

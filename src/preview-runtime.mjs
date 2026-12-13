@@ -8,6 +8,7 @@ import {selectMemoryRecords} from './contextual-memory.mjs';
 import {rankMemory,relatedMemory} from './memory-retrieval.mjs';
 import {openMemoryStore} from './memory.mjs';
 import {openPreviewAccounts} from './preview-accounts.mjs';
+import {openPreviewMissionHistory} from './preview-mission-history.mjs';
 
 const deny=code=>{throw Error(code);};
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
@@ -63,6 +64,7 @@ export async function startPreviewRuntime({
   clock=Date.now,
   accountsPath,
   memoryPath=null,
+  historyPath=null,
   modelRouter=null,
   modelName=null,
   chatRouter=null,
@@ -76,12 +78,14 @@ export async function startPreviewRuntime({
  if(typeof allowRegistration!=='boolean')deny('INVALID_REGISTRATION_CONFIG');
  if(!Number.isInteger(maxModelCallsPerHour)||maxModelCallsPerHour<1||maxModelCallsPerHour>10000)deny('INVALID_MODEL_QUOTA');
  if(memoryPath!==null&&(typeof memoryPath!=='string'||!memoryPath.trim()))deny('INVALID_MEMORY_PATH');
+ if(historyPath!==null&&(typeof historyPath!=='string'||!historyPath.trim()))deny('INVALID_HISTORY_PATH');
  if(modelRouter!==null&&typeof modelRouter.adapter!=='function')deny('INVALID_MODEL_CONFIG');
  if(chatRouter!==null&&typeof chatRouter.adapter!=='function')deny('INVALID_MODEL_CONFIG');
  if(chatLocality!=='local'&&chatLocality!=='remote')deny('INVALID_INFERENCE_LOCALITY');
  if(chatRouter!==null&&chatModelName===null)deny('INVALID_MODEL_CONFIG');
  const accounts=openPreviewAccounts({path:accountsPath,clock});
  const memory=memoryPath===null?null:openMemoryStore(memoryPath,{clock});
+ const history=historyPath===null?null:openPreviewMissionHistory({path:historyPath,clock});
  // A purpose the router does not serve leaves its surface off, and says so
  // in the session instead of failing at the first request.
  //
@@ -186,7 +190,13 @@ export async function startPreviewRuntime({
     const route=(req.url||'/').split('?')[0];
     if(route==='/api/session'){
      const session=sessionFor(req);
-      return json(200,{mode:'preview-rehearsal',banner:'Preview rehearsal. Local sandbox runtime, not a production deployment.',authenticated:!!session,account:session?session.account:null,planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,model:modelName,chatModel:chatModelName,chatLocality,tools:catalog,registrationEnabled:allowRegistration});
+      return json(200,{mode:'preview-rehearsal',banner:'Preview rehearsal. Local sandbox runtime, not a production deployment.',authenticated:!!session,account:session?session.account:null,planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,historyEnabled:!!history,model:modelName,chatModel:chatModelName,chatLocality,tools:catalog,registrationEnabled:allowRegistration});
+    }
+    if(route==='/api/missions'){
+     const session=sessionFor(req);
+     if(!session)return json(401,{error:'SIGN_IN_REQUIRED'});
+     if(!history)return json(503,{error:'LOCAL_HISTORY_DISABLED'});
+     return json(200,{missions:history.list(scope(session),20),summary:history.summary(scope(session))});
     }
     const asset=content.get(route);
     if(!asset)return json(404,{error:'NOT_FOUND'});
@@ -242,6 +252,7 @@ export async function startPreviewRuntime({
     try{account=accounts.authenticate({email:session.account.email,password:body.password});}catch(error){return json(accountStatus(error.message),{error:error.message});}
     if(account.id!==session.account.id)return json(403,{error:'CREDENTIALS_MISMATCH'});
     if(memory)memory.scope(scope(session)).clear();
+    if(history)try{history.clear(scope(session));}catch{}
     accounts.remove(account.id);
     for(const [id,s] of sessions)if(s.account.id===account.id)sessions.delete(id);
     res.setHeader('Set-Cookie','eternyx_preview=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');
@@ -318,6 +329,18 @@ export async function startPreviewRuntime({
     const context={actor:session.account.id,tenant:'preview',resource:'local-compute'};
     const grant=runtime.approve(context,mission);
     const result=runtime.execute(context,grant.grantId,mission);
+    // Record the mission only after the runtime returned receipts, so a mission
+    // that never ran leaves no row. A mission is `completed` only when every
+    // receipt verified; otherwise the row says `failed` and keeps the count
+    // that did verify rather than rounding up to success.
+    if(history){
+     try{
+      const receipts=Array.isArray(result.receipts)?result.receipts:[];
+      const verifiedCount=receipts.filter(r=>r&&r.status==='verified').length;
+      const status=result.status==='completed'&&receipts.length>0&&verifiedCount===receipts.length?'completed':'failed';
+      history.record(scope(session),{missionId:result.missionId,objective:result.objective,status,taskCount:receipts.length,verifiedCount,costUsd:typeof result.costUsd==='number'?result.costUsd:0});
+     }catch{}
+    }
     return json(200,{state:'completed',result});
    }
    if(url.startsWith('/api/memory/')){

@@ -28,6 +28,7 @@ const ollamaPort=Number(process.env.ETERNYX_OLLAMA_PORT)||11434;
 mkdirSync(root,{recursive:true});
 const accountsPath=join(root,'accounts.sqlite');
 const memoryPath=join(root,'memory.sqlite');
+const historyPath=join(root,'missions.sqlite');
 const available=await probeModel(ollamaPort);
 const modelEnabled=process.env.ETERNYX_PREVIEW_MODEL!=='0'&&available;
 // The hosted chat path is opt-in. It is the one surface of the preview that
@@ -73,6 +74,7 @@ const runtime=await startPreviewRuntime({
  port,
  accountsPath,
  memoryPath,
+ historyPath,
  modelRouter:router,
  modelName:modelEnabled?model:null,
  chatRouter:hostedRouter,
