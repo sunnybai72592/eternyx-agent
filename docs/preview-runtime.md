@@ -1,0 +1,74 @@
+# Live preview runtime
+
+The preview is the product running for real, in a sandbox. It is not a mock and
+not a static page: it serves the same runtime code the local operator
+workspace uses, with a real account store, a real local model, real reviewed
+missions and real receipts.
+
+## What it is
+
+`src/preview-runtime.mjs` starts an HTTP server that exposes one closed route
+set:
+
+- `GET /` — the preview interface (`web/preview.html`, `web/preview.js`).
+- `GET /api/session` — the rehearsal mode, the signed-in account, the model
+  name, the tool list and the banner.
+- `POST /api/account/register`, `/api/account/sign-in`, `/api/account/sign-out`,
+  `/api/account/profile`.
+- `POST /api/chat` — a real answer from the local Ollama model.
+- `POST /api/plan` — a real proposal from the local model, screened by the
+  guard before selected memory reaches it.
+- `POST /api/review`, `/api/execute`, `/api/cancel` — the reviewed mission
+  path, with the same approval phrase, the same five-minute review expiry and
+  the same verified receipts as the local workspace.
+- `POST /api/memory/*` — notes scoped to the signed-in account.
+
+`src/preview-runtime-cli.mjs` is the entry point. `npm run dev` and
+`npm run preview:live` both start it on port 4000 and bind `0.0.0.0`, so the
+sandbox preview host can reach it. `npm run preview:serve` still serves the
+static edge preview.
+
+## Accounts
+
+`src/preview-accounts.mjs` is a local SQLite account store. Passwords are
+hashed with `scrypt` (N=16384, r=8, p=1), verified with a constant-time
+comparison, and never stored or echoed. The email address is the account key,
+the display name and the theme and accent are the profile, and the store
+refuses a duplicate email, a weak password and a full store.
+
+Sessions are process-local and expire after eight hours. The session token is
+returned to the page and sent in the `X-Eternyx-Preview-Session` header, with
+an `HttpOnly` cookie as a fallback, because a preview can be framed
+cross-origin and a strict cookie would not travel with the request in that
+context.
+
+## Refusals
+
+The runtime refuses rather than half-answering:
+
+- Every write needs the `X-Eternyx-Preview: 1` header and, if the browser
+  sends an `Origin`, an origin equal to the one the request was sent to. A
+  cross-site write is `CROSS_ORIGIN_DENIED`.
+- The workspace needs a signed-in account. An anonymous chat, plan or
+  execution is `SIGN_IN_REQUIRED`.
+- The route set is closed. There is no route for a shell, a file, a
+  credential, an environment variable, a webhook, a payment or a network
+  fetch, and an unknown route is refused before the session check.
+- The tool set is the five deterministic local computations, and a proposal
+  naming any other tool is refused before it can be reviewed.
+- The body is size-bounded, structurally bounded and exactly shaped per
+  route.
+
+## What this does not close
+
+This is a preview rehearsal, not a production deployment. The account store is
+one local SQLite file on one machine, with no email confirmation, no password
+reset, no recovery channel and no hosted identity provider exercised, and a
+lost file is a lost account. Sessions live in the memory of one process and
+are gone when it stops. The model is a local Ollama model on IPv4 loopback, so
+the hosted inference path is still unexercised and this says nothing about a
+hosted model. No external channel was contacted, so no delivery, retry or
+expiry path was exercised either. There is no operator console, no audit
+sink, no rotation or revocation of identities, and no multi-tenant isolation
+beyond the per-account scope labels in the local store. Nothing here proves
+production readiness; the release gate still reports `productionReady: false`.

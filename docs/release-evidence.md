@@ -1520,3 +1520,34 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   about the world; no external channel and no network path beyond loopback is
   contacted; and the scope of a run is a caller-supplied label and not an
   authenticated person.
+
+## Live preview evidence
+
+The preview runtime is exercised by `test/preview-runtime.test.mjs`, which
+starts the real server on an ephemeral port and drives it over HTTP: it
+registers an account and checks that the password is hashed, that a duplicate
+email is refused and that a wrong password does not authenticate; it checks
+that the session endpoint reports `preview-rehearsal` and offers five local
+tools; it signs in and reviews, refuses an unapproved execution, then executes
+with the exact approval phrase and reads a verified receipt; it proves that a
+cross-site write and a write without the preview header are both refused; it
+proves that no shell, credential, environment, webhook, payment or network
+route exists; it proves that a proposal naming a denied tool is refused; it
+proves that saved notes stay scoped to the signed-in account; and it proves
+that the workspace refuses an anonymous caller and that registration can be
+closed.
+
+`test/preview-ui.test.mjs` drives the interface itself in a local headless
+Chrome: it signs up, waits for the workspace to appear, prepares a manual
+mission, reads the review, checks the confirmation, approves it and waits for
+a verified receipt on screen. The browser leg is skipped, not failed, when
+Chrome is not installed.
+
+The live model path was also run in this sandbox against the installed local
+Ollama model: registration, sign-in, a conversation answer, a planner proposal
+of `math.sum` over `12, 25, 8`, and the reviewed execution of that proposal.
+
+What this does not close: these are local tests and one local run in this
+sandbox; the hosted inference path is still unexercised and no external
+channel was contacted; the release gate still reports `productionReady:
+false`, and this evidence does not change that.

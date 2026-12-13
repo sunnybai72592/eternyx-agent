@@ -1,0 +1,18 @@
+.preview-banner{border-bottom:1px solid var(--edge);background:var(--field);color:var(--muted);padding:10px clamp(16px,3vw,36px);font-size:.86rem}
+.preview-banner[data-state=ready]{color:var(--text)}
+.preview-banner[data-state=limited]{color:var(--text);border-bottom-color:var(--accent)}
+.preview-label{border-color:var(--accent);color:var(--text)}
+.account-gate{max-width:640px;margin:clamp(18px,4vw,40px) auto}
+.account-gate h2{margin:0 0 10px}
+.account-gate form{display:grid;gap:8px;margin-top:16px;padding-top:16px;border-top:1px solid var(--edge)}
+.account-gate form h3{margin:0}
+.account-gate form input,.account-gate form select{min-height:44px}
+.account-gate button{min-height:44px}
+#workspace{margin:clamp(16px,3vw,30px) auto;max-width:1440px}
+#settings form{display:grid;gap:8px;margin-top:12px}
+#settings form input,#settings form select{min-height:44px}
+#settings button{min-height:44px;justify-self:start}
+@media(max-width:760px){
+ .account-gate{margin:16px}
+ #workspace{margin:0}
+}

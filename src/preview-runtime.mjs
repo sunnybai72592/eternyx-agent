@@ -1,0 +1,277 @@
+import {createServer} from 'node:http';
+import {readFileSync} from 'node:fs';
+import {randomBytes,createHash} from 'node:crypto';
+import {createMissionRuntime,validateMission,toolCatalog} from './core.mjs';
+import {createPlanner} from './planner.mjs';
+import {createConversation,validateChatRequest} from './conversation.mjs';
+import {selectMemoryRecords} from './contextual-memory.mjs';
+import {rankMemory,relatedMemory} from './memory-retrieval.mjs';
+import {openMemoryStore} from './memory.mjs';
+import {openPreviewAccounts} from './preview-accounts.mjs';
+
+const deny=code=>{throw Error(code);};
+const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
+const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
+const BODY_LIMIT=65536;
+const SESSION_TTL_MS=8*60*60*1000;
+const REVIEW_TTL_MS=300000;
+const MAX_SESSIONS=512;
+const MAX_REQUESTS_PER_MINUTE=60;
+const MODEL_MEMORY_CONSENT='USE_SELECTED_LOCAL_MEMORY_ONCE';
+// Account errors carry their own status: a duplicate account is a conflict,
+// wrong credentials are an authentication failure, and malformed input is a
+// bad request. They are never flattened into one generic failure.
+const accountStatus=code=>code==='ACCOUNT_EXISTS'||code==='ACCOUNT_CAPACITY'?409:code==='INVALID_CREDENTIALS'?401:400;
+
+const assets=new Map([
+ ['/',['preview.html','text/html; charset=utf-8']],
+ ['/preview.js',['preview.js','text/javascript; charset=utf-8']],
+ ['/preview.css',['preview.css','text/css; charset=utf-8']],
+ ['/style.css',['style.css','text/css; charset=utf-8']],
+ ['/presentation.js',['presentation.js','text/javascript; charset=utf-8']],
+]);
+
+// The live preview runtime.
+//
+// This is the real product path, running in a sandbox: real accounts, a real
+// local model, real reviewed missions and real receipts. It is exposed to a
+// public preview host, so it is deliberately smaller than the local operator
+// workspace. There is no external channel, no host execution, no credential
+// access and no hosted model here: the only computation is the five
+// deterministic local tools, and the only inference is the offline Ollama
+// model on IPv4 loopback.
+//
+// What this does not close: this is a sandboxed preview, not a production
+// deployment. The account store is one local SQLite file with no recovery, no
+// email confirmation and no password reset. Sessions live in one process and
+// are lost when it stops. The model is local, so the hosted inference path is
+// still unexercised, and no external channel was contacted at all.
+export async function startPreviewRuntime({
+  port=4000,
+  host='0.0.0.0',
+  clock=Date.now,
+  accountsPath,
+  memoryPath=null,
+  modelRouter=null,
+  modelName=null,
+  allowRegistration=true
+}={}){
+ if(!Number.isInteger(port)||port<0||port>65535)deny('INVALID_PORT');
+ if(typeof accountsPath!=='string'||!accountsPath.trim())deny('INVALID_ACCOUNTS_PATH');
+ if(typeof allowRegistration!=='boolean')deny('INVALID_REGISTRATION_CONFIG');
+ if(memoryPath!==null&&(typeof memoryPath!=='string'||!memoryPath.trim()))deny('INVALID_MEMORY_PATH');
+ if(modelRouter!==null&&typeof modelRouter.adapter!=='function')deny('INVALID_MODEL_CONFIG');
+ const accounts=openPreviewAccounts({path:accountsPath,clock});
+ const memory=memoryPath===null?null:openMemoryStore(memoryPath,{clock});
+ const planner=modelRouter===null?null:createPlanner(modelRouter.adapter('planning'));
+ const conversation=modelRouter===null?null:createConversation(modelRouter.adapter('chat'));
+ const content=new Map([...assets].map(([route,[file,type]])=>[route,{type,body:readFileSync(new URL('../web/'+file,import.meta.url))}]));
+ const sessions=new Map();
+ const limits=new Map();
+ let planning=false;
+ const catalog=toolCatalog().map(t=>t.name);
+
+ function limit(ip){
+  const now=clock();
+  const entry=limits.get(ip);
+  if(!entry||now-entry.start>=60000){limits.set(ip,{start:now,count:1});return true;}
+  if(entry.count>=MAX_REQUESTS_PER_MINUTE)return false;
+  entry.count++;
+  return true;
+ }
+ function sessionFor(req){
+  // The session token travels in a request header as well as a cookie, because
+  // a preview is framed cross-origin and a strict cookie would not be sent
+  // with the request in that context.
+  const header=req.headers['x-eternyx-preview-session'];
+  let id=typeof header==='string'&&header.trim()?header.trim():null;
+  if(id===null){
+   const raw=req.headers.cookie??'';
+   const match=raw.split(';').map(x=>x.trim()).find(x=>x.startsWith('eternyx_preview='));
+   if(!match)return null;
+   id=match.slice('eternyx_preview='.length);
+  }
+  const session=sessions.get(id);
+  if(!session)return null;
+  if(clock()-session.startedAt>=SESSION_TTL_MS){sessions.delete(id);return null;}
+  session.lastSeen=clock();
+  return session;
+ }
+ function newSession(account){
+  if(sessions.size>=MAX_SESSIONS)deny('PREVIEW_SESSION_CAPACITY');
+  const id=randomBytes(32).toString('hex');
+  const session={id,account,startedAt:clock(),lastSeen:clock(),pending:null};
+  sessions.set(id,session);
+  return session;
+ }
+ function scope(session){
+  return {actor:session.account.id,tenant:'preview'};
+ }
+ function review(session,mission){
+  validateMission(mission);
+  const reviewHash=digest(mission),reviewId=randomBytes(16).toString('hex');
+  session.pending={mission,reviewHash,reviewId,createdAt:clock()};
+  return {state:'awaiting_review',mission,reviewHash,reviewId};
+ }
+ const server=createServer({requestTimeout:15000,headersTimeout:8000},async(req,res)=>{
+  res.setHeader('Cache-Control','no-store');
+  res.setHeader('X-Content-Type-Options','nosniff');
+  res.setHeader('Referrer-Policy','no-referrer');
+  res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=(), payment=()');
+  res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors *; object-src 'none'");
+  res.setHeader('X-Robots-Tag','noindex, nofollow');
+  const json=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value));};
+  const ip=req.socket.remoteAddress??'unknown';
+  if(!limit(ip))return json(429,{error:'PREVIEW_RATE_LIMITED'});
+  try{
+   if(req.method==='GET'||req.method==='HEAD'){
+    const route=(req.url||'/').split('?')[0];
+    if(route==='/api/session'){
+     const session=sessionFor(req);
+     return json(200,{mode:'preview-rehearsal',banner:'Preview rehearsal. Local sandbox runtime, not a production deployment.',authenticated:!!session,account:session?session.account:null,planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,model:modelName,tools:catalog,registrationEnabled:allowRegistration});
+    }
+    const asset=content.get(route);
+    if(!asset)return json(404,{error:'NOT_FOUND'});
+    res.writeHead(200,{'Content-Type':asset.type});
+    res.end(req.method==='HEAD'?'':asset.body);
+    return;
+   }
+   if(req.method!=='POST')return json(405,{error:'METHOD_DENIED'});
+   // Cross-site writes are refused. The request must come from this origin
+   // and carry a header that a plain cross-site form cannot set.
+   const selfOrigin='http'+(req.socket.encrypted?'s':'')+'://'+(req.headers.host??'');
+   if(req.headers.origin&&req.headers.origin!==selfOrigin)return json(403,{error:'CROSS_ORIGIN_DENIED'});
+   if(req.headers['x-eternyx-preview']!=='1')return json(403,{error:'PREVIEW_HEADER_REQUIRED'});
+   if(req.headers['content-type']!=='application/json')return json(415,{error:'CONTENT_TYPE_DENIED'});
+   if(!/^\d+$/.test(req.headers['content-length']??''))return json(411,{error:'LENGTH_REQUIRED'});
+   if(Number(req.headers['content-length'])>BODY_LIMIT)return json(413,{error:'BODY_TOO_LARGE'});
+   const chunks=[];let size=0;
+   for await(const chunk of req){size+=chunk.length;if(size>BODY_LIMIT)return json(413,{error:'BODY_TOO_LARGE'});chunks.push(chunk);}
+   let body;
+   try{body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));}catch{return json(400,{error:'INVALID_JSON'});}
+   if(body===null||typeof body!=='object'||Array.isArray(body))return json(400,{error:'INVALID_REQUEST'});
+   const url=(req.url||'/').split('?')[0];
+   const session=sessionFor(req);
+    if(url==='/api/account/register'){
+     if(!allowRegistration)return json(403,{error:'REGISTRATION_DISABLED'});
+     if(!exact(body,['email','password'])&&!exact(body,['email','password','displayName']))return json(400,{error:'INVALID_REQUEST'});
+     let account;
+     try{account=accounts.register(body);}catch(error){return json(accountStatus(error.message),{error:error.message});}
+     const created=newSession(account);
+     res.setHeader('Set-Cookie',cookie(created.id));
+     return json(200,{account,sessionToken:created.id});
+    }
+    if(url==='/api/account/sign-in'){
+     if(!exact(body,['email','password']))return json(400,{error:'INVALID_REQUEST'});
+     let account;
+     try{account=accounts.authenticate(body);}catch(error){return json(accountStatus(error.message),{error:error.message});}
+     const signed=newSession(account);
+     res.setHeader('Set-Cookie',cookie(signed.id));
+     return json(200,{account,sessionToken:signed.id});
+    }
+   if(url==='/api/account/sign-out'){
+    if(!exact(body,[]))return json(400,{error:'INVALID_REQUEST'});
+    const current=session;
+    if(current)sessions.delete(current.id);
+    res.setHeader('Set-Cookie','eternyx_preview=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');
+    return json(200,{signedOut:true});
+   }
+   if(url==='/api/account/profile'){
+    if(!session)return json(401,{error:'SIGN_IN_REQUIRED'});
+    if(!exact(body,['displayName','theme','accent']))return json(400,{error:'INVALID_REQUEST'});
+    accounts.setProfile(session.account.id,{displayName:body.displayName});
+    const updated=accounts.setSettings(session.account.id,{theme:body.theme,accent:body.accent});
+    session.account=updated;
+    return json(200,{account:updated});
+   }
+   if(url.startsWith('/api/account/'))return json(404,{error:'NOT_FOUND'});
+   // The route set is closed. An unknown route is refused before the session
+   // check, so a caller learns that the route does not exist at all.
+   const workspaceRoutes=['/api/chat','/api/plan','/api/review','/api/execute','/api/cancel','/api/memory/list','/api/memory/search','/api/memory/rank','/api/memory/related','/api/memory/save','/api/memory/remove'];
+   if(!workspaceRoutes.includes(url))return json(404,{error:'NOT_FOUND'});
+   // Everything below this line is the workspace, and the workspace needs a
+   // signed-in account: a shared preview must not run missions anonymously.
+   if(!session)return json(401,{error:'SIGN_IN_REQUIRED'});
+   if(url==='/api/chat'){
+    if(!conversation)return json(503,{error:'LOCAL_MODEL_DISABLED'});
+    validateChatRequest(body);
+    if(planning)return json(409,{error:'PREVIEW_BUSY'});
+    planning=true;
+    try{return json(200,await conversation.reply(body));}
+    catch{return json(502,{error:'MODEL_CHAT_FAILED'});}
+    finally{planning=false;}
+   }
+   if(url==='/api/plan'){
+    if(!planner)return json(503,{error:'LOCAL_MODEL_DISABLED'});
+    if((!exact(body,['objective'])&&!exact(body,['objective','memoryRefs','consent']))||typeof body.objective!=='string'||!body.objective.trim()||body.objective.length>2000||!body.objective.isWellFormed())return json(400,{error:'INVALID_OBJECTIVE'});
+    session.pending=null;
+    let selected=null,withheldMemory=[];
+    if(Object.hasOwn(body,'memoryRefs')){
+     if(!memory)return json(503,{error:'LOCAL_MEMORY_DISABLED'});
+     const picked=selectMemoryRecords(memory.scope(scope(session)),body.memoryRefs,body.consent);
+     selected=JSON.parse(picked.context);
+     withheldMemory=picked.withheld;
+    }
+    if(planning)return json(409,{error:'PREVIEW_BUSY'});
+    planning=true;
+    try{
+     const proposal=await planner.plan(body.objective,selected);
+     if(proposal.status==='unsupported')return json(200,{state:'unsupported',reason:proposal.reason,executed:false});
+     return json(200,{...review(session,proposal.mission),executed:false,contextWithheld:withheldMemory.length?withheldMemory:undefined});
+    }catch{return json(502,{error:'MODEL_PLAN_FAILED'});}
+    finally{planning=false;}
+   }
+   if(url==='/api/review'){
+    if(!exact(body,['objective','tasks']))return json(400,{error:'INVALID_REVIEW'});
+    try{return json(200,review(session,body));}catch{return json(400,{error:'INVALID_REVIEW'});}
+   }
+   if(url==='/api/execute'||url==='/api/cancel'){
+    if(!exact(body,url==='/api/execute'?['reviewId','reviewHash','confirmation']:['reviewId','reviewHash']))return json(400,{error:'INVALID_REVIEW'});
+    const pending=session.pending;
+    if(!pending||body.reviewId!==pending.reviewId||body.reviewHash!==pending.reviewHash)return json(409,{error:'REVIEW_MISMATCH'});
+    if(clock()-pending.createdAt>=REVIEW_TTL_MS||clock()<pending.createdAt){session.pending=null;return json(409,{error:'REVIEW_EXPIRED'});}
+    if(url==='/api/cancel'){session.pending=null;return json(200,{state:'cancelled'});}
+    if(body.confirmation!=='APPROVE '+pending.reviewHash)return json(403,{error:'APPROVAL_REQUIRED'});
+    const mission=pending.mission;
+    session.pending=null;
+    const runtime=createMissionRuntime({clock});
+    const context={actor:session.account.id,tenant:'preview',resource:'local-compute'};
+    const grant=runtime.approve(context,mission);
+    const result=runtime.execute(context,grant.grantId,mission);
+    return json(200,{state:'completed',result});
+   }
+   if(url.startsWith('/api/memory/')){
+    if(!memory)return json(503,{error:'LOCAL_MEMORY_DISABLED'});
+    const store=memory.scope(scope(session));
+    if(url==='/api/memory/list'&&exact(body,[]))return json(200,{records:store.list()});
+    if(url==='/api/memory/search'&&exact(body,['query']))return json(200,{records:store.search(body.query,20)});
+    if(url==='/api/memory/rank'&&exact(body,['query']))return json(200,{matches:rankMemory(store,body.query)});
+    if(url==='/api/memory/related'&&exact(body,['id','revision']))return json(200,{matches:relatedMemory(store,body.id,body.revision)});
+    if(url==='/api/memory/save'&&exact(body,['kind','title','body']))return json(200,{record:store.save(body)});
+    if(url==='/api/memory/remove'&&exact(body,['id','revision']))return json(200,{removed:store.remove(body.id,body.revision)});
+    return json(400,{error:'INVALID_MEMORY_REQUEST'});
+   }
+   return json(404,{error:'NOT_FOUND'});
+  }catch(error){
+   const safe=['INVALID_OBJECTIVE','INVALID_CHAT_REQUEST','INVALID_CHAT_HISTORY','INVALID_CHAT_HISTORY_CONSENT_REQUIRED','INVALID_MEMORY_REQUEST','MEMORY_CAPACITY','MEMORY_NOT_FOUND','MEMORY_CONFLICT','INVALID_MISSION','INVALID_TASK','TOOL_DENIED','INVALID_INPUT','CONTEXT_CONSENT_REQUIRED','CONTEXT_SELECTION_INVALID','INVALID_SELECTED_MEMORY','ACCOUNT_EXISTS','ACCOUNT_CAPACITY','INVALID_EMAIL','INVALID_PASSWORD','INVALID_DISPLAY_NAME','INVALID_CREDENTIALS','ACCOUNT_UNKNOWN','INVALID_SETTINGS'];
+   return json(400,{error:safe.includes(error?.message)?error.message:'INVALID_REQUEST'});
+  }
+ });
+ server.maxConnections=64;
+ function cookie(id){
+  return 'eternyx_preview='+id+'; Path=/; Max-Age='+Math.floor(SESSION_TTL_MS/1000)+'; HttpOnly; SameSite=Strict';
+ }
+ await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(port,host,resolve);});
+ const address=server.address();
+ return {
+  port:address.port,
+  origin:'http://127.0.0.1:'+address.port,
+  close:async()=>{
+   await new Promise((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();});
+   accounts.close();
+   memory?.close();
+  }
+ };
+}
+
+export {MODEL_MEMORY_CONSENT};
