@@ -375,10 +375,15 @@ $('memory-load').addEventListener('click',()=>{if(!busy)loadMemory();});
 (async()=>{
  try{
   session=await readSession();
-  show('chat-state',session.chatEnabled?'Local model':'Disabled');
+  show('chat-state',session.chatEnabled?(session.chatLocality==='remote'?'Hosted model':'Local model'):'Disabled');
   show('planner-state',session.planningEnabled?'Local model':'Disabled');
   show('memory-state',session.memoryEnabled?'Enabled':'Disabled');
-  setBanner('ready',session.banner+' Model: '+(session.model?session.model:'not configured')+'. Tools: '+session.tools.length+' local computations. No external channels, no host execution.');
+  const hosted=session.chatLocality==='remote';
+  setBanner('ready',session.banner+' Model: '+(session.model?session.model:'not configured')+'. Tools: '+session.tools.length+' local computations. No external channels, no host execution.'+(hosted?' Chat runs on a hosted provider, so your messages leave this machine.':''));
+  if(hosted){
+   const note=$('chat-note');
+   if(note)note.textContent='This chat is answered by a hosted model provider. Your message is screened, then sent off this machine, and the provider may keep it. It still has no web, file, account or payment access and never executes anything.';
+  }
   if(session.authenticated)signedInView();else signedOutView();
   if(session.authenticated&&session.memoryEnabled)await loadMemory();
  }catch{

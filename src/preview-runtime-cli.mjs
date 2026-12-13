@@ -3,6 +3,7 @@ import {join} from 'node:path';
 import http from 'node:http';
 import {createOllamaAdapter} from './ollama.mjs';
 import {createModelRouter} from './model-router.mjs';
+import {createHostedProviderAdapter,createHostedProviderScreener,DEFAULT_HOSTED_BASE_URL,DEFAULT_HOSTED_MODEL,DEFAULT_HOSTED_HOSTS} from './hosted-provider.mjs';
 import {startPreviewRuntime} from './preview-runtime.mjs';
 
 const DEFAULT_MODEL='qwen2.5:1.5b';
@@ -29,10 +30,37 @@ const accountsPath=join(root,'accounts.sqlite');
 const memoryPath=join(root,'memory.sqlite');
 const available=await probeModel(ollamaPort);
 const modelEnabled=process.env.ETERNYX_PREVIEW_MODEL!=='0'&&available;
+// The hosted chat path is opt-in. It is the one surface of the preview that
+// can leave this machine, so an operator turns it on deliberately and the
+// session reports the locality rather than the operator remembering it.
+const hostedEnabled=process.env.ETERNYX_PREVIEW_HOSTED_CHAT==='1';
+const hostedHosts=(process.env.ETERNYX_HOSTED_ALLOWED_HOSTS||DEFAULT_HOSTED_HOSTS.join(',')).split(',').map(v=>v.trim()).filter(Boolean);
+const hostedModel=process.env.ETERNYX_HOSTED_MODEL||DEFAULT_HOSTED_MODEL;
+const hostedBaseUrl=process.env.ETERNYX_HOSTED_BASE_URL||DEFAULT_HOSTED_BASE_URL;
+const hostedApiKey=process.env.ETERNYX_HOSTED_API_KEY||null;
 const router=modelEnabled?createModelRouter({
  mode:'local-rehearsal',
  providers:[{id:'local-model',adapter:createOllamaAdapter({enabled:true,model,port:ollamaPort}),maxActive:2}],
- routes:{chat:'local-model',planning:'local-model'},
+ routes:hostedEnabled?{planning:'local-model'}:{chat:'local-model',planning:'local-model'},
+ maxCalls:256,
+ maxActive:2,
+ maxInputBytes:2097152,
+ maxDurationMs:120000
+}):null;
+// The hosted router carries a different mode because it is a different
+// locality. It cannot hold the local provider: a router whose status says
+// every provider is remote must not be holding a loopback one.
+const hostedRouter=hostedEnabled?createModelRouter({
+ mode:'hosted-candidate',
+ providers:[{id:'hosted-candidate',adapter:createHostedProviderAdapter({
+  enabled:true,
+  baseUrl:hostedBaseUrl,
+  model:hostedModel,
+  allowedHosts:hostedHosts,
+  apiKey:hostedApiKey,
+  screener:createHostedProviderScreener()
+ }),maxActive:2}],
+ routes:{chat:'hosted-candidate'},
  maxCalls:256,
  maxActive:2,
  maxInputBytes:2097152,
@@ -41,10 +69,21 @@ const router=modelEnabled?createModelRouter({
 // Registration can be closed by an operator without changing the code: a
 // public preview that should be read-only is one environment variable away.
 const registrationEnabled=process.env.ETERNYX_PREVIEW_REGISTRATION!=='0';
-const runtime=await startPreviewRuntime({port,accountsPath,memoryPath,modelRouter:router,modelName:modelEnabled?model:null,allowRegistration:registrationEnabled});
+const runtime=await startPreviewRuntime({
+ port,
+ accountsPath,
+ memoryPath,
+ modelRouter:router,
+ modelName:modelEnabled?model:null,
+ chatRouter:hostedRouter,
+ chatModelName:hostedEnabled?hostedModel:null,
+ chatLocality:hostedEnabled?'remote':'local',
+ allowRegistration:registrationEnabled
+});
 console.log('ETERNYX live preview on '+runtime.origin);
-console.log(modelEnabled?'Local model '+model+' enabled for chat and planning.':'Local model disabled: no Ollama model server answered on 127.0.0.1:'+ollamaPort+'.');
+console.log(modelEnabled?'Local model '+model+' enabled for planning.':'Local model disabled: no Ollama model server answered on 127.0.0.1:'+ollamaPort+'.');
+console.log(hostedEnabled?'Hosted chat enabled: chat runs on '+hostedModel+' at '+hostedBaseUrl+'. Messages leave this machine.':'Hosted chat disabled: chat runs on the local model.');
 console.log('Accounts and memory live in '+root+'.');
 console.log(registrationEnabled?'Account creation is open.':'Account creation is closed: existing accounts can sign in.');
 console.log('Preview rehearsal. Local sandbox runtime, not a production deployment.');
-for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{router?.close();await runtime.close();process.exitCode=0;});
+for(const signal of ['SIGINT','SIGTERM'])process.once(signal,async()=>{router?.close();hostedRouter?.close();await runtime.close();process.exitCode=0;});

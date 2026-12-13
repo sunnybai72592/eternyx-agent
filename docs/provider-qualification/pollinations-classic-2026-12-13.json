@@ -1,0 +1,108 @@
+{
+  "schema": "eternyx-provider-qualification-v1",
+  "reviewedOn": "2026-12-13",
+  "status": "exercised",
+  "baselines": {
+    "agent": "0f5ea01",
+    "universe": "0f5ea01"
+  },
+  "candidate": {
+    "alias": "pollinations-classic",
+    "modelId": "openai-fast",
+    "servedModelId": "gpt-6-luna-classic",
+    "gateway": "pollinations",
+    "proposedProvider": "pollinations",
+    "endpoint": "https://text.pollinations.ai/openai",
+    "listingPricing": "free-anonymous-tier",
+    "providerRetention": "not-attested-by-this-client",
+    "liveQualification": "exercised",
+    "commercialEligibility": "not-applicable-free-tier",
+    "geographicEligibility": "not-verified",
+    "endpointPrivacyEligibility": "not-verified"
+  },
+  "rejectedCandidates": [
+    {
+      "alias": "baseten",
+      "reason": "Signup is behind a manual approval wait, so no key exists and no call could be made. Not usable from this environment yet.",
+      "status": "pending-approval"
+    },
+    {
+      "alias": "muse-ember",
+      "reason": "The OpenRouter free tier needs an account key, and the earlier qualification record left every live gate pending.",
+      "status": "research-only"
+    }
+  ],
+  "limits": {
+    "documentedFreeTierRequiresCard": false,
+    "documentedFreeTierRequiresAccount": false,
+    "documentedFreeTierRequiresKey": false,
+    "approvedSpendMicroUsd": 0,
+    "creditPurchaseAuthorized": false,
+    "actualAccountQuotaVerified": false
+  },
+  "activation": {
+    "mockTransportReviewAllowed": true,
+    "liveInferenceAuthorized": true,
+    "customerTrafficAuthorized": false,
+    "privateDataAuthorized": false,
+    "toolExecutionAuthorized": false,
+    "paidFallbackAuthorized": false,
+    "modelFallbackAuthorized": false,
+    "providerFallbackAuthorized": false,
+    "rawApiResaleAuthorized": false,
+    "redTeamAuthorized": false
+  },
+  "gates": [
+    {
+      "id": "exact-model-and-endpoint-verification",
+      "status": "passed",
+      "evidence": "HTTP 200 on https://text.pollinations.ai/openai; served model gpt-6-luna-classic reported by the provider."
+    },
+    {
+      "id": "one-real-call",
+      "status": "passed",
+      "evidence": "One real call answered HOSTED_OK in 589 ms."
+    },
+    {
+      "id": "one-real-failure",
+      "status": "passed",
+      "evidence": "HTTP 404 from the provider on an unknown model identifier, mapped to HOSTED_PROVIDER_HTTP_ERROR."
+    },
+    {
+      "id": "outbound-screening",
+      "status": "passed",
+      "evidence": "The outbound record is screened before dispatch; a withheld record is never sent."
+    },
+    {
+      "id": "host-allowlist-and-https",
+      "status": "passed",
+      "evidence": "Only https and an operator-named host are accepted; there is no any-host mode."
+    },
+    {
+      "id": "provider-terms-and-retention",
+      "status": "pending",
+      "evidence": "Not verified by this client and not attested by the probe."
+    },
+    {
+      "id": "account-quota-and-billing",
+      "status": "pending",
+      "evidence": "The tier is anonymous and free, so the quota and the identity behind it are unknown."
+    },
+    {
+      "id": "customer-privacy-review",
+      "status": "pending",
+      "evidence": "No customer traffic is authorized on this path yet."
+    }
+  ],
+  "sources": {
+    "modelList": "https://text.pollinations.ai/models",
+    "endpoint": "https://text.pollinations.ai/openai"
+  },
+  "evidenceLimits": [
+    "One call and one failure were exercised. That proves reachability and error handling, not the provider's behaviour over time.",
+    "The client cannot attest what the provider retains, logs or trains on.",
+    "The tier is anonymous and best-effort: the provider may refuse, rate limit or change the model behind an identifier.",
+    "No account quota, no billing surface and no customer traffic were exercised."
+  ],
+  "whatThisDoesNotClose": "What this does not close: the hosted path is exercised, not trusted. Reaching a provider does not close the provider's retention, terms, data handling, geography, availability or quota, does not close the anonymity of the free tier, does not close the network between this machine and the provider, and does not close the production question. A preview running an anonymous free tier is not a deployment."
+}

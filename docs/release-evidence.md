@@ -1561,3 +1561,29 @@ the right password removes the account and its notes and makes a later sign-in
 impossible, and an account whose model budget is spent is refused with
 `MODEL_QUOTA_EXCEEDED` while another account still has its own budget. The
 release gate measures the same three things over the real runtime.
+
+## Hosted provider evidence
+
+The hosted path was exercised in this sandbox against a real provider on
+another network. `node src/hosted-provider-cli.mjs --live` produced two
+pieces of evidence and nothing else:
+
+- one real call: HTTP 200 from `https://text.pollinations.ai/openai`, the
+  provider's own answer `HOSTED_OK`, served model `gpt-6-luna-classic`, 589 ms;
+- one real failure: HTTP 404 from the provider on an unknown model identifier,
+  mapped to `HOSTED_PROVIDER_HTTP_ERROR`, with the status kept rather than
+  repaired.
+
+The refusals are measured offline and by the release gate: the transport is
+off unless it is enabled, the scheme must be https, the host must be on the
+operator's allow-list, a screen is not optional, a withheld record is never
+dispatched, a malformed or truncated or refused answer is refused rather than
+passed on, and the router refuses a provider whose locality contradicts the
+mode it is registered under.
+
+What this does not close: one call and one failure are not a track record.
+The client cannot attest what the provider retains, logs or trains on, the
+free tier is anonymous and best-effort, the network between this machine and
+the provider is not inspected here, and no customer traffic is authorized on
+this path. The release gate still reports `productionReady: false`, and the
+hosted call is only reported as verified when it actually happened.
