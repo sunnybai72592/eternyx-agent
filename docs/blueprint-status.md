@@ -2525,3 +2525,32 @@ else that was given the same token; a shipped batch is a copy a destination this
 repository does not control holds, the signing key does not leave this process,
 there is no acknowledgement path, no network partition is exercised, and the
 release gate still reports `productionReady: false`.
+
+## The network-partition failover drill
+
+Every other failover in this repository was two callers on one machine, or two
+connections to one database. That proves the contract and it does not prove
+what happens when the link between a host and the authority is gone.
+
+There is now a drill that cuts a real link. A lease authority listens on its
+own TCP port with a hash-chained event log; two hosts are separate operating
+system processes, each reaching the authority through its own TCP proxy. The
+proxy forwards real bytes, and severing it destroys every live connection and
+refuses every new one, so the cut-off host gets a real connection failure and
+not an injected flag.
+
+The sequence is the one that matters. Host A takes the work under fence 1 and
+is cut off. It cannot renew or release, the lease expires while it is
+unreachable, and host B on its own link takes the work over under a strictly
+higher fence. When host A's link returns it is still refused, because its
+fence is stale, so a partition does not let two hosts run the same work. Host B
+settles, and the authority's chain over the whole sequence verifies.
+
+What this does not close: the authority is one process on one machine, so
+"another network" is loopback and not a real network, and a severed loopback
+proxy is not a dropped packet on a real link; the holder is a label the caller
+supplies and not an authenticated principal; the clock is one clock, so clock
+skew between hosts is not exercised; the proxy models a clean cut and not
+packet loss, a half-open link or a partition that hangs; a partition longer
+than the lease is indistinguishable from a dead host, so a slow host loses its
+work by design; and the release gate still reports `productionReady: false`.

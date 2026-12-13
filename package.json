@@ -14,6 +14,7 @@
     "hosted:probe": "node src/hosted-provider-cli.mjs --live",
     "channel:probe": "node src/channel-delivery-cli.mjs --live",
     "audit:probe": "node src/audit-sink-cli.mjs --live",
+    "partition:drill": "node src/network-partition-cli.mjs",
     "demo": "node src/cli.mjs examples/mission.json",
     "start": "node src/cli.mjs",
     "plan": "node src/plan-cli.mjs",

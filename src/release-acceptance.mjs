@@ -46,6 +46,7 @@ import {openEscalationSurface} from './escalation-surface.mjs';
 import {openOperatorIdentity} from './operator-identity.mjs';
 import {createAuditSinkTransport,createAuditSinkScreener,DEFAULT_AUDIT_SINK_ENDPOINT,DEFAULT_AUDIT_SINK_HOSTS} from './audit-sink.mjs';
 import {openAuditExporter} from './audit-export.mjs';
+import {runNetworkPartitionDrill} from './network-partition-drill.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
 import {rehearseMissionBackup} from './mission-backup-rehearsal.mjs';
@@ -104,7 +105,7 @@ import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url));
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
- let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false,hostedExecutionRehearsed=false,hostedCallVerified=false,channelCallVerified=false,auditSinkCallVerified=false;
+ let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false,hostedExecutionRehearsed=false,hostedCallVerified=false,channelCallVerified=false,auditSinkCallVerified=false,networkPartitionExercised=false;
  const pass=(id,start)=>checks.push({id,state:'passed',durationMs:Math.round(performance.now()-start)});
  const start=()=>performance.now();
  try{
@@ -3645,6 +3646,37 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      }finally{chain.close();}
      pass('identity-rotates-revokes-and-the-audit-chain-ships',t);
     }
+     // The network-partition failover drill.
+     //
+     // This leg cuts a real socket between two host processes and the lease
+     // authority, and proves the failover: the cut-off host loses the work to
+     // a strictly higher fence, and its own fence is dead afterwards. It is
+     // honest that this is one machine and not two, and that the holder is a
+     // label rather than an authenticated principal.
+    {
+     let t=start();
+     const drillSource=readFileSync(join(root,'src','network-partition-drill.mjs'),'utf8');
+     assert.match(drillSource,/What this does not close/);
+     const drillDoc=readFileSync(join(root,'docs','network-partition.md'),'utf8');
+     assert.match(drillDoc,/What this does not close/);
+     const report=await runNetworkPartitionDrill({ttlMs:500});
+     assert.equal(report.passed,true);
+     assert.equal(report.networkPartitionExercised,true);
+     // The honest flags are part of the leg, not a comment beside it.
+     assert.equal(report.twoMachines,false);
+     assert.equal(report.realRemoteHost,false);
+     assert.equal(report.hostedDatabase,false);
+     assert.equal(report.authenticatedPrincipal,false);
+     assert.equal(report.observed.hostA.renewedAfterSever,false);
+     assert.equal(report.observed.hostA.releasedAfterSever,false);
+     assert.equal(report.observed.hostB.takeover,true);
+     assert.ok(report.observed.hostB.fence>report.observed.hostA.fence);
+     assert.equal(report.observed.settledBy,'host-b');
+     assert.equal(report.observed.chainValid,true);
+     assert.ok(report.checks.every(check=>check.ok===true));
+     networkPartitionExercised=true;
+     pass('a-real-network-partition-fails-over-to-a-higher-fence',t);
+    }
      // `externalActions` is false at the gate level because no request left
      // this machine: the external action leg drove a fixture transport. The
      // rehearsal happened, so it is said so here rather than left to be
@@ -3654,6 +3686,6 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      // machine during this run. It is false unless one did, and it is not
      // the same claim as `hostedExecutionVerified`, which is about the
      // hosted execution surface and is still false.
-     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,channelCallVerified:channelCallVerified,auditSinkCallVerified:auditSinkCallVerified,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:false,externalActions:(hostedCallVerified||channelCallVerified||auditSinkCallVerified)};
+     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,channelCallVerified:channelCallVerified,auditSinkCallVerified:auditSinkCallVerified,networkPartitionExercised:networkPartitionExercised,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:false,externalActions:(hostedCallVerified||channelCallVerified||auditSinkCallVerified)};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}
 }
