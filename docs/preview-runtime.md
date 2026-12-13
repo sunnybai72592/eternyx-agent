@@ -42,6 +42,21 @@ an `HttpOnly` cookie as a fallback, because a preview can be framed
 cross-origin and a strict cookie would not travel with the request in that
 context.
 
+## The account lifecycle
+
+An account is not a dead end. The profile panel carries the three operations
+that matter once there is an account at all:
+
+- **Sign out everywhere** ends every session the account owns, including the
+  ones on other devices.
+- **Delete account** asks for the password, removes the account, clears the
+  notes in that account's scope and ends every session it owned.
+- **The model budget** is per account: a fixed number of model calls per
+  hour, after which the request is refused with `MODEL_QUOTA_EXCEEDED` and
+  said so in the response. The budget belongs to the account, so one caller
+  cannot spend everybody else's share of the local model, and a refusal is
+  named rather than answered with silence.
+
 ## Refusals
 
 The runtime refuses rather than half-answering:
@@ -58,6 +73,11 @@ The runtime refuses rather than half-answering:
   naming any other tool is refused before it can be reviewed.
 - The body is size-bounded, structurally bounded and exactly shaped per
   route.
+- A write without the preview header, a write from another origin, a chat or
+  a plan without a signed-in account, a proposal naming a denied tool, an
+  execution without the exact approval phrase, a delete with the wrong
+  password and a model call beyond the account's budget are each refused with
+  their own name.
 
 ## What this does not close
 

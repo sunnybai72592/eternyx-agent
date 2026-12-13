@@ -5,6 +5,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {startPreviewRuntime} from '../src/preview-runtime.mjs';
 import {openPreviewAccounts,hashPassword,verifyPassword} from '../src/preview-accounts.mjs';
+import {createModelRouter} from '../src/model-router.mjs';
 
 function scratch(t){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-preview-'));
@@ -150,6 +151,66 @@ test('saved notes stay scoped to the signed-in account',async t=>{
  assert.equal(listed.value.records.length,0);
  const own=await call(runtime,{path:'/api/memory/list',body:{},headers:firstCookie});
  assert.equal(own.value.records.length,1);
+});
+
+test('an account can delete itself and its notes, and every session it owned ends',async t=>{
+ const runtime=await start(t);
+ const created=await register(runtime);
+ const auth={cookie:created.headers.get('set-cookie')};
+ const tokenAuth={'x-eternyx-preview-session':created.value.sessionToken};
+ const second=await call(runtime,{path:'/api/account/sign-in',body:{email:'operator@example.com',password:'correct horse battery'}});
+ assert.equal(second.status,200);
+ const secondAuth={'x-eternyx-preview-session':second.value.sessionToken};
+ const saved=await call(runtime,{path:'/api/memory/save',body:{kind:'note',title:'To delete',body:'Temporary'},headers:auth});
+ assert.equal(saved.status,200);
+ const wrong=await call(runtime,{path:'/api/account/delete',body:{password:'WRONG_PASSWORD_VALUE_9'},headers:auth});
+ assert.equal(wrong.status,401);
+ const deleted=await call(runtime,{path:'/api/account/delete',body:{password:'correct horse battery'},headers:auth});
+ assert.equal(deleted.status,200);
+ assert.equal(deleted.value.deleted,true);
+ const afterDelete=await call(runtime,{path:'/api/memory/list',body:{},headers:secondAuth});
+ assert.equal(afterDelete.status,401);
+ const signInAgain=await call(runtime,{path:'/api/account/sign-in',body:{email:'operator@example.com',password:'correct horse battery'}});
+ assert.equal(signInAgain.status,401);
+});
+
+test('signing out everywhere ends every session of the account',async t=>{
+ const runtime=await start(t);
+ await register(runtime);
+ const second=await call(runtime,{path:'/api/account/sign-in',body:{email:'operator@example.com',password:'correct horse battery'}});
+ const secondAuth={'x-eternyx-preview-session':second.value.sessionToken};
+ const first=await call(runtime,{path:'/api/account/sign-in',body:{email:'operator@example.com',password:'correct horse battery'}});
+ const firstAuth={'x-eternyx-preview-session':first.value.sessionToken};
+ const revoked=await call(runtime,{path:'/api/account/sign-out-everywhere',body:{},headers:firstAuth});
+ assert.equal(revoked.status,200);
+ assert.ok(revoked.value.sessionsRevoked>=2);
+ const after=await call(runtime,{path:'/api/memory/list',body:{},headers:secondAuth});
+ assert.equal(after.status,401);
+});
+
+test('the model budget of an account is bounded and the refusal is named',async t=>{
+ const dir=scratch(t);
+ const router=createModelRouter({
+  mode:'local-rehearsal',
+  providers:[{id:'stub',adapter:{generate:async()=>JSON.stringify({reply:'stub reply'})},maxActive:1}],
+  routes:{chat:'stub'},
+  maxCalls:16,maxActive:1,maxInputBytes:65536
+ });
+ const runtime=await startPreviewRuntime({port:0,host:'127.0.0.1',accountsPath:join(dir,'accounts.sqlite'),modelRouter:router,maxModelCallsPerHour:1});
+ t.after(()=>runtime.close());
+ const created=await register(runtime);
+ const auth={'x-eternyx-preview-session':created.value.sessionToken};
+ const first=await call(runtime,{path:'/api/chat',body:{message:'hello'},headers:auth});
+ assert.equal(first.status,200);
+ assert.equal(first.value.reply,'stub reply');
+ const second=await call(runtime,{path:'/api/chat',body:{message:'again'},headers:auth});
+ assert.equal(second.status,429);
+ assert.equal(second.value.error,'MODEL_QUOTA_EXCEEDED');
+ // The refusal is per account: another account still has its own budget.
+ const other=await register(runtime,'other@example.com');
+ const otherAuth={'x-eternyx-preview-session':other.value.sessionToken};
+ const third=await call(runtime,{path:'/api/chat',body:{message:'hello'},headers:otherAuth});
+ assert.equal(third.status,200);
 });
 
 test('registration can be closed and sign-in is required for the workspace',async t=>{

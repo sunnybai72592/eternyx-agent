@@ -17,6 +17,11 @@ const SESSION_TTL_MS=8*60*60*1000;
 const REVIEW_TTL_MS=300000;
 const MAX_SESSIONS=512;
 const MAX_REQUESTS_PER_MINUTE=60;
+// A public preview shares one local model and one machine. Each account gets
+// a model budget per hour, so one account cannot take the preview down for
+// everybody else, and the refusal is named instead of silent.
+const MAX_MODEL_CALLS_PER_HOUR=120;
+const MODEL_QUOTA_WINDOW_MS=3600000;
 const MODEL_MEMORY_CONSENT='USE_SELECTED_LOCAL_MEMORY_ONCE';
 // Account errors carry their own status: a duplicate account is a conflict,
 // wrong credentials are an authentication failure, and malformed input is a
@@ -54,20 +59,29 @@ export async function startPreviewRuntime({
   memoryPath=null,
   modelRouter=null,
   modelName=null,
-  allowRegistration=true
+  allowRegistration=true,
+  maxModelCallsPerHour=MAX_MODEL_CALLS_PER_HOUR
 }={}){
  if(!Number.isInteger(port)||port<0||port>65535)deny('INVALID_PORT');
  if(typeof accountsPath!=='string'||!accountsPath.trim())deny('INVALID_ACCOUNTS_PATH');
  if(typeof allowRegistration!=='boolean')deny('INVALID_REGISTRATION_CONFIG');
+ if(!Number.isInteger(maxModelCallsPerHour)||maxModelCallsPerHour<1||maxModelCallsPerHour>10000)deny('INVALID_MODEL_QUOTA');
  if(memoryPath!==null&&(typeof memoryPath!=='string'||!memoryPath.trim()))deny('INVALID_MEMORY_PATH');
  if(modelRouter!==null&&typeof modelRouter.adapter!=='function')deny('INVALID_MODEL_CONFIG');
  const accounts=openPreviewAccounts({path:accountsPath,clock});
  const memory=memoryPath===null?null:openMemoryStore(memoryPath,{clock});
- const planner=modelRouter===null?null:createPlanner(modelRouter.adapter('planning'));
- const conversation=modelRouter===null?null:createConversation(modelRouter.adapter('chat'));
+ // A purpose the router does not serve leaves its surface off, and says so
+ // in the session instead of failing at the first request.
+ function purpose(name){
+  if(modelRouter===null)return null;
+  try{return modelRouter.adapter(name);}catch{return null;}
+ }
+ const planner=(()=>{const adapter=purpose('planning');return adapter===null?null:createPlanner(adapter);})();
+ const conversation=(()=>{const adapter=purpose('chat');return adapter===null?null:createConversation(adapter);})();
  const content=new Map([...assets].map(([route,[file,type]])=>[route,{type,body:readFileSync(new URL('../web/'+file,import.meta.url))}]));
  const sessions=new Map();
  const limits=new Map();
+ const quotas=new Map();
  let planning=false;
  const catalog=toolCatalog().map(t=>t.name);
 
@@ -76,6 +90,14 @@ export async function startPreviewRuntime({
   const entry=limits.get(ip);
   if(!entry||now-entry.start>=60000){limits.set(ip,{start:now,count:1});return true;}
   if(entry.count>=MAX_REQUESTS_PER_MINUTE)return false;
+  entry.count++;
+  return true;
+ }
+ function modelQuota(accountId){
+  const now=clock();
+  const entry=quotas.get(accountId);
+  if(!entry||now-entry.start>=MODEL_QUOTA_WINDOW_MS){quotas.set(accountId,{start:now,count:1});return true;}
+  if(entry.count>=maxModelCallsPerHour)return false;
   entry.count++;
   return true;
  }
@@ -169,6 +191,26 @@ export async function startPreviewRuntime({
      res.setHeader('Set-Cookie',cookie(signed.id));
      return json(200,{account,sessionToken:signed.id});
     }
+   if(url==='/api/account/sign-out-everywhere'){
+    if(!session)return json(401,{error:'SIGN_IN_REQUIRED'});
+    if(!exact(body,[]))return json(400,{error:'INVALID_REQUEST'});
+    let revoked=0;
+    for(const [id,s] of sessions)if(s.account.id===session.account.id){sessions.delete(id);revoked++;}
+    res.setHeader('Set-Cookie','eternyx_preview=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');
+    return json(200,{signedOut:true,sessionsRevoked:revoked});
+   }
+   if(url==='/api/account/delete'){
+    if(!session)return json(401,{error:'SIGN_IN_REQUIRED'});
+    if(!exact(body,['password']))return json(400,{error:'INVALID_REQUEST'});
+    let account;
+    try{account=accounts.authenticate({email:session.account.email,password:body.password});}catch(error){return json(accountStatus(error.message),{error:error.message});}
+    if(account.id!==session.account.id)return json(403,{error:'CREDENTIALS_MISMATCH'});
+    if(memory)memory.scope(scope(session)).clear();
+    accounts.remove(account.id);
+    for(const [id,s] of sessions)if(s.account.id===account.id)sessions.delete(id);
+    res.setHeader('Set-Cookie','eternyx_preview=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');
+    return json(200,{deleted:true});
+   }
    if(url==='/api/account/sign-out'){
     if(!exact(body,[]))return json(400,{error:'INVALID_REQUEST'});
     const current=session;
@@ -194,6 +236,7 @@ export async function startPreviewRuntime({
    if(!session)return json(401,{error:'SIGN_IN_REQUIRED'});
    if(url==='/api/chat'){
     if(!conversation)return json(503,{error:'LOCAL_MODEL_DISABLED'});
+    if(!modelQuota(session.account.id))return json(429,{error:'MODEL_QUOTA_EXCEEDED'});
     validateChatRequest(body);
     if(planning)return json(409,{error:'PREVIEW_BUSY'});
     planning=true;
@@ -203,6 +246,7 @@ export async function startPreviewRuntime({
    }
    if(url==='/api/plan'){
     if(!planner)return json(503,{error:'LOCAL_MODEL_DISABLED'});
+    if(!modelQuota(session.account.id))return json(429,{error:'MODEL_QUOTA_EXCEEDED'});
     if((!exact(body,['objective'])&&!exact(body,['objective','memoryRefs','consent']))||typeof body.objective!=='string'||!body.objective.trim()||body.objective.length>2000||!body.objective.isWellFormed())return json(400,{error:'INVALID_OBJECTIVE'});
     session.pending=null;
     let selected=null,withheldMemory=[];

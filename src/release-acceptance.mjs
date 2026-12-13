@@ -39,6 +39,7 @@ import {acceptStaleMandateEndToEnd} from './stale-mandate-acceptance.mjs';
 import {acceptAssuranceEndToEnd} from './assurance-acceptance.mjs';
 import {createOsSandbox} from './os-sandbox.mjs';
 import {startPreviewRuntime} from './preview-runtime.mjs';
+import {createModelRouter} from './model-router.mjs';
 import {randomBytes} from 'node:crypto';
 import {runRecoveryDrill} from './recovery-drill.mjs';
 import {rehearseMissionBackup} from './mission-backup-rehearsal.mjs';
@@ -3369,6 +3370,39 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       assert.equal(signOut.status,200);
       const afterSignOut=await post('/api/memory/list',{},auth);
       assert.equal(afterSignOut.status,401);
+      // The account lifecycle: signing out everywhere ends every session the
+      // account owns, and deleting the account removes it and its notes.
+      const second=await post('/api/account/sign-in',{email:'release@example.com',password:'correct horse battery'});
+      const secondToken=(await second.json()).sessionToken;
+      const secondAuth={'X-Eternyx-Preview-Session':secondToken};
+      const revoked=await post('/api/account/sign-out-everywhere',{},secondAuth);
+      assert.equal(revoked.status,200);
+      assert.ok((await revoked.json()).sessionsRevoked>=1);
+      const afterRevocation=await post('/api/memory/list',{},secondAuth);
+      assert.equal(afterRevocation.status,401);
+      const third=await post('/api/account/sign-in',{email:'release@example.com',password:'correct horse battery'});
+      const thirdAuth={'X-Eternyx-Preview-Session':(await third.json()).sessionToken};
+      const note=await post('/api/memory/save',{kind:'note',title:'To delete',body:'Temporary'},thirdAuth);
+      assert.equal(note.status,200);
+      const wrongPassword=await post('/api/account/delete',{password:'WRONG_PASSWORD_VALUE_9'},thirdAuth);
+      assert.equal(wrongPassword.status,401);
+      const deleted=await post('/api/account/delete',{password:'correct horse battery'},thirdAuth);
+      assert.equal(deleted.status,200);
+      const afterDelete=await post('/api/account/sign-in',{email:'release@example.com',password:'correct horse battery'});
+      assert.equal(afterDelete.status,401);
+      // The model budget of an account is bounded, and the refusal is named
+      // rather than a silent empty answer.
+      const stub=createModelRouter({mode:'local-rehearsal',providers:[{id:'stub',adapter:{generate:async()=>JSON.stringify({reply:'stub reply'})},maxActive:1}],routes:{chat:'stub'},maxCalls:16,maxActive:1,maxInputBytes:65536});
+      const limited=await startPreviewRuntime({port:0,host:'127.0.0.1',accountsPath:join(dir,'preview-quota-accounts.sqlite'),modelRouter:stub,maxModelCallsPerHour:1});
+      try{
+       const limitedCreate=await fetch(limited.origin+'/api/account/register',{method:'POST',headers:{'Content-Type':'application/json','X-Eternyx-Preview':'1'},body:JSON.stringify({email:'quota@example.com',password:'correct horse battery'})});
+       const limitedAuth={'X-Eternyx-Preview-Session':(await limitedCreate.json()).sessionToken};
+       const firstCall=await fetch(limited.origin+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json','X-Eternyx-Preview':'1',...limitedAuth},body:JSON.stringify({message:'hello'})});
+       assert.equal(firstCall.status,200);
+       const secondCall=await fetch(limited.origin+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json','X-Eternyx-Preview':'1',...limitedAuth},body:JSON.stringify({message:'again'})});
+       assert.equal(secondCall.status,429);
+       assert.equal((await secondCall.json()).error,'MODEL_QUOTA_EXCEEDED');
+      }finally{await limited.close();stub.close();}
      }finally{await preview.close();}
      const previewSource=readFileSync(join(root,'src','preview-runtime.mjs'),'utf8');
      assert.match(previewSource,/What this does not close/);

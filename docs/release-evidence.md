@@ -1551,3 +1551,13 @@ What this does not close: these are local tests and one local run in this
 sandbox; the hosted inference path is still unexercised and no external
 channel was contacted; the release gate still reports `productionReady:
 false`, and this evidence does not change that.
+
+## Account lifecycle and model budget evidence
+
+`test/preview-runtime.test.mjs` measures the account lifecycle over HTTP: a
+session revoked everywhere ends every session the account owns, a delete with
+the wrong password is refused and does not remove the account, a delete with
+the right password removes the account and its notes and makes a later sign-in
+impossible, and an account whose model budget is spent is refused with
+`MODEL_QUOTA_EXCEEDED` while another account still has its own budget. The
+release gate measures the same three things over the real runtime.

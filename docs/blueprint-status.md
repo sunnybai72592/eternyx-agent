@@ -2384,3 +2384,25 @@ the hosted inference path is still unexercised; no external channel was
 contacted; there is no operator console, no audit sink, no identity rotation
 or revocation and no multi-tenant isolation beyond a per-account scope label;
 and the release gate still reports `productionReady: false`.
+
+## The account lifecycle and the model budget of an account
+
+A public preview shares one local model and one machine, so one account
+cannot be allowed to spend the whole budget. Each account now has a bounded
+number of model calls per hour, and a call beyond it is refused with
+`MODEL_QUOTA_EXCEEDED` rather than answered with silence. The budget belongs
+to the account, so the refusal is one account's and not everybody's.
+
+An account is also not a dead end. The profile panel carries the operations
+that a real account surface needs: signing out everywhere, which ends every
+session the account owns; and deleting the account, which asks for the
+password, removes the account, clears the notes in that account's scope and
+ends every session it owned. The release gate measures all three: the
+revocation, the deletion and the named quota refusal.
+
+What this does not close: the budget is a counter in one process, so a restart
+resets it and a second process would not see it; the account store is still
+one local SQLite file with no confirmation, reset or recovery; the quota
+bounds model calls and not every request, so the per-address request limit
+still does that part; and nothing here makes a hosted deployment, an operator
+console or an external channel exist.
