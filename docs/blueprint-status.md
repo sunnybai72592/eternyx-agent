@@ -2488,3 +2488,40 @@ undeliverable escalation and not a page; the operator key is still a single
 shared secret with no rotation and no revocation and the host identity is
 still a label rather than an authenticated principal, so who was paged is not
 established; and the release gate still reports `productionReady: false`.
+
+## The operator identity and the audit sink
+
+The shared operator key proved that a holder of a secret decided. It could not
+say who, it could not be rotated without tearing the surface open, and it could
+not be revoked at all.
+
+There is now an identity store. A token is returned once and only its digest is
+kept. Rotation is versioned and immediate, so a leaked token stops working the
+moment the next version is issued. Revocation is durable and immediate, so a
+revoked identity is refused forever including a token that has not expired. The
+failure modes are distinct, so an operator can tell a forged token from a
+superseded one, an expired one, a revoked one and an unknown one. The
+escalation surface can take the identity store instead of a shared key, and
+then the actor recorded on the chain is the identity the store vouched for and
+not a label the caller supplied.
+
+The audit record can now be carried off the machine. `src/audit-sink.mjs` posts
+a batch of chain entries to an allow-listed HTTPS destination, and
+`src/audit-export.mjs` decides what to carry, remembers what was carried and
+refuses to lose what a sink would not take. The transport is off unless it is
+enabled, https-only, allow-listed with no any-host mode, screened before
+dispatch with a withheld batch never sent, keyed by a derived idempotency key so
+a retry is not a second copy, and bounded by a real deadline so an expired batch
+is refused. A failed batch is retried within a bounded budget and then reported
+as failed and never as shipped. The exporter's own event chain is hash-chained
+and verifies closed.
+
+What this does not close: an identity still proves that a holder of a secret
+decided and not who they were, there is no second factor and no attestation by
+anything outside this process; rotation is immediate because the store says so
+and a compromise of the signing key is not detected here; revocation is only as
+fast as the store, so an identity revoked here may still be accepted anywhere
+else that was given the same token; a shipped batch is a copy a destination this
+repository does not control holds, the signing key does not leave this process,
+there is no acknowledgement path, no network partition is exercised, and the
+release gate still reports `productionReady: false`.

@@ -243,3 +243,34 @@ test('the acceptance reports fifteen passing stages and honest evidence', async 
   const report = await acceptEscalationEndToEnd({});
   assert.equal(report.state, 'passed');
 });
+
+test('an operator identity decides, and the record names who the store vouched for', async () => {
+  const { openOperatorIdentity } = await import('../src/operator-identity.mjs');
+  const { randomBytes } = await import('node:crypto');
+  const root = mkdtempSync(join(tmpdir(), 'eternyx-escalation-identity-'));
+  const identity = openOperatorIdentity(join(root, 'identity.db'), { mode: 'local-rehearsal', scope, key: randomBytes(32) });
+  const surface = openEscalationSurface(join(root, 'escalations.db'), { mode: 'local-rehearsal', scope, clock: () => 1700000000000, identity });
+  try {
+    const issued = identity.issue('operator-one');
+    const raised = surface.raise({ mandateId: 'm1', reason: 'DELIVERY_FAILED', subject: 'A decision', evidence: [] });
+    // A caller cannot close an escalation by naming somebody else: the actor
+    // is the identity the store vouched for, not the label the caller chose.
+    assert.throws(() => surface.resolve({ id: raised.escalation.id, decision: 'release', by: 'somebody-else', note: 'done', operatorKey: issued.token }), /ESCALATION_OPERATOR_IDENTITY_MISMATCH/);
+    assert.throws(() => surface.resolve({ id: raised.escalation.id, decision: 'release', by: 'operator-one', note: 'done', operatorKey: 'not-a-token' }), /OPERATOR_IDENTITY_MALFORMED/);
+    const resolved = surface.resolve({ id: raised.escalation.id, decision: 'release', by: 'operator-one', note: 'the action took effect', operatorKey: issued.token });
+    assert.equal(resolved.state, 'resolved');
+    const events = surface.events();
+    const decision = events.find(e => e.kind === 'escalation.resolved');
+    assert.equal(decision.detail.operatorId, issued.id);
+    assert.equal(surface.evidence().operatorIdentityAttributed, true);
+    // A rotated identity supersedes the token the decision was made with, and
+    // the surface refuses it with the identity's own reason.
+    identity.rotate(issued.id);
+    const second = surface.raise({ mandateId: 'm2', reason: 'DELIVERY_FAILED', subject: 'Another decision', evidence: [] });
+    assert.throws(() => surface.resolve({ id: second.escalation.id, decision: 'stop', by: 'operator-one', note: 'stop it', operatorKey: issued.token }), /OPERATOR_IDENTITY_SUPERSEDED/);
+  } finally {
+    surface.close();
+    identity.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
