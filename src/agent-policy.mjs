@@ -54,13 +54,20 @@ export const AGENT_POLICY_SCHEMA = 'eternyx-agent-policy-v1';
 export const AGENT_POLICY_BOUNDS = Object.freeze({
   maxCalls: 64,
   maxDurationMs: 86400000,
-  maxTools: 32
+  maxTools: 32,
+  // Money is integer micro-USD. A policy that prices a call must also carry a
+  // total ceiling at least as large as one call, so a priced policy can never
+  // be approved with a ceiling it would exhaust before its first call.
+  maxCostMicro: 1000000000
 });
 
 const POLICY_KEYS = ['policyId', 'objective', 'authorizedTools', 'maxCalls', 'maxDurationMs'];
+const COST_KEYS = ['costPerCallMicro', 'maxCostMicro'];
 
 export function normalizeAgentPolicy(policy) {
-  if (!exact(policy, POLICY_KEYS)) deny('INVALID_AGENT_POLICY');
+  const hasCost = policy !== null && typeof policy === 'object' &&
+    (Object.hasOwn(policy, 'costPerCallMicro') || Object.hasOwn(policy, 'maxCostMicro'));
+  if (!exact(policy, hasCost ? [...POLICY_KEYS, ...COST_KEYS] : POLICY_KEYS)) deny('INVALID_AGENT_POLICY');
   if (!label(policy.policyId)) deny('INVALID_AGENT_POLICY');
   if (typeof policy.objective !== 'string' || !policy.objective.trim() ||
       !policy.objective.isWellFormed() || policy.objective.includes('\0') ||
@@ -74,12 +81,19 @@ export function normalizeAgentPolicy(policy) {
   if (!policy.authorizedTools.every(t => catalog.has(t))) deny('AGENT_POLICY_TOOL_DENIED');
   if (!integer(policy.maxCalls, 1, AGENT_POLICY_BOUNDS.maxCalls)) deny('INVALID_AGENT_POLICY');
   if (!integer(policy.maxDurationMs, 1000, AGENT_POLICY_BOUNDS.maxDurationMs)) deny('INVALID_AGENT_POLICY');
+  const costPerCallMicro = hasCost ? policy.costPerCallMicro : 0;
+  const maxCostMicro = hasCost ? policy.maxCostMicro : 0;
+  if (!integer(costPerCallMicro, 0, AGENT_POLICY_BOUNDS.maxCostMicro)) deny('INVALID_AGENT_POLICY');
+  if (!integer(maxCostMicro, 0, AGENT_POLICY_BOUNDS.maxCostMicro)) deny('INVALID_AGENT_POLICY');
+  if (costPerCallMicro > 0 && maxCostMicro < costPerCallMicro) deny('INVALID_AGENT_POLICY');
   return Object.freeze({
     policyId: policy.policyId,
     objective: policy.objective,
     authorizedTools: Object.freeze([...policy.authorizedTools].sort()),
     maxCalls: policy.maxCalls,
-    maxDurationMs: policy.maxDurationMs
+    maxDurationMs: policy.maxDurationMs,
+    costPerCallMicro,
+    maxCostMicro
   });
 }
 
@@ -116,6 +130,7 @@ export function createPolicyBoundAuthorizer({ policy, reviewHash, confirmation, 
 
   let calls = 0;
   let grants = 0;
+  let costMicro = 0;
   let state = 'active';
 
   function status() {
@@ -128,11 +143,15 @@ export function createPolicyBoundAuthorizer({ policy, reviewHash, confirmation, 
       authorizedTools: normalized.authorizedTools,
       maxCalls: normalized.maxCalls,
       maxDurationMs: normalized.maxDurationMs,
+      costPerCallMicro: normalized.costPerCallMicro,
+      maxCostMicro: normalized.maxCostMicro,
       startedAt,
       expiresAt,
       calls,
       grants,
+      costMicro,
       remaining: Math.max(0, normalized.maxCalls - calls),
+      costRemainingMicro: Math.max(0, normalized.maxCostMicro - costMicro),
       state
     });
   }
@@ -154,6 +173,11 @@ export function createPolicyBoundAuthorizer({ policy, reviewHash, confirmation, 
     if (now.state === 'revoked') return denyWith('AGENT_POLICY_REVOKED', call);
     if (now.state === 'expired') return denyWith('AGENT_POLICY_EXPIRED', call);
     if (calls >= normalized.maxCalls) return denyWith('AGENT_POLICY_CALL_BUDGET_EXHAUSTED', call);
+    // A priced policy also has a money ceiling. It is checked before a grant
+    // so a call that would overspend is never authorized.
+    if (normalized.costPerCallMicro > 0 && costMicro + normalized.costPerCallMicro > normalized.maxCostMicro) {
+      return denyWith('AGENT_POLICY_COST_BUDGET_EXHAUSTED', call);
+    }
 
     // Step 3: one-use grant for exactly this call, consumed immediately.
     const mission = {
@@ -174,6 +198,7 @@ export function createPolicyBoundAuthorizer({ policy, reviewHash, confirmation, 
       return denyWith(e instanceof Error ? e.message : 'AUTHORIZATION_FAILED', call);
     }
     calls++;
+    costMicro += normalized.costPerCallMicro;
     return Object.freeze({
       decision: 'approved',
       callId: call.id,
@@ -194,6 +219,6 @@ export function createPolicyBoundAuthorizer({ policy, reviewHash, confirmation, 
     revoke,
     status,
     scope: Object.freeze({ ...scope }),
-    stats: () => Object.freeze({ grants, calls, remaining: Math.max(0, normalized.maxCalls - calls), state: status().state })
+    stats: () => Object.freeze({ grants, calls, costMicro, remaining: Math.max(0, normalized.maxCalls - calls), costRemainingMicro: Math.max(0, normalized.maxCostMicro - costMicro), state: status().state })
   });
 }

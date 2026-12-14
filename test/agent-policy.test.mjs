@@ -137,3 +137,33 @@ test('the agent loop runs a multi-call objective unattended under one policy', a
   assert.equal(authorizer.status().calls, 3);
   assert.equal(authorizer.status().remaining, 0);
 });
+
+test('a priced policy refuses a call that would exceed its money ceiling', () => {
+  const p = policy({ costPerCallMicro: 400, maxCostMicro: 1000 });
+  const authorizer = approved(p);
+  assert.equal(authorizer.authorize(call('a')).decision, 'approved');
+  assert.equal(authorizer.authorize(call('b')).decision, 'approved');
+  const third = authorizer.authorize(call('c'));
+  assert.equal(third.reason, 'AGENT_POLICY_COST_BUDGET_EXHAUSTED');
+  assert.equal(authorizer.status().costMicro, 800);
+  assert.equal(authorizer.status().costRemainingMicro, 200);
+});
+
+test('an unpriced policy spends no money and reports a zero cost budget', () => {
+  const authorizer = approved();
+  assert.equal(authorizer.authorize(call('a')).decision, 'approved');
+  assert.equal(authorizer.status().costMicro, 0);
+  assert.equal(authorizer.status().maxCostMicro, 0);
+});
+
+test('a priced policy without a sufficient ceiling is refused at installation', () => {
+  assert.throws(() => normalizeAgentPolicy(policy({ costPerCallMicro: 100, maxCostMicro: 50 })), /INVALID_AGENT_POLICY/);
+  assert.throws(() => normalizeAgentPolicy(policy({ costPerCallMicro: -1, maxCostMicro: 100 })), /INVALID_AGENT_POLICY/);
+  assert.throws(() => normalizeAgentPolicy(policy({ costPerCallMicro: 1 })), /INVALID_AGENT_POLICY/);
+});
+
+test('the money bound is part of the reviewed hash', () => {
+  const base = policy();
+  const priced = policy({ costPerCallMicro: 100, maxCostMicro: 1000 });
+  assert.notEqual(agentPolicyReviewHash(base), agentPolicyReviewHash(priced));
+});

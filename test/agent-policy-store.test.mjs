@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { openAgentPolicyStore } from '../src/agent-policy-store.mjs';
 import { openAgentMissionLedger } from '../src/agent-mission-ledger.mjs';
 import { createAgentLoop } from '../src/agent-loop.mjs';
@@ -158,4 +159,51 @@ test('a durable policy composes with the durable mission scheduler', async (t) =
   assert.ok(result.ledger.every(entry => entry.state === 'settled'));
   assert.equal(ledger.verify().valid, true);
   assert.equal(store.status().policies[0].calls, 2);
+});
+
+test('a durable priced policy enforces the money ceiling and survives a reopen', (t) => {
+  const { store, open } = fixture(t);
+  const installed = store.install({ policy: policy({ maxCalls: 10, costPerCallMicro: 400, maxCostMicro: 1000 }) });
+  store.approve({ id: installed.id, reviewHash: installed.reviewHash, confirmation: 'APPROVE ' + installed.reviewHash });
+  assert.equal(store.authorize(call('a')).decision, 'approved');
+  assert.equal(store.authorize(call('b')).decision, 'approved');
+  assert.equal(store.inspect(installed.id).costMicro, 800);
+  store.close();
+  const reopened = open();
+  t.after(() => reopened.close());
+  assert.equal(reopened.inspect(installed.id).costMicro, 800);
+  assert.equal(reopened.inspect(installed.id).costRemainingMicro, 200);
+  assert.equal(reopened.authorize(call('c')).reason, 'AGENT_POLICY_COST_BUDGET_EXHAUSTED');
+  assert.equal(reopened.inspect(installed.id).costMicro, 800);
+});
+
+test('a durable priced policy completes when the money budget can no longer afford a call', (t) => {
+  const { store } = fixture(t);
+  const installed = store.install({ policy: policy({ maxCalls: 10, costPerCallMicro: 600, maxCostMicro: 1000 }) });
+  store.approve({ id: installed.id, reviewHash: installed.reviewHash, confirmation: 'APPROVE ' + installed.reviewHash });
+  assert.equal(store.authorize(call('a')).decision, 'approved');
+  // 400 left, a call costs 600, so the policy is completed rather than active.
+  assert.equal(store.inspect(installed.id).state, 'completed');
+  assert.equal(store.authorize(call('b')).reason, 'AGENT_POLICY_COST_BUDGET_EXHAUSTED');
+});
+
+test('a v1 policy store is migrated to v2 without losing the call budget', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'eternyx-policy-migrate-'));
+  const path = join(dir, 'policy.sqlite');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // Build a v1-shaped file by hand: the same tables without cost_micro.
+  const db = new DatabaseSync(path);
+  db.exec("CREATE TABLE policy_meta(id INTEGER PRIMARY KEY CHECK(id=1),scope TEXT NOT NULL,last_ms INTEGER NOT NULL,head_hash TEXT NOT NULL) STRICT;" +
+    "INSERT INTO policy_meta VALUES(1,'{\"actor\":\"local-operator\",\"tenant\":\"local\"}',0,'" + '0'.repeat(64) + "');" +
+    'CREATE TABLE policies(id TEXT PRIMARY KEY,actor TEXT NOT NULL,tenant TEXT NOT NULL,manifest TEXT NOT NULL,review_hash TEXT NOT NULL,' +
+    "state TEXT NOT NULL CHECK(state IN ('installed','active','revoked','expired','completed'))," +
+    'installed_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,calls INTEGER NOT NULL DEFAULT 0,grants INTEGER NOT NULL DEFAULT 0) STRICT;' +
+    'CREATE TABLE policy_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,policy_id TEXT NOT NULL,kind TEXT NOT NULL,detail TEXT NOT NULL,payload_hash TEXT NOT NULL,prev_hash TEXT NOT NULL,entry_hash TEXT NOT NULL) STRICT;' +
+    'PRAGMA application_id=1163152801; PRAGMA user_version=1;');
+  db.close();
+  const migrated = openAgentPolicyStore(path, { mode: 'local-rehearsal', scope });
+  t.after(() => migrated.close());
+  assert.equal(migrated.verify().valid, true);
+  const installed = migrated.install({ policy: policy() });
+  assert.equal(installed.costMicro, 0);
 });

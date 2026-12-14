@@ -188,7 +188,10 @@ async function main() {
       if (policyStatus) {
         const snapshot = policySnapshot();
         const shown = policyStore ? snapshot.active : snapshot;
-        if (shown) console.log(`policy: ${shown.policyId} (${shown.state}) ${shown.calls}/${shown.maxCalls} calls, ${shown.remaining} remaining`);
+        if (shown) {
+          const cost = shown.maxCostMicro > 0 ? `, $${(shown.costMicro / 1000000).toFixed(4)}/$${(shown.maxCostMicro / 1000000).toFixed(4)}` : '';
+          console.log(`policy: ${shown.policyId} (${shown.state}) ${shown.calls}/${shown.maxCalls} calls${cost}, ${shown.remaining} remaining`);
+        }
       }
       console.log(`digest: ${payload.digest}`);
     }

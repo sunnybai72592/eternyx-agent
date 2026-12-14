@@ -501,6 +501,26 @@ export async function acceptLocalRelease(){
    }
    pass('durable-agent-policy-budget',t);
    t=start();{
+    // The money bound. A priced policy spends a declared amount per call and
+    // stops at its ceiling, and the spend survives a reopen so a restart
+    // cannot reset the bill any more than it can reset the call count.
+    const storePath=join(dir,'agent-policy-cost.sqlite');
+    const policy={policyId:'gate-cost',objective:'Add two lists',authorizedTools:['math.sum'],maxCalls:10,maxDurationMs:60000,costPerCallMicro:400,maxCostMicro:1000};
+    let store=openAgentPolicyStore(storePath,{mode:'local-rehearsal',scope:{actor:'local-operator',tenant:'local'}});
+    const installed=store.install({policy});
+    store.approve({id:installed.id,reviewHash:installed.reviewHash,confirmation:'APPROVE '+installed.reviewHash});
+    assert.equal(store.authorize({id:'c1',name:'math.sum',arguments:{values:[1]}}).decision,'approved');
+    assert.equal(store.authorize({id:'c2',name:'math.sum',arguments:{values:[2]}}).decision,'approved');
+    store.close();
+    store=openAgentPolicyStore(storePath,{mode:'local-rehearsal',scope:{actor:'local-operator',tenant:'local'}});
+    try{
+     assert.equal(store.inspect(installed.id).costMicro,800);
+     assert.equal(store.authorize({id:'c3',name:'math.sum',arguments:{values:[3]}}).reason,'AGENT_POLICY_COST_BUDGET_EXHAUSTED');
+     assert.equal(store.verify().valid,true);
+    }finally{store.close();}
+   }
+   pass('agent-policy-money-budget',t);
+   t=start();{
     // The cross-host lease. The durable scheduler can only see its own
     // process, so two hosts on two machines could both believe they own the
     // same queue. The gate proves the three rules that stop it: acquisition

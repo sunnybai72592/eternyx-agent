@@ -24,11 +24,36 @@ reviewed hash always describes exactly what will run.
 }
 ```
 
+A policy may also carry a **money** budget. The two cost keys are optional
+but must appear together:
+
+```json
+{
+  "policyId": "ops-sum",
+  "objective": "Add two lists",
+  "authorizedTools": ["math.sum"],
+  "maxCalls": 10,
+  "maxDurationMs": 60000,
+  "costPerCallMicro": 400,
+  "maxCostMicro": 1000
+}
+```
+
+`costPerCallMicro` is what one authorized call is declared to cost and
+`maxCostMicro` is the total the policy may spend, both in integer micro-USD
+(1 USD = 1,000,000). A priced policy must carry a ceiling at least as large as
+one call, so it can never be approved with a ceiling it would exhaust before
+its first call. When the next call would overspend, it is denied with
+`AGENT_POLICY_COST_BUDGET_EXHAUSTED` and the policy completes. The cost bound
+is part of the reviewed hash.
+
 | Bound | Range | What it stops |
 | --- | --- | --- |
 | `authorizedTools` | 1–32 registered tools | The agent reaching a tool the review did not name. |
 | `maxCalls` | 1–64 | An unattended run spending an unbounded number of calls. |
 | `maxDurationMs` | 1s–24h | A policy outliving the window it was approved for. |
+| `costPerCallMicro` | 0–1e9 micro-USD | The operator declaring a call's price (0 = free). |
+| `maxCostMicro` | 0–1e9 micro-USD | An unattended run spending unbounded money. |
 
 The tool list must be a subset of the core registry (`math.sum`, `text.stats`,
 `math.summary`, `text.find`, `data.columnTotals`). An unknown tool is refused
@@ -136,8 +161,9 @@ actor/tenant refuses to open for another. `ETERNYX_AGENT_POLICY_PATH` and
 
 - It does not give the agent a filesystem, a network or credentials. The tool
   surface is still the five deterministic local tools.
-- It does not price a call in money. `maxCalls` is the budget; the cost
-  ledger still governs spend on the mission path.
+- A priced policy bounds money by an operator-declared per-call price, not by
+  a live provider bill. The price is the operator's commitment; the
+  mission-path cost ledger still measures actual spend for reviewed missions.
 - The durable store survives a process restart on one host. Cross-host
   arbitration, leases and multi-cycle scheduling remain
   `src/autonomy-supervisor.mjs` and `src/mandate-ledger.mjs`, documented in

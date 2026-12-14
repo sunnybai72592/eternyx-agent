@@ -32,7 +32,7 @@ import { toolInputValid } from './core.mjs';
 // a single call and is consumed before the tool runs; it is not a secret to
 // persist, and persisting it would create a reusable artifact. The durable
 // counter is what stops the budget from being replayed.
-const APP = 1163152801, SCHEMA = 1, GENESIS = '0'.repeat(64), MAX_POLICIES = 64;
+const APP = 1163152801, SCHEMA = 2, GENESIS = '0'.repeat(64), MAX_POLICIES = 64;
 
 const deny = code => { throw new Error(code); };
 const exact = (v, keys) => v !== null && typeof v === 'object' &&
@@ -76,13 +76,19 @@ export function openAgentPolicyStore(path, { mode = 'locked', scope, clock = Dat
           "INSERT INTO policy_meta VALUES(1,'" + JSON.stringify(owner) + "',0,'" + GENESIS + "');" +
           'CREATE TABLE policies(id TEXT PRIMARY KEY,actor TEXT NOT NULL,tenant TEXT NOT NULL,manifest TEXT NOT NULL,review_hash TEXT NOT NULL,' +
           "state TEXT NOT NULL CHECK(state IN ('installed','active','revoked','expired','completed'))," +
-          'installed_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,calls INTEGER NOT NULL DEFAULT 0,grants INTEGER NOT NULL DEFAULT 0) STRICT;' +
+          'installed_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,calls INTEGER NOT NULL DEFAULT 0,grants INTEGER NOT NULL DEFAULT 0,' +
+          'cost_micro INTEGER NOT NULL DEFAULT 0) STRICT;' +
           'CREATE INDEX policy_state ON policies(state,installed_at);' +
           'CREATE TABLE policy_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,policy_id TEXT NOT NULL,kind TEXT NOT NULL,detail TEXT NOT NULL,payload_hash TEXT NOT NULL,prev_hash TEXT NOT NULL,entry_hash TEXT NOT NULL) STRICT;' +
           "CREATE TRIGGER policy_event_no_update BEFORE UPDATE ON policy_events BEGIN SELECT RAISE(ABORT,'POLICY_STORE_APPEND_ONLY'); END;" +
           "CREATE TRIGGER policy_event_no_delete BEFORE DELETE ON policy_events BEGIN SELECT RAISE(ABORT,'POLICY_STORE_APPEND_ONLY'); END;" +
           'PRAGMA application_id=' + APP + '; PRAGMA user_version=' + SCHEMA + ';'
         );
+      } else if (app === APP && version === 1) {
+        // v1 → v2 adds the money dimension. The call budget and the expiry
+        // are untouched; an existing policy simply starts with zero cost spent
+        // and its reviewed cost bounds come from its own manifest.
+        db.exec('ALTER TABLE policies ADD COLUMN cost_micro INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=' + SCHEMA + ';');
       } else if (app !== APP || version !== SCHEMA) deny('UNSUPPORTED_POLICY_STORE_SCHEMA');
       const meta = db.prepare('SELECT scope FROM policy_meta WHERE id=1').get();
       if (!meta || meta.scope !== JSON.stringify(owner)) deny('POLICY_STORE_SCOPE_DENIED');
@@ -125,13 +131,17 @@ export function openAgentPolicyStore(path, { mode = 'locked', scope, clock = Dat
       authorizedTools: Object.freeze([...policy.authorizedTools]),
       maxCalls: policy.maxCalls,
       maxDurationMs: policy.maxDurationMs,
+      costPerCallMicro: policy.costPerCallMicro ?? 0,
+      maxCostMicro: policy.maxCostMicro ?? 0,
       state: row.state,
       reviewHash: row.review_hash,
       installedAt: row.installed_at,
       expiresAt: row.expires_at,
       calls: row.calls,
       grants: row.grants,
-      remaining: Math.max(0, policy.maxCalls - row.calls)
+      costMicro: row.cost_micro ?? 0,
+      remaining: Math.max(0, policy.maxCalls - row.calls),
+      costRemainingMicro: Math.max(0, (policy.maxCostMicro ?? 0) - (row.cost_micro ?? 0))
     };
   }
 
@@ -162,7 +172,7 @@ export function openAgentPolicyStore(path, { mode = 'locked', scope, clock = Dat
       const reviewHash = hash({ schema: AGENT_POLICY_SCHEMA, policy });
       db.prepare('INSERT INTO policies(id,actor,tenant,manifest,review_hash,state,installed_at,expires_at,calls,grants) VALUES(?,?,?,?,?,?,?,?,0,0)')
         .run(id, owner.actor, owner.tenant, JSON.stringify(body), reviewHash, 'installed', t, t + policy.maxDurationMs);
-      appendEvent(id, 'installed', { policyId: policy.policyId, reviewHash, maxCalls: policy.maxCalls, maxDurationMs: policy.maxDurationMs });
+      appendEvent(id, 'installed', { policyId: policy.policyId, reviewHash, maxCalls: policy.maxCalls, maxDurationMs: policy.maxDurationMs, costPerCallMicro: policy.costPerCallMicro, maxCostMicro: policy.maxCostMicro });
       return view(db.prepare('SELECT * FROM policies WHERE id=?').get(id));
     });
   }
@@ -245,13 +255,27 @@ export function openAgentPolicyStore(path, { mode = 'locked', scope, clock = Dat
     if (!current) {
       // A policy that finished its budget is completed rather than active.
       // Report that distinctly so the model and operator know the difference
-      // between "the budget ran out" and "nothing was approved".
-      const exhausted = db.prepare("SELECT count(*) AS n FROM policies WHERE state='completed'").get().n;
-      return denied(exhausted > 0 ? 'AGENT_POLICY_CALL_BUDGET_EXHAUSTED' : 'AGENT_POLICY_NO_ACTIVE_POLICY');
+      // between "the budget ran out" and "nothing was approved", and which
+      // budget it was.
+      const completed = db.prepare("SELECT * FROM policies WHERE state='completed' ORDER BY installed_at DESC LIMIT 1").get();
+      if (completed) {
+        const manifest = JSON.parse(completed.manifest).policy;
+        const priced = (manifest.costPerCallMicro ?? 0) > 0;
+        const costOut = priced && (completed.cost_micro ?? 0) + manifest.costPerCallMicro > (manifest.maxCostMicro ?? 0);
+        return denied(costOut ? 'AGENT_POLICY_COST_BUDGET_EXHAUSTED' : 'AGENT_POLICY_CALL_BUDGET_EXHAUSTED');
+      }
+      return denied('AGENT_POLICY_NO_ACTIVE_POLICY');
     }
     if (!current.authorizedTools.includes(call.name)) return denied('AGENT_POLICY_TOOL_DENIED');
     if (!toolInputValid(call.name, call.arguments)) return denied('INVALID_TOOL_INPUT');
     if (current.calls >= current.maxCalls) return denied('AGENT_POLICY_CALL_BUDGET_EXHAUSTED');
+    // A priced policy has a money ceiling beside its call ceiling. Both are
+    // checked before a grant so a call that would overspend is never
+    // authorized and never consumes a grant.
+    const priced = current.costPerCallMicro > 0;
+    if (priced && current.costMicro + current.costPerCallMicro > current.maxCostMicro) {
+      return denied('AGENT_POLICY_COST_BUDGET_EXHAUSTED');
+    }
 
     const mission = {
       objective: current.objective,
@@ -272,11 +296,15 @@ export function openAgentPolicyStore(path, { mode = 'locked', scope, clock = Dat
         const row = db.prepare('SELECT * FROM policies WHERE id=?').get(current.id);
         if (!row || row.state !== 'active') deny('AGENT_POLICY_NO_ACTIVE_POLICY');
         if (row.calls >= current.maxCalls) deny('AGENT_POLICY_CALL_BUDGET_EXHAUSTED');
+        if (priced && row.cost_micro + current.costPerCallMicro > current.maxCostMicro) deny('AGENT_POLICY_COST_BUDGET_EXHAUSTED');
         const calls = row.calls + 1;
-        const state = calls >= current.maxCalls ? 'completed' : 'active';
-        db.prepare('UPDATE policies SET calls=?,grants=grants+1,state=? WHERE id=?').run(calls, state, current.id);
-        appendEvent(current.id, 'call', { tool: call.name, callId: call.id, calls, remaining: Math.max(0, current.maxCalls - calls) });
-        if (state === 'completed') appendEvent(current.id, 'completed', { reason: 'CALL_BUDGET_EXHAUSTED' });
+        const costMicro = row.cost_micro + current.costPerCallMicro;
+        const callsLeft = current.maxCalls - calls;
+        const costLeft = current.maxCostMicro - costMicro;
+        const state = calls >= current.maxCalls || (priced && costLeft < current.costPerCallMicro) ? 'completed' : 'active';
+        db.prepare('UPDATE policies SET calls=?,grants=grants+1,cost_micro=?,state=? WHERE id=?').run(calls, costMicro, state, current.id);
+        appendEvent(current.id, 'call', { tool: call.name, callId: call.id, calls, remaining: Math.max(0, callsLeft), costMicro, costRemainingMicro: Math.max(0, costLeft) });
+        if (state === 'completed') appendEvent(current.id, 'completed', { reason: calls >= current.maxCalls ? 'CALL_BUDGET_EXHAUSTED' : 'COST_BUDGET_EXHAUSTED' });
       });
     } catch (e) {
       return denied(e instanceof Error ? e.message : 'POLICY_STORE_UNAVAILABLE');
