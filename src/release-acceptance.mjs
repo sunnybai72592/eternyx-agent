@@ -67,6 +67,7 @@ import {runMission} from './mission-runner.mjs';
 import {createObjectiveVerifier,createToolEvidenceAdjudicator} from './objective-verifier.mjs';
 import {createAgentLoop} from './agent-loop.mjs';
 import {createAgentAuthorizer} from './agent-authorization.mjs';
+import {agentPolicyReviewHash,createPolicyBoundAuthorizer} from './agent-policy.mjs';
 import {openPolicyArtifacts,effectiveRetryPolicy} from './policy-artifacts.mjs';
 import {openSemanticMemory} from './semantic-memory.mjs';
 import {createReflectionLoop} from './reflection-loop.mjs';
@@ -458,6 +459,23 @@ export async function acceptLocalRelease(){
     }finally{authority.close();supervisor.close();}
    }
    pass('continuous-autonomy-mandate-and-unattended-cycle',t);
+   t=start();{
+    // Policy-bound agent autonomy. One reviewed budget replaces the per-call
+    // approval, but every call still consumes its own one-use grant and the
+    // call ceiling is enforced before a grant is issued.
+    const policy={policyId:'gate-policy',objective:'Add two lists',authorizedTools:['math.sum'],maxCalls:2,maxDurationMs:60000};
+    const reviewHash=agentPolicyReviewHash(policy);
+    assert.throws(()=>createPolicyBoundAuthorizer({policy,reviewHash,confirmation:'APPROVE '+'0'.repeat(64)}),/AGENT_POLICY_APPROVAL_REQUIRED/);
+    const authorizer=createPolicyBoundAuthorizer({policy,reviewHash,confirmation:'APPROVE '+reviewHash});
+    let policyStep=0;
+    const policyTransport={async complete(){return policyStep++===0?{text:null,toolCalls:[{id:'p1',name:'math.sum',arguments:{values:[1,2]}},{id:'p2',name:'math.sum',arguments:{values:[3,4]}}]}:{text:'done',toolCalls:[]};}};
+    const policyRun=await createAgentLoop({transport:policyTransport,authorizer,maxSteps:3}).run('Add two lists');
+    assert.equal(policyRun.status,'completed');
+    assert.equal(policyRun.receipts.length,2);
+    assert.equal(authorizer.status().remaining,0);
+    assert.equal(authorizer.authorize({id:'p3',name:'math.sum',arguments:{values:[1]}}).reason,'AGENT_POLICY_CALL_BUDGET_EXHAUSTED');
+   }
+   pass('policy-bound-agent-autonomy',t);
    t=start();{
     // The cross-host lease. The durable scheduler can only see its own
     // process, so two hosts on two machines could both believe they own the

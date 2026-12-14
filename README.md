@@ -59,7 +59,7 @@ The only reachable model is a **local Ollama server on IPv4 loopback**, sending 
 
 ### Tool-calling agent loop
 
-The model may **propose** a tool call; the runtime decides whether it happens. `src/model-protocol.mjs` defines a provider-neutral envelope, `src/ollama-transport.mjs` and `src/openai-compatible-transport.mjs` carry it, `src/agent-authorization.mjs` turns each proposal into a one-use sentinel grant, and `src/agent-loop.mjs` runs propose → validate → authorize → execute → verify. Model output is untrusted data: it can never define a tool, widen its scope or decide that a call succeeded. The five deterministic local tools are the only things it can reach. See [model protocol](docs/model-protocol.md).
+The model may **propose** a tool call; the runtime decides whether it happens. `src/model-protocol.mjs` defines a provider-neutral envelope, `src/ollama-transport.mjs` and `src/openai-compatible-transport.mjs` carry it, `src/agent-authorization.mjs` turns each proposal into a one-use sentinel grant, and `src/agent-loop.mjs` runs propose → validate → authorize → execute → verify. Model output is untrusted data: it can never define a tool, widen its scope or decide that a call succeeded. The five deterministic local tools are the only things it can reach. See [model protocol](docs/model-protocol.md). To run a multi-step objective unattended, a reviewed agent policy replaces the per-call approval with one approved budget while each call still consumes its own grant; see [agent policy](docs/agent-policy.md).
 
 With an enabled local model configured, the agent CLI can check an exact numerical or text objective end to end:
 
@@ -95,7 +95,7 @@ Four gaps stand between this repository and a fully functional multitasking agen
 1. **The model is one-shot.** Closed. The model can now propose tool calls and the runtime executes them under a one-use grant; see [model protocol](docs/model-protocol.md). What is still missing is streaming and a provider-neutral adapter with credentials.
 2. **Workers die with the parent.** Parallel graph execution and priority queues run in worker threads owned by one process. Durable engines exist per feature, but there is no single scheduler with leases, retries and restart recovery that the agent runs on.
 3. **There is nothing to multitask over yet.** A delegated worker receives a reviewed task list and no filesystem, no network and no credentials. The execution runtime that could grant real capability is well built, but only operator-registered programs use it; the browser and connector pieces are candidates.
-4. **It still asks permission every step.** Sentinel approvals are one-time per mission. Autonomy needs policy-bound budgets — what may be done unattended, for how long, at what cost — rather than a human click per step.
+4. **It still asks permission every step.** Partly closed. A reviewed agent policy replaces the per-call click with one approved budget (objective, tools, call count, duration window) while every call still consumes its own one-use grant; see [agent policy](docs/agent-policy.md). What remains is a durable, host-level budget that survives the process (the supervisor mandate covers that path) and a cost model for a call.
 
 The governance spine is the part most agent projects never build, and it is already done.
 

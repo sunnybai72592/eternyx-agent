@@ -28,6 +28,7 @@
     "start": "node src/cli.mjs",
     "plan": "node src/plan-cli.mjs",
     "agent": "node src/agent-cli.mjs",
+    "policy:agent": "node src/agent-policy-cli.mjs",
     "mission": "node src/mission-cli.mjs",
     "runtime": "node src/runtime-cli.mjs",
     "objective-runtime": "node src/objective-runtime-cli.mjs",

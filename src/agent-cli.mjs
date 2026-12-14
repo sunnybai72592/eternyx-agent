@@ -2,6 +2,7 @@ import { runVerifiedObjective } from './verified-objective.mjs';
 import { createOllamaTransport } from './ollama-transport.mjs';
 import { createOpenAICompatibleTransport } from './openai-compatible-transport.mjs';
 import { createAgentAuthorizer } from './agent-authorization.mjs';
+import { createPolicyBoundAuthorizer, agentPolicyReviewHash } from './agent-policy.mjs';
 import { createAgentLoop, runDigest } from './agent-loop.mjs';
 import { openAgentMissionLedger } from './agent-mission-ledger.mjs';
 import { createObjectiveVerifier, createToolEvidenceAdjudicator } from './objective-verifier.mjs';
@@ -71,7 +72,27 @@ async function main() {
     deny('UNKNOWN_TRANSPORT');
   }
 
-  const authorizer = createAgentAuthorizer();
+  // The default authorizer asks the operator for a fresh grant on every call.
+  // A reviewed policy file replaces that per-call approval with one reviewed
+  // budget: the objective, the tools, the call count and the duration window
+  // are approved once, and every call inside them still consumes its own
+  // one-use grant. The policy is inert unless the exact typed confirmation is
+  // supplied, and it is bound to the objective the operator is running.
+  const policyPath = process.env.ETERNYX_AGENT_POLICY_PATH;
+  let authorizer;
+  let policyStatus = null;
+  if (policyPath) {
+    if (!isAbsolute(policyPath) || policyPath.includes('\0')) deny('INVALID_AGENT_POLICY');
+    let policy;
+    try { policy = JSON.parse(readFileSync(policyPath, 'utf8')); } catch { deny('INVALID_AGENT_POLICY'); }
+    if (!policy || typeof policy !== 'object' || policy.objective !== objective) deny('AGENT_POLICY_OBJECTIVE_MISMATCH');
+    const reviewHash = agentPolicyReviewHash(policy);
+    const confirmation = process.env.ETERNYX_AGENT_POLICY_CONFIRMATION;
+    authorizer = createPolicyBoundAuthorizer({ policy, reviewHash, confirmation });
+    policyStatus = authorizer.status();
+  } else {
+    authorizer = createAgentAuthorizer();
+  }
   // When a ledger path is given, every authorized tool call becomes a fenced
   // work item in the shared durable scheduler. Without it the loop keeps its
   // in-process behaviour and the scheduler stays untouched.
@@ -115,7 +136,8 @@ async function main() {
     const payload = {
       ...result,
       digest: runDigest(result),
-      grants: authorizer.stats().grants
+      grants: authorizer.stats().grants,
+      ...(policyStatus ? { policy: authorizer.status() } : {})
     };
     if (json) {
       console.log(JSON.stringify(payload, null, 2));
@@ -134,6 +156,10 @@ async function main() {
         console.log(`verification: ${result.verification.state} (${result.verification.reason})`);
       }
       console.log(`\nreceipts: ${result.receipts.length}  refusals: ${result.refusals.length}  grants: ${authorizer.stats().grants}`);
+      if (policyStatus) {
+        const status = authorizer.status();
+        console.log(`policy: ${status.policyId} (${status.state}) ${status.calls}/${status.maxCalls} calls`);
+      }
       console.log(`digest: ${payload.digest}`);
     }
     process.exitCode = result.status === 'completed' ? 0 : 1;
