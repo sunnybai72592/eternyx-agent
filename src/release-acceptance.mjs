@@ -577,10 +577,10 @@ export async function acceptLocalRelease(){
    pass('agent-run-journal-resume',t);
    t=start();{
     // The one-command status snapshot. An unattended operator must be able to
-    // read budget, resumable work and spend from one place, and a source that
-    // is not configured must read as unavailable with a reason rather than a
-    // comfortable zero. This gate builds all three stores and checks the
-    // snapshot composes them.
+    // read budget, resumable work, mandate state and spend from one place, and
+    // a source that is not configured must read as unavailable with a reason
+    // rather than a comfortable zero. This gate builds all four stores and
+    // checks the snapshot composes them.
     const policyPath=join(dir,'autonomy-policy.sqlite');
     const journalPath=join(dir,'autonomy-journal.sqlite');
     const ledgerPath=join(dir,'autonomy-ledger.sqlite');
@@ -593,15 +593,30 @@ export async function acceptLocalRelease(){
     jr.save('gate-run',{objective:'Add two lists',checkpoint:{messages:[],turns:[],receipts:[],refusals:[],quarantines:[],seenIds:[],grantIds:[],proposedCount:0,final:null,ledgerOutcomes:[]},state:'running'});
     jr.close();
     const lg=openCostLedger(ledgerPath);lg.openMission({actor:'local-operator',tenant:'local'},'agent-policy-x',2000);lg.reserve({actor:'local-operator',tenant:'local'},'agent-policy-x',2000);lg.charge({actor:'local-operator',tenant:'local'},'agent-policy-x',400);lg.closeMission({actor:'local-operator',tenant:'local'},'agent-policy-x',0);lg.close();
-    const snapshot=measureAgentAutonomy({env:{ETERNYX_AGENT_POLICY_STORE:policyPath,ETERNYX_AGENT_RUN_JOURNAL:journalPath,ETERNYX_AGENT_COST_LEDGER:ledgerPath},scope:{actor:'local-operator',tenant:'local'}});
+    // The supervisor store joins the snapshot, so an operator can see which
+    // mandate is active and which suspended mandate is a resume candidate.
+    const supervisorPath=join(dir,'autonomy-supervisor-status.sqlite');
+    const sup=openAutonomySupervisor(supervisorPath,{mode:'local-rehearsal',scope:{actor:'local-operator',tenant:'local'}});
+    const suspendedMandate=sup.install({mandate:{mandateId:'gate-status',objective:'A suspended gate mandate',level:4,authorizedTools:['math.sum'],maxCycles:5,maxExecutions:5,maxDurationMs:60000,productionAccess:false,externalTransactions:false},principal:{level:5}});
+    sup.approve({id:suspendedMandate.id,reviewHash:suspendedMandate.reviewHash,confirmation:'APPROVE '+suspendedMandate.reviewHash});
+    sup.suspend(suspendedMandate.id,'GATE_PAUSE');
+    sup.close();
+    const snapshot=measureAgentAutonomy({env:{ETERNYX_AGENT_POLICY_STORE:policyPath,ETERNYX_AGENT_RUN_JOURNAL:journalPath,ETERNYX_AGENT_COST_LEDGER:ledgerPath,ETERNYX_AUTONOMY_SUPERVISOR_PATH:supervisorPath},scope:{actor:'local-operator',tenant:'local'}});
     assert.equal(snapshot.budgetOpen,true);
     assert.equal(snapshot.policy.active.remaining,2);
     assert.equal(snapshot.resumableRuns,1);
     assert.equal(snapshot.journal.resumable[0].runId,'gate-run');
     assert.equal(snapshot.ledger.spentMicro,400);
+    assert.equal(snapshot.supervisor.available,true);
+    assert.equal(snapshot.supervisor.verify,true);
+    assert.equal(snapshot.supervisor.mandates,1);
+    assert.equal(snapshot.resumableMandates,1);
+    assert.equal(snapshot.supervisor.resumable[0].id,suspendedMandate.id);
     const empty=measureAgentAutonomy({env:{},scope:{actor:'local-operator',tenant:'local'}});
     assert.equal(empty.policy.available,false);
     assert.equal(empty.budgetOpen,false);
+    assert.equal(empty.supervisor.available,false);
+    assert.equal(empty.resumableMandates,null);
    }
    pass('agent-autonomy-status-console',t);
    t=start();{

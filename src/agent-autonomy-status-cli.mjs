@@ -2,10 +2,11 @@ import { measureAgentAutonomy } from './agent-autonomy-status.mjs';
 
 // The operator's one-command view of unattended autonomy.
 //
-// Reads the three stores named by ETERNYX_AGENT_POLICY_STORE,
-// ETERNYX_AGENT_RUN_JOURNAL and ETERNYX_AGENT_COST_LEDGER and prints one
-// snapshot: whether a budget is still open, what runs are resumable, and what
-// has been spent. Read-only. It never creates or writes a store.
+// Reads the stores named by ETERNYX_AGENT_POLICY_STORE,
+// ETERNYX_AGENT_RUN_JOURNAL, ETERNYX_AGENT_COST_LEDGER and
+// ETERNYX_AUTONOMY_SUPERVISOR_PATH and prints one snapshot: whether a budget is
+// still open, what runs are resumable, which mandates are active or resumable,
+// and what has been spent. Read-only. It never creates or writes a store.
 async function main() {
   const command = process.argv[2] ?? 'status';
   if (command !== 'status') {

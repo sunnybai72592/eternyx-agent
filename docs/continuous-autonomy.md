@@ -79,6 +79,8 @@ node src/autonomy-supervisor-cli.mjs verify
 
 The path comes from `ETERNYX_AUTONOMY_SUPERVISOR_PATH`. A priced mandate may be bound to the authoritative cost ledger with `--cost-ledger <path>` or `ETERNYX_AUTONOMY_COST_LEDGER`. The CLI never runs a cycle: an unattended cycle is driven by the supervisor against the durable scheduler, not by an operator at a terminal.
 
+The read-only status console (`npm run autonomy:agent`) also reads this store when `ETERNYX_AUTONOMY_SUPERVISOR_PATH` is set, so one snapshot names the active mandate, its per-state counts and — for a priced mandate — the money left, plus `resumableMandates` (suspended mandates and the review hash a resume needs).
+
 ## Resuming a suspended mandate
 
 A suspended mandate is resumed only by a reviewed decision, not a continuation of the approval:

@@ -227,22 +227,29 @@ fresh; the event log keeps the fact that it was cleared.
 ## One view for an unattended operator
 
 Before walking away, an operator wants one answer: is a budget still open,
-what runs can resume, and what has been spent. `src/agent-autonomy-status.mjs`
-composes the three stores into one read-only snapshot:
+what runs can resume, which mandates are active or resumable, and what has been
+spent. `src/agent-autonomy-status.mjs` composes the four stores into one
+read-only snapshot:
 
 ```sh
 ETERNYX_AGENT_POLICY_STORE=/private/policy.sqlite \
 ETERNYX_AGENT_RUN_JOURNAL=/private/runs.sqlite \
 ETERNYX_AGENT_COST_LEDGER=/private/cost.sqlite \
+ETERNYX_AUTONOMY_SUPERVISOR_PATH=/private/supervisor.sqlite \
 npm run autonomy:agent
 ```
 
 It reads each store in the operator's own review mode, closes it again, and
 never creates or writes one. A source that is not configured, or is on disk
 but cannot be read, is reported as `available: false` with the reason attached
-rather than as a comfortable zero. The snapshot lifts the two facts that
-matter most to the top: `budgetOpen` (an active policy still has calls or money
-left) and `resumableRuns` (journal checkpoints in the `running` state).
+rather than as a comfortable zero. The snapshot lifts the facts that matter
+most to the top: `budgetOpen` (an active policy still has calls or money left),
+`resumableRuns` (journal checkpoints in the `running` state) and
+`resumableMandates` (supervisor mandates in the `suspended` state, each carrying
+the review hash a resume needs). The `supervisor` section also reports the
+active mandate, its per-state counts, and — for a priced mandate — the money
+left. A mandate is still resumed only by a typed `RESUME <hash>` with a stated
+reason; the snapshot names candidates, it does not resume anything.
 
 The journal is **not** the budget. The call counter lives in the durable policy
 store and is spent before a call runs; the journal only records what happened

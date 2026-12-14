@@ -6,10 +6,28 @@ import { join } from 'node:path';
 import { openAgentPolicyStore } from '../src/agent-policy-store.mjs';
 import { openAgentRunJournal } from '../src/agent-run-journal.mjs';
 import { openCostLedger } from '../src/cost-ledger.mjs';
+import { openAutonomySupervisor } from '../src/autonomy-supervisor.mjs';
 import { measureAgentAutonomy } from '../src/agent-autonomy-status.mjs';
 
 const scope = { actor: 'local-operator', tenant: 'local' };
 const policy = { policyId: 'ops-sum', objective: 'Add two lists', authorizedTools: ['math.sum'], maxCalls: 3, maxDurationMs: 60000 };
+
+// A principal the supervisor accepts. The status reader only reads; the
+// mandate's principal is checked when it is installed.
+function level5() { return { level: 5 }; }
+
+const mandateBody = (overrides = {}) => ({
+  mandateId: 'nightly-audit',
+  objective: 'Run the nightly audit unattended',
+  level: 4,
+  authorizedTools: ['math.sum'],
+  maxCycles: 5,
+  maxExecutions: 10,
+  maxDurationMs: 60000,
+  productionAccess: false,
+  externalTransactions: false,
+  ...overrides
+});
 
 function dir(t) {
   const d = mkdtempSync(join(tmpdir(), 'eternyx-autonomy-status-'));
@@ -19,13 +37,16 @@ function dir(t) {
 
 test('with nothing configured the snapshot reports every source unavailable', () => {
   const snapshot = measureAgentAutonomy({ env: {}, scope, clock: () => 1000 });
-  assert.equal(snapshot.schema, 'eternyx-agent-autonomy-status-v1');
+  assert.equal(snapshot.schema, 'eternyx-agent-autonomy-status-v2');
   assert.equal(snapshot.budgetOpen, false);
   assert.equal(snapshot.resumableRuns, null);
+  assert.equal(snapshot.resumableMandates, null);
   assert.equal(snapshot.policy.available, false);
   assert.match(snapshot.policy.reason, /ETERNYX_AGENT_POLICY_STORE is not set/);
   assert.equal(snapshot.journal.available, false);
   assert.equal(snapshot.ledger.available, false);
+  assert.equal(snapshot.supervisor.available, false);
+  assert.match(snapshot.supervisor.reason, /ETERNYX_AUTONOMY_SUPERVISOR_PATH is not set/);
 });
 
 test('an active policy with budget left reads as an open budget', (t) => {
@@ -100,4 +121,42 @@ test('a relative path is refused without touching disk', () => {
   const snapshot = measureAgentAutonomy({ env: { ETERNYX_AGENT_POLICY_STORE: 'relative.sqlite' }, scope });
   assert.equal(snapshot.policy.available, false);
   assert.match(snapshot.policy.reason, /not an absolute path/);
+});
+
+test('the supervisor section reports the active and resumable mandates', (t) => {
+  const d = dir(t);
+  const path = join(d, 'supervisor.sqlite');
+  const store = openAutonomySupervisor(path, { mode: 'local-rehearsal', scope });
+  // A suspended mandate is a resume candidate.
+  const first = store.install({ mandate: mandateBody(), principal: level5() });
+  store.approve({ id: first.id, reviewHash: first.reviewHash, confirmation: 'APPROVE ' + first.reviewHash });
+  store.suspend(first.id, 'operator pause');
+  // A priced mandate is active and reports its remaining money.
+  const second = store.install({ mandate: mandateBody({ mandateId: 'priced-audit', costPerExecutionMicro: 100, maxCostMicro: 500 }), principal: level5() });
+  store.approve({ id: second.id, reviewHash: second.reviewHash, confirmation: 'APPROVE ' + second.reviewHash });
+  store.close();
+
+  const snapshot = measureAgentAutonomy({ env: { ETERNYX_AUTONOMY_SUPERVISOR_PATH: path }, scope });
+  assert.equal(snapshot.supervisor.available, true);
+  assert.equal(snapshot.supervisor.mandates, 2);
+  assert.equal(snapshot.supervisor.verify, true);
+  assert.equal(snapshot.supervisor.active.id, second.id);
+  assert.equal(snapshot.supervisor.active.priced, true);
+  assert.equal(snapshot.supervisor.active.costRemainingMicro, 500);
+  assert.equal(snapshot.supervisor.byState.active, 1);
+  assert.equal(snapshot.supervisor.byState.suspended, 1);
+  assert.equal(snapshot.resumableMandates, 1);
+  assert.equal(snapshot.supervisor.resumable[0].id, first.id);
+  assert.equal(snapshot.supervisor.resumable[0].state, 'suspended');
+  assert.equal(snapshot.supervisor.resumable[0].reviewHash, first.reviewHash);
+});
+
+test('a configured supervisor path with no store is unavailable and is never created', (t) => {
+  const d = dir(t);
+  const missing = join(d, 'absent-supervisor.sqlite');
+  const snapshot = measureAgentAutonomy({ env: { ETERNYX_AUTONOMY_SUPERVISOR_PATH: missing }, scope });
+  assert.equal(snapshot.supervisor.available, false);
+  assert.match(snapshot.supervisor.reason, /no store exists/);
+  assert.equal(snapshot.resumableMandates, null);
+  assert.equal(existsSync(missing), false);
 });
