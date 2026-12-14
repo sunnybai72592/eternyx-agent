@@ -157,13 +157,44 @@ host carries both. The store is scope-bound: a file written for one
 actor/tenant refuses to open for another. `ETERNYX_AGENT_POLICY_PATH` and
 `ETERNYX_AGENT_POLICY_STORE` are mutually exclusive.
 
+## Measured in the authoritative ledger
+
+The durable store keeps its own `cost_micro` counter, but a count is not a
+ledger. When a priced policy is bound to the real cost ledger, the money
+ceiling is opened and **reserved** there at approval, every authorized call is
+**charged** there, and the mission is **closed** at completion, expiry or
+revocation — settling the spend and releasing the unused reservation. The
+store's counter and the ledger therefore agree, and the audited ledger is the
+record.
+
+```sh
+npm run policy:agent -- install  --store /private/policy.sqlite --cost-ledger /private/cost.sqlite --policy /private/policy.json
+npm run policy:agent -- approve  --store /private/policy.sqlite --cost-ledger /private/cost.sqlite --id <id> --review-hash <hash> --confirmation "APPROVE <hash>"
+npm run policy:agent -- status   --store /private/policy.sqlite --cost-ledger /private/cost.sqlite
+```
+
+or for a run:
+
+```sh
+ETERNYX_AGENT_POLICY_STORE=/private/policy.sqlite \
+ETERNYX_AGENT_COST_LEDGER=/private/cost.sqlite \
+ETERNYX_LOCAL_MODEL=1 ETERNYX_MODEL=<model> \
+npm run agent -- --json 'Add two lists'
+```
+
+The binding is optional and opt-in through a path, like every other store. An
+unpriced policy ignores it. If the ledger refuses at approval, the approval is
+reverted and recorded, so a policy is never active with an unbound budget.
+
+
 ## What this does not do
 
 - It does not give the agent a filesystem, a network or credentials. The tool
   surface is still the five deterministic local tools.
-- A priced policy bounds money by an operator-declared per-call price, not by
-  a live provider bill. The price is the operator's commitment; the
-  mission-path cost ledger still measures actual spend for reviewed missions.
+- A priced policy bounds money by an operator-declared per-call price. When
+  bound to the cost ledger, that spend is reserved, charged and settled in the
+  audited ledger; the price itself is still the operator's commitment rather
+  than a live provider bill read back per call.
 - The durable store survives a process restart on one host. Cross-host
   arbitration, leases and multi-cycle scheduling remain
   `src/autonomy-supervisor.mjs` and `src/mandate-ledger.mjs`, documented in

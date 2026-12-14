@@ -521,6 +521,29 @@ export async function acceptLocalRelease(){
    }
    pass('agent-policy-money-budget',t);
    t=start();{
+    // The money budget measured in the authoritative cost ledger. A priced
+    // policy reserves its ceiling in the ledger at approval, is charged per
+    // call, and settles the spend (releasing the remainder) when it stops.
+    const ledgerPath=join(dir,'agent-cost-ledger.sqlite');
+    const ledger=openCostLedger(ledgerPath);
+    const storePath=join(dir,'agent-policy-ledger.sqlite');
+    const store=openAgentPolicyStore(storePath,{mode:'local-rehearsal',scope:{actor:'local-operator',tenant:'local'},costLedger:ledger});
+    try{
+     const policy={policyId:'gate-ledger',objective:'Add two lists',authorizedTools:['math.sum'],maxCalls:10,maxDurationMs:60000,costPerCallMicro:400,maxCostMicro:2000};
+     const installed=store.install({policy});
+     store.approve({id:installed.id,reviewHash:installed.reviewHash,confirmation:'APPROVE '+installed.reviewHash});
+     const scope={actor:'local-operator',tenant:'local'};
+     assert.equal(ledger.missions(scope)[0].reservedMicro,2000);
+     assert.equal(store.authorize({id:'l1',name:'math.sum',arguments:{values:[1]}}).decision,'approved');
+     assert.equal(store.authorize({id:'l2',name:'math.sum',arguments:{values:[2]}}).decision,'approved');
+     assert.equal(ledger.missions(scope)[0].settledMicro,800);
+     store.revoke(installed.id);
+     assert.equal(ledger.missions(scope)[0].state,'settled');
+     assert.equal(ledger.totals(scope).spentMicro,800);
+    }finally{store.close();ledger.close();}
+   }
+   pass('agent-policy-cost-ledger-binding',t);
+   t=start();{
     // The cross-host lease. The durable scheduler can only see its own
     // process, so two hosts on two machines could both believe they own the
     // same queue. The gate proves the three rules that stop it: acquisition

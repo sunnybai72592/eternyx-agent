@@ -4,6 +4,7 @@ import { createOpenAICompatibleTransport } from './openai-compatible-transport.m
 import { createAgentAuthorizer } from './agent-authorization.mjs';
 import { createPolicyBoundAuthorizer, agentPolicyReviewHash } from './agent-policy.mjs';
 import { openAgentPolicyStore } from './agent-policy-store.mjs';
+import { openCostLedger } from './cost-ledger.mjs';
 import { createAgentLoop, runDigest } from './agent-loop.mjs';
 import { openAgentMissionLedger } from './agent-mission-ledger.mjs';
 import { createObjectiveVerifier, createToolEvidenceAdjudicator } from './objective-verifier.mjs';
@@ -90,12 +91,21 @@ async function main() {
   if (policyPath && policyStorePath) deny('AMBIGUOUS_AGENT_POLICY');
   if (policyStorePath) {
     if (!isAbsolute(policyStorePath) || policyStorePath.includes('\0')) deny('INVALID_POLICY_STORE_PATH');
+    // A priced policy may be bound to the authoritative cost ledger, so the
+    // money ceiling is charged and settled there rather than only counted.
+    const costLedgerPath = process.env.ETERNYX_AGENT_COST_LEDGER;
+    let costLedger = null;
+    if (costLedgerPath) {
+      if (!isAbsolute(costLedgerPath) || costLedgerPath.includes('\0')) deny('INVALID_COST_LEDGER_PATH');
+      costLedger = openCostLedger(costLedgerPath);
+    }
     policyStore = openAgentPolicyStore(policyStorePath, {
       mode: 'local-rehearsal',
       scope: {
         actor: process.env.ETERNYX_POLICY_SCOPE_ACTOR || 'local-operator',
         tenant: process.env.ETERNYX_POLICY_SCOPE_TENANT || 'local'
-      }
+      },
+      costLedger
     });
     const active = policyStore.active();
     if (!active) deny('AGENT_POLICY_NO_ACTIVE_POLICY');

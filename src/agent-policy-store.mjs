@@ -47,9 +47,11 @@ const POLICY_STATES = Object.freeze(['installed', 'active', 'revoked', 'expired'
 
 export const AGENT_POLICY_STORE_SCHEMA = 'eternyx-agent-policy-store-v1';
 
-export function openAgentPolicyStore(path, { mode = 'locked', scope, clock = Date.now } = {}) {
+export function openAgentPolicyStore(path, { mode = 'locked', scope, clock = Date.now, costLedger = null } = {}) {
   if (mode !== 'local-rehearsal') deny('POLICY_STORE_LOCKED');
   if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) deny('INVALID_POLICY_STORE_CONFIG');
+  if (costLedger !== null && (typeof costLedger.openMission !== 'function' || typeof costLedger.reserve !== 'function' ||
+      typeof costLedger.charge !== 'function' || typeof costLedger.closeMission !== 'function')) deny('INVALID_COST_LEDGER_BINDING');
   if (!exact(scope, ['actor', 'tenant']) || !label(scope.actor) || !label(scope.tenant)) deny('INVALID_POLICY_STORE_SCOPE');
   if (typeof clock !== 'function') deny('INVALID_POLICY_STORE_CLOCK');
   const owner = { actor: scope.actor, tenant: scope.tenant };
@@ -120,6 +122,35 @@ export function openAgentPolicyStore(path, { mode = 'locked', scope, clock = Dat
     return { seq, at: t, kind, entryHash };
   }
 
+  // The cost-ledger binding. When a cost ledger is supplied and the policy is
+  // priced, the policy's money ceiling is opened and reserved in the ledger at
+  // approval, every authorized call is charged there, and the mission is
+  // closed (settling the spend and releasing the remainder) at completion or
+  // revocation. The store's own `cost_micro` counter and the ledger therefore
+  // agree, and the ledger is the authoritative, audited record of the spend.
+  const missionIdFor = id => 'agent-policy-' + id;
+  function bindCostMission(row) {
+    if (costLedger === null) return;
+    const policy = JSON.parse(row.manifest).policy;
+    if (!(policy.costPerCallMicro > 0)) return;
+    const missionId = missionIdFor(row.id);
+    costLedger.openMission(owner, missionId, policy.maxCostMicro);
+    costLedger.reserve(owner, missionId, policy.maxCostMicro);
+  }
+  function chargeCostMission(row, policy) {
+    if (costLedger === null || !(policy.costPerCallMicro > 0)) return;
+    costLedger.charge(owner, missionIdFor(row.id), policy.costPerCallMicro);
+  }
+  // Each call is charged in the ledger as it happens, so the spend is already
+  // recorded there. Closing the mission therefore settles nothing new (0) and
+  // releases whatever reservation is left, which is exactly the unspent part
+  // of the money ceiling.
+  function settleCostMission(id, policy) {
+    if (costLedger === null || !(policy.costPerCallMicro > 0)) return;
+    try { costLedger.closeMission(owner, missionIdFor(id), 0); }
+    catch (e) { if (!/MISSION_NOT_OPEN/.test(e instanceof Error ? e.message : '')) throw e; }
+  }
+
   function view(row) {
     if (!row) return null;
     const manifest = JSON.parse(row.manifest);
@@ -154,6 +185,7 @@ export function openAgentPolicyStore(path, { mode = 'locked', scope, clock = Dat
     if (row && row.expires_at <= t) {
       db.prepare("UPDATE policies SET state='expired' WHERE id=?").run(row.id);
       appendEvent(row.id, 'expired', { reason: 'AGENT_POLICY_EXPIRED' });
+      settleCostMission(row.id, JSON.parse(row.manifest).policy);
     }
   }
 
@@ -181,7 +213,7 @@ export function openAgentPolicyStore(path, { mode = 'locked', scope, clock = Dat
   // typed confirmation bound to the derived review hash.
   function approve(request) {
     if (!exact(request, ['id', 'reviewHash', 'confirmation'])) deny('INVALID_POLICY_APPROVAL');
-    return tx(() => {
+    const approved = tx(() => {
       const t = now();
       const row = db.prepare('SELECT * FROM policies WHERE id=?').get(request.id);
       if (!row) deny('POLICY_STORE_UNKNOWN_POLICY');
@@ -197,8 +229,20 @@ export function openAgentPolicyStore(path, { mode = 'locked', scope, clock = Dat
       // that sat in review does not silently shorten the run.
       db.prepare("UPDATE policies SET state='active',expires_at=? WHERE id=?").run(t + body.policy.maxDurationMs, row.id);
       appendEvent(row.id, 'approved', { reviewHash: row.review_hash, expiresAt: t + body.policy.maxDurationMs });
-      return view(db.prepare('SELECT * FROM policies WHERE id=?').get(row.id));
+      return db.prepare('SELECT * FROM policies WHERE id=?').get(row.id);
     });
+    // Bind the money ceiling in the ledger after the approval is committed.
+    // If the ledger refuses (already open, insufficient capacity), revert the
+    // approval so the policy is not active with an unbound budget.
+    try { bindCostMission(approved); }
+    catch (e) {
+      tx(() => {
+        db.prepare("UPDATE policies SET state='installed' WHERE id=?").run(approved.id);
+        appendEvent(approved.id, 'approval_reverted', { reason: e instanceof Error ? e.message : 'COST_BINDING_FAILED' });
+      });
+      throw e;
+    }
+    return view(approved);
   }
 
   function active() {
@@ -220,15 +264,22 @@ export function openAgentPolicyStore(path, { mode = 'locked', scope, clock = Dat
   }
 
   function revoke(id) {
-    return tx(() => {
+    const revoked = tx(() => {
       const row = db.prepare('SELECT * FROM policies WHERE id=?').get(id);
       if (!row) deny('POLICY_STORE_UNKNOWN_POLICY');
-      if (row.state === 'revoked') return view(row);
+      if (row.state === 'revoked') return { row, changed: false };
       if (row.state !== 'active' && row.state !== 'installed') deny('POLICY_STORE_POLICY_INACTIVE');
       db.prepare("UPDATE policies SET state='revoked' WHERE id=?").run(id);
       appendEvent(id, 'revoked', { reason: 'OPERATOR_REVOCATION' });
-      return view(db.prepare('SELECT * FROM policies WHERE id=?').get(id));
+      return { row: db.prepare('SELECT * FROM policies WHERE id=?').get(id), changed: true };
     });
+    // A revoked priced policy settles its ledger mission: the spend so far is
+    // recorded and the rest of the reservation is released.
+    if (revoked.changed) {
+      const policy = JSON.parse(revoked.row.manifest).policy;
+      settleCostMission(revoked.row.id, policy);
+    }
+    return view(revoked.row);
   }
 
   function status() {
@@ -288,9 +339,19 @@ export function openAgentPolicyStore(path, { mode = 'locked', scope, clock = Dat
     try { authorization = sentinel.consume(sentinelScope, grant.grantId, mission); }
     catch (e) { return denied(e instanceof Error ? e.message : 'AUTHORIZATION_FAILED'); }
 
+    // Charge the money in the authoritative ledger before the counter is
+    // spent. If the ledger refuses, the call is denied and the counter is
+    // untouched: the run does less work than approved, never more.
+    if (priced) {
+      try { chargeCostMission({ id: current.id }, current); }
+      catch (e) { return denied(e instanceof Error ? e.message : 'COST_LEDGER_UNAVAILABLE'); }
+    }
+
     // Spend the budget after the grant is consumed. A failure here means the
     // grant is gone and the budget is not spent, which can only make the run
     // do less work than approved.
+    let finalState = 'active';
+    let finalCost = 0;
     try {
       tx(() => {
         const row = db.prepare('SELECT * FROM policies WHERE id=?').get(current.id);
@@ -302,6 +363,8 @@ export function openAgentPolicyStore(path, { mode = 'locked', scope, clock = Dat
         const callsLeft = current.maxCalls - calls;
         const costLeft = current.maxCostMicro - costMicro;
         const state = calls >= current.maxCalls || (priced && costLeft < current.costPerCallMicro) ? 'completed' : 'active';
+        finalState = state;
+        finalCost = costMicro;
         db.prepare('UPDATE policies SET calls=?,grants=grants+1,cost_micro=?,state=? WHERE id=?').run(calls, costMicro, state, current.id);
         appendEvent(current.id, 'call', { tool: call.name, callId: call.id, calls, remaining: Math.max(0, callsLeft), costMicro, costRemainingMicro: Math.max(0, costLeft) });
         if (state === 'completed') appendEvent(current.id, 'completed', { reason: calls >= current.maxCalls ? 'CALL_BUDGET_EXHAUSTED' : 'COST_BUDGET_EXHAUSTED' });
@@ -309,6 +372,9 @@ export function openAgentPolicyStore(path, { mode = 'locked', scope, clock = Dat
     } catch (e) {
       return denied(e instanceof Error ? e.message : 'POLICY_STORE_UNAVAILABLE');
     }
+    // A policy that just completed has spent its last call; settle the ledger
+    // mission so the unused reservation is released and the spend recorded.
+    if (finalState === 'completed') settleCostMission(current.id, current);
 
     return Object.freeze({
       decision: 'approved',

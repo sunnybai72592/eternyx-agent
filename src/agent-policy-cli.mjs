@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { agentPolicyReviewHash, createPolicyBoundAuthorizer, normalizeAgentPolicy } from './agent-policy.mjs';
 import { openAgentPolicyStore } from './agent-policy-store.mjs';
+import { openCostLedger } from './cost-ledger.mjs';
 
 // Operator tooling for reviewed agent policies.
 //
@@ -34,12 +35,22 @@ function readPolicy(path) {
 
 function openStore(options) {
   if (!options.store) deny('INVALID_POLICY_STORE_PATH');
+  // A priced policy may be bound to the authoritative cost ledger so the
+  // money ceiling is opened, charged and settled there rather than only
+  // counted. The binding is opt-in through a path, like every other store.
+  const ledgerPath = options['cost-ledger'] || process.env.ETERNYX_POLICY_COST_LEDGER || null;
+  let costLedger = null;
+  if (ledgerPath) {
+    if (!isAbsolute(ledgerPath) || ledgerPath.includes('\0')) deny('INVALID_COST_LEDGER_PATH');
+    costLedger = openCostLedger(ledgerPath);
+  }
   return openAgentPolicyStore(options.store, {
     mode: 'local-rehearsal',
     scope: {
       actor: process.env.ETERNYX_POLICY_SCOPE_ACTOR || 'local-operator',
       tenant: process.env.ETERNYX_POLICY_SCOPE_TENANT || 'local'
-    }
+    },
+    costLedger
   });
 }
 

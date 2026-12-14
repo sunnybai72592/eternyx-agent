@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { openAgentPolicyStore } from '../src/agent-policy-store.mjs';
 import { openAgentMissionLedger } from '../src/agent-mission-ledger.mjs';
+import { openCostLedger } from '../src/cost-ledger.mjs';
 import { createAgentLoop } from '../src/agent-loop.mjs';
 
 const scope = { actor: 'local-operator', tenant: 'local' };
@@ -206,4 +207,56 @@ test('a v1 policy store is migrated to v2 without losing the call budget', (t) =
   assert.equal(migrated.verify().valid, true);
   const installed = migrated.install({ policy: policy() });
   assert.equal(installed.costMicro, 0);
+});
+
+test('a priced policy charges the authoritative cost ledger and settles on revoke', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'eternyx-policy-cost-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ledger = openCostLedger(join(dir, 'cost.sqlite'));
+  t.after(() => ledger.close());
+  const store = openAgentPolicyStore(join(dir, 'policy.sqlite'), { mode: 'local-rehearsal', scope, costLedger: ledger });
+  t.after(() => store.close());
+
+  const installed = store.install({ policy: policy({ maxCalls: 10, costPerCallMicro: 400, maxCostMicro: 2000 }) });
+  store.approve({ id: installed.id, reviewHash: installed.reviewHash, confirmation: 'APPROVE ' + installed.reviewHash });
+
+  // Approval opens and reserves the whole money ceiling in the ledger.
+  let missions = ledger.missions(scope);
+  assert.equal(missions.length, 1);
+  assert.equal(missions[0].reservedMicro, 2000);
+  assert.equal(missions[0].settledMicro, 0);
+
+  // Each authorized call is charged in the ledger.
+  assert.equal(store.authorize(call('a')).decision, 'approved');
+  assert.equal(store.authorize(call('b')).decision, 'approved');
+  missions = ledger.missions(scope);
+  assert.equal(missions[0].settledMicro, 800);
+  assert.equal(missions[0].reservedMicro, 1200);
+
+  // Revocation settles the spend and releases the rest.
+  store.revoke(installed.id);
+  missions = ledger.missions(scope);
+  assert.equal(missions[0].state, 'settled');
+  assert.equal(missions[0].settledMicro, 800);
+  assert.equal(missions[0].reservedMicro, 0);
+  assert.equal(ledger.totals(scope).spentMicro, 800);
+});
+
+test('a priced policy completes and settles the ledger when the money runs out', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'eternyx-policy-cost2-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const ledger = openCostLedger(join(dir, 'cost.sqlite'));
+  t.after(() => ledger.close());
+  const store = openAgentPolicyStore(join(dir, 'policy.sqlite'), { mode: 'local-rehearsal', scope, costLedger: ledger });
+  t.after(() => store.close());
+
+  const installed = store.install({ policy: policy({ maxCalls: 10, costPerCallMicro: 600, maxCostMicro: 1000 }) });
+  store.approve({ id: installed.id, reviewHash: installed.reviewHash, confirmation: 'APPROVE ' + installed.reviewHash });
+  assert.equal(store.authorize(call('a')).decision, 'approved');
+  // 400 left but a call costs 600, so the policy completes and the ledger is
+  // settled at 600 with the unused 400 released.
+  const missions = ledger.missions(scope);
+  assert.equal(missions[0].state, 'settled');
+  assert.equal(missions[0].settledMicro, 600);
+  assert.equal(missions[0].reservedMicro, 0);
 });
