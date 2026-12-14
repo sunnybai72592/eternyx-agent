@@ -45,7 +45,7 @@ node src/mandate-host-acceptance-cli.mjs catalog
 ## Evidence
 
 - `src/mandate-host-acceptance.mjs` — 10 stages, all passing. It measures the joins, not the parts: the approved mandate lands in the ledger with the same manifest hash; acquiring a slot returns a fence; every action is reserved under the fence before it runs and settled after; a second host holding its own slot is refused the same work with `DUPLICATE_ACTION`; a fenced-out host is refused with `FENCE_STALE`; a suspension releases the slot and escalates with `TOOL_NOT_AUTHORIZED`; an unknown outcome stays reserved, escalates as `ACTION_UNCERTAIN` and is still not retried; all three chains verify; the host refuses to run without a slot.
-- `test/mandate-host.test.mjs` — 12 tests, all passing.
+- `test/mandate-host.test.mjs` — 14 tests, all passing.
 - Release gate leg `the-supervisor-the-ledger-and-the-escalation-surface-are-one-system-when-a-mandate-runs`.
 
 ## What this does not close
@@ -53,7 +53,7 @@ node src/mandate-host-acceptance-cli.mjs catalog
 - **Three SQLite files in one process.** The two hosts in the acceptance are two instances on one machine, so a network partition is still not exercised.
 - **The host id is a label, not an authenticated principal.** A host that can name itself can register itself. What excludes a second claimant is the exclusivity of the slot, not the honesty of the name.
 - **No external channel is contacted.** The escalation transport is a local outbox and the evidence says so.
-- **A resolved escalation does not resume anything.** The supervisor cannot resume a suspended mandate, so the escalation is a record of a human decision and not a trigger for one. Resuming is the next thing to build.
+- **A resumed mandate trusts the operator key and the local ledger.** `resume` refuses without a resolved escalation and refuses while any action's outcome is unknown, then re-acquires a slot under a new fence. It is bounded and it grants no new budget, but it does not itself prove the operator is who the key says, and it treats the local ledger as the whole truth.
 - **The work-item action kind is coarse.** Everything the host runs is reserved as `execute`. A host that needs to distinguish a read from an external transaction uses the ledger directly.
 - **The scheduler, the source and the executor are injected.** The host joins the three systems around them; it does not decide what the work is.
 - **No model was called** (`modelCalls: 0`), and **no hosted candidate was run** (`hostedVerified: false`).

@@ -1654,9 +1654,7 @@ authenticated principal; the work-item action kind is coarse, so every
 action the host takes is reserved as an execution; the scheduler, the source
 and the executor are injected, so the host joins the three systems around
 them and does not decide what the work is; no external channel is contacted;
-and a resolved escalation still does not resume anything, because the
-supervisor cannot resume a suspended mandate — that is the next thing to
-build.
+and a resolved escalation does not itself resume a mandate — resume is a separate reviewed step, measured in its own section below.
 ### A suspended mandate resumes only on a human decision
 
 The escalation built earlier was a record of a human decision and not a trigger

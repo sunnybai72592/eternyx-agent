@@ -19,9 +19,10 @@
 // process, so the two "hosts" here are two instances on one machine and a
 // network partition is not exercised. The host id is a label and not an
 // authenticated principal. No external channel is contacted: the
-// escalation transport is a local outbox. A resolved escalation does not
-// resume a suspended mandate, because the supervisor cannot resume one.
-// And no model was called.
+// escalation transport is a local outbox. This acceptance does not exercise
+// resume; the resume path (a resolved escalation, no uncertain action left
+// behind, no new budget and a new fence) is measured separately by
+// `src/resume-acceptance.mjs`. And no model was called.
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

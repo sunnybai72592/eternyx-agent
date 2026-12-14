@@ -44,10 +44,10 @@ import { openMandateEscalationBridge } from './mandate-escalation.mjs';
 // surface are three SQLite files on one host, so the "two hosts" here are
 // two instances in one process and a network partition is still not
 // exercised. The host id is a label and not an authenticated principal. No
-// external channel is contacted: the escalation transport is a local
-// outbox. The supervisor is still not yet able to *resume* a suspended
-// mandate on a resolution, so the escalation is a record of a decision and
-// not a trigger for one. And no model was called.
+// external channel is contacted: the escalation transport is a local outbox.
+// Resume is gated on a resolved escalation and on nothing uncertain being
+// left behind, but it trusts the operator key and the local ledger to be the
+// whole truth. And no model was called.
 const deny = code => { throw Error(code); };
 const sha = value => createHash('sha256').update(value).digest('hex');
 

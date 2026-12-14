@@ -5,11 +5,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openMandateHost } from '../src/mandate-host.mjs';
+import { openEscalationSurface } from '../src/escalation-surface.mjs';
 import { runMandateHostAcceptance, acceptMandateHostEndToEnd } from '../src/mandate-host-acceptance.mjs';
 import { CONTINUOUS_LEVELS } from '../src/autonomy-supervisor.mjs';
 
 const sha = value => createHash('sha256').update(value).digest('hex');
 const scope = { actor: 'host-operator', tenant: 'local' };
+const OPERATOR_KEY = 'operator-key-for-the-mandate-host-test-0001';
 
 async function withHost(fn, { hostId = 'host-a', maxSlots = 1, sharedLedgerPath = null } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'eternyx-host-test-'));
@@ -186,6 +188,65 @@ test('the host refuses to run without a slot', async () => {
     let refusal = null;
     try { await host.cycle(fixture([])); } catch (e) { refusal = e instanceof Error ? e.message : String(e); }
     assert.equal(refusal, 'HOST_NO_GRANT');
+  });
+});
+
+// Suspend a mandate by running a tool it does not authorize, and return the
+// escalation it raised.
+async function suspendedEscalation(host) {
+  approve(host, 'mandate-suspend');
+  host.acquire();
+  const result = await host.cycle(fixture([{ id: 'item-1', store: 's', reviewHash: sha('r1'), tool: 'writer' }]));
+  assert.equal(result.suspended, true);
+  return host.surface.list()[0];
+}
+
+// Resolve an escalation with the operator key through a second handle, which
+// is the only handle that holds the key.
+function resolveEscalation(host, escalationId) {
+  const operator = openEscalationSurface(host.escalationPath, {
+    mode: 'local-rehearsal', scope, clock: () => 1700000000000, operatorKey: OPERATOR_KEY
+  });
+  try {
+    return operator.resolve({ id: escalationId, decision: 'release', by: 'operator-1', note: 'the cause was found', operatorKey: OPERATOR_KEY });
+  } finally { operator.close(); }
+}
+
+test('a suspended mandate resumes only on a resolved escalation, under a new fence', async () => {
+  await withHost(async host => {
+    const escalation = await suspendedEscalation(host);
+    // No human decision yet: the host refuses to restart the mandate.
+    await assert.rejects(() => host.resume({ escalationId: escalation.id, operatorKey: OPERATOR_KEY, note: 'carry on' }), /HOST_ESCALATION_NOT_RESOLVED/);
+    assert.equal(host.supervisor.list().find(m => m.state === 'suspended') !== undefined, true);
+    resolveEscalation(host, escalation.id);
+    const resumed = await host.resume({ escalationId: escalation.id, operatorKey: OPERATOR_KEY, note: 'the cause was found' });
+    assert.equal(resumed.state, 'active');
+    assert.ok(Number.isSafeInteger(resumed.fence));
+    assert.equal(host.currentFence(), resumed.fence);
+    assert.equal(host.supervisor.active().id, resumed.mandateId);
+  });
+});
+
+test('a resume with an uncertain action is refused until the action is resolved', async () => {
+  await withHost(async host => {
+    approve(host, 'mandate-uncertain');
+    const grant = host.acquire();
+    // An external action whose outcome is never known, left reserved.
+    const reserved = host.ledger.reserveAction({
+      mandateId: grant.mandateId, hostId: 'host-a', fence: grant.fence,
+      kind: 'external', target: 'https://example.invalid/charge', bodyHash: sha('b')
+    });
+    assert.equal(reserved.reserved, true);
+    const result = await host.cycle(fixture([{ id: 'item-1', store: 's', reviewHash: sha('r1'), tool: 'writer' }]));
+    assert.equal(result.suspended, true);
+    const escalation = host.surface.list()[0];
+    resolveEscalation(host, escalation.id);
+    await assert.rejects(() => host.resume({ escalationId: escalation.id, operatorKey: OPERATOR_KEY, note: 'carry on' }), /HOST_UNCERTAIN_ACTION_UNRESOLVED/);
+    // Once a human resolves the uncertain action, the resume succeeds.
+    host.ledger.resolveAction({ actionKey: reserved.action.actionKey, decision: 'abandoned', resolutionHash: sha('resolved') });
+    const resumed = await host.resume({ escalationId: escalation.id, operatorKey: OPERATOR_KEY, note: 'the action was abandoned' });
+    assert.equal(resumed.state, 'active');
+    assert.equal(host.ledger.actions(grant.mandateId).filter(a => a.state === 'reserved').length, 0);
   });
 });
 

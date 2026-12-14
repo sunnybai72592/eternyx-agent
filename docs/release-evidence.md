@@ -1116,8 +1116,8 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   partition is still not exercised; the host id is a label and not an
   authenticated principal; the work-item action kind is coarse; the
   scheduler, the source and the executor are injected; no external channel
-  is contacted; and a resolved escalation does not resume anything, because
-  the supervisor cannot resume a suspended mandate.
+  is contacted; and, at this slice, a resolved escalation does not yet resume
+  anything (slice 4 adds the reviewed resume path).
 - **Phase AF slice 4 — the safe unattended resume.** The escalation built in
   slice 2 was a record of a human decision and not a trigger for one: a human
   could resolve it and the mandate would still stay suspended. `src/mandate-host.mjs`
