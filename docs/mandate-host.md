@@ -40,18 +40,20 @@ The same is true of a refused cycle: the reason is mapped to an escalation when 
 npm run accept:mandate-host
 node src/mandate-host-acceptance-cli.mjs run
 node src/mandate-host-acceptance-cli.mjs catalog
+npm run autonomy:partition        # two host processes, a remote authority, a real cut
 ```
 
 ## Evidence
 
 - `src/mandate-host-acceptance.mjs` — 10 stages, all passing. It measures the joins, not the parts: the approved mandate lands in the ledger with the same manifest hash; acquiring a slot returns a fence; every action is reserved under the fence before it runs and settled after; a second host holding its own slot is refused the same work with `DUPLICATE_ACTION`; a fenced-out host is refused with `FENCE_STALE`; a suspension releases the slot and escalates with `TOOL_NOT_AUTHORIZED`; an unknown outcome stays reserved, escalates as `ACTION_UNCERTAIN` and is still not retried; all three chains verify; the host refuses to run without a slot.
 - `test/mandate-host.test.mjs` — 14 tests, all passing.
-- Release gate leg `the-supervisor-the-ledger-and-the-escalation-surface-are-one-system-when-a-mandate-runs`.
+- `src/mandate-partition-drill.mjs` — two host processes, two proxies, one mandate authority, one severed link and one duplicate-action phase, all passing. Each host presents a signed principal and the authority refuses an anonymous caller, another host's identity and a role without the execution capability. It is honest that the two hosts are two processes on one machine and that the link is plaintext.
+- Release gate legs `the-supervisor-the-ledger-and-the-escalation-surface-are-one-system-when-a-mandate-runs` and `the-mandate-arbitrates-across-two-host-processes-and-a-real-partition`.
 
 ## What this does not close
 
-- **Three SQLite files in one process.** The two hosts in the acceptance are two instances on one machine, so a network partition is still not exercised.
-- **The host id is a label, not an authenticated principal.** A host that can name itself can register itself. What excludes a second claimant is the exclusivity of the slot, not the honesty of the name.
+- **The acceptance runs in one process.** The two hosts in `src/mandate-host-acceptance.mjs` are two instances in one process and it does not cut a link. The host's ledger is injectable, so the same host code can run against `src/mandate-authority-client.mjs`; `src/mandate-partition-drill.mjs` runs two host processes through separate proxies against that authority and cuts one link for real. The supervisor store and the escalation surface are still local SQLite files, and the authority is one process on loopback, not a hosted or replicated database.
+- **The host id is an authenticated principal only when it is given one.** In the acceptance the hosts are one process and the ledger is local, so the id is a label there. In `src/mandate-partition-drill.mjs` each host process presents a signed principal (`src/principal.mjs`), the authority verifies it against an operator key, and a host-scoped call may only name its own subject; a caller with no token or with another host's token is refused. The socket is still plaintext loopback with no TLS, so the client cannot authenticate the authority in return and a token read off the link can be replayed.
 - **No external channel is contacted.** The escalation transport is a local outbox and the evidence says so.
 - **A resumed mandate trusts the operator key and the local ledger.** `resume` refuses without a resolved escalation and refuses while any action's outcome is unknown, then re-acquires a slot under a new fence. It is bounded and it grants no new budget, but it does not itself prove the operator is who the key says, and it treats the local ledger as the whole truth.
 - **The work-item action kind is coarse.** Everything the host runs is reserved as `execute`. A host that needs to distinguish a read from an external transaction uses the ledger directly.

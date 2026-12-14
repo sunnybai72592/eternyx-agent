@@ -47,6 +47,7 @@ import {openOperatorIdentity} from './operator-identity.mjs';
 import {createAuditSinkTransport,createAuditSinkScreener,DEFAULT_AUDIT_SINK_ENDPOINT,DEFAULT_AUDIT_SINK_HOSTS} from './audit-sink.mjs';
 import {openAuditExporter} from './audit-export.mjs';
 import {runNetworkPartitionDrill} from './network-partition-drill.mjs';
+import {runMandatePartitionDrill} from './mandate-partition-drill.mjs';
 import {runHostedSuite} from './hosted-suite-drill.mjs';
 import {runHostedPoolDrill} from './hosted-pool-drill.mjs';
 import {runHostedApiIsolationDrill} from './hosted-api-isolation-drill.mjs';
@@ -3940,6 +3941,51 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      assert.ok(report.checks.every(check=>check.ok===true));
      networkPartitionExercised=true;
      pass('a-real-network-partition-fails-over-to-a-higher-fence',t);
+    }
+
+     // The cross-host mandate partition drill.
+     //
+     // The lease drill cuts a link to a plain lease. This leg cuts a link to
+     // the mandate authority: two host processes reach it through two proxies,
+     // the cut-off host loses its slot to a higher fence, and it is refused
+     // when its link returns. A second phase proves the duplicate-action rule
+     // across two live hosts. Each host is a signed principal, and a caller
+     // without a token, with another host's token, or without the execution
+     // capability is refused before the ledger is consulted. It is honest that
+     // this is one machine and not two, and that the link is plaintext.
+    {
+     let t=start();
+     const drillSource=readFileSync(join(root,'src','mandate-partition-drill.mjs'),'utf8');
+     assert.match(drillSource,/What this does not close/);
+     const drillDoc=readFileSync(join(root,'docs','mandate-partition.md'),'utf8');
+     assert.match(drillDoc,/What this does not close/);
+     const authoritySource=readFileSync(join(root,'src','mandate-authority.mjs'),'utf8');
+     assert.match(authoritySource,/AUTHORITY_UNAUTHENTICATED/);
+     assert.match(authoritySource,/AUTHORITY_HOST_MISMATCH/);
+     const report=await runMandatePartitionDrill({ttlMs:1000});
+     assert.equal(report.passed,true);
+     assert.equal(report.mandateNetworkPartitionExercised,true);
+     assert.equal(report.duplicateActionPreventedAcrossHosts,true);
+     // The honest flags are part of the leg, not a comment beside it.
+     assert.equal(report.twoMachines,false);
+     assert.equal(report.realRemoteHost,false);
+     assert.equal(report.hostedDatabase,false);
+     assert.equal(report.authenticatedPrincipal,true);
+     assert.equal(report.authorityAuthenticated,true);
+     assert.equal(report.transportEncrypted,false);
+     assert.equal(report.clientVerifiesAuthority,false);
+     assert.equal(report.observed.authentication.rejectedWithoutToken,true);
+     assert.equal(report.observed.authentication.rejectedCrossHost,true);
+     assert.equal(report.observed.authentication.rejectedWithoutCapability,true);
+     assert.equal(report.observed.exclusion.hostA.releasedAfterSever,false);
+     assert.equal(report.observed.exclusion.hostA.reservedAfterSever,false);
+     assert.equal(report.observed.exclusion.hostB.takeover,true);
+     assert.ok(report.observed.exclusion.hostB.fence>report.observed.exclusion.hostA.fence);
+     assert.equal(report.observed.exclusion.chainValid,true);
+     assert.equal(report.observed.duplicateAction.duplicateRefused,true);
+     assert.equal(report.observed.duplicateAction.actions,1);
+     assert.ok(report.checks.every(check=>check.ok===true));
+     pass('the-mandate-arbitrates-across-two-host-processes-and-a-real-partition',t);
     }
      // The hosted suite.
      //

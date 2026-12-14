@@ -147,7 +147,7 @@ L3 delegation existed. L4 and L5 existed as limits and gates in `src/principal.m
 
 The documented detail is in `docs/continuous-autonomy.md`. The release gates record the checks as `continuous-autonomy-mandate-and-unattended-cycle` and `autonomy-mandate-money-budget`, and `src/autonomy-supervisor-cli.mjs` lets an operator install and approve a mandate, bind it to the cost ledger, resume a suspended mandate through a reviewed confirmation, and read the event chain.
 
-What this does not close: the work is still local, single-host and deterministic, so a mandate is not a distributed workforce; the supervisor bounds money only when a priced mandate is bound to the cost ledger, and otherwise counts its own spend without the shared ledger's money trail; there is no anomaly or drift detection and the only escalation is "suspend and wait"; a suspended mandate is resumed only through a typed, reasoned, bounded confirmation, but that resume does not itself decide whether an interrupted action is safe to re-run — that check belongs to the component holding both records; and the whole surface runs against local SQLite with the same durability and trust-anchor limits as the rest of the local runtime.
+What this does not close: the work is still local and deterministic, and the supervisor store is one SQLite file shared by the processes on one machine rather than replicated, so a mandate is not a distributed workforce (the arbitration across two host processes and a severed link is exercised by `src/mandate-partition-drill.mjs`, below); the supervisor bounds money only when a priced mandate is bound to the cost ledger, and otherwise counts its own spend without the shared ledger's money trail; there is no anomaly or drift detection, and the supervisor itself only suspends; the escalation surface (`src/escalation-surface.mjs`) is what carries that suspension to a human, and a real external channel exists in `src/channel-delivery.mjs` but is not contacted by default; a suspended mandate is resumed only through a typed, reasoned, bounded confirmation, but that resume does not itself decide whether an interrupted action is safe to re-run — that check belongs to the component holding both records; and the whole surface runs against local SQLite with the same durability and trust-anchor limits as the rest of the local runtime.
 
 ## Eleventh gap addressed after this review
 
@@ -1561,9 +1561,14 @@ ledger and one of them paused past its grant. Evidence:
 
 What this does not close: the ledger is one file on one host, so two real
 machines still cannot share it, and the two "hosts" in the acceptance are
-two callers on one machine; the host identity is a label the caller supplies
-and is not an authenticated principal, so what excludes a second claimant is
-the exclusivity of the slot rather than the honesty of the name; a grant is a
+two callers on one machine (the two-process partition drill later in this
+record exercises a real link cut against a remote authority, but that
+authority is still one process on loopback and not a machine on another
+network); the ledger takes a host id as a label the caller supplies, and the
+acceptance here does not authenticate it, so what excludes a second claimant is
+the exclusivity of the slot rather than the honesty of the name (the partition
+drill below puts the same ledger behind an authority that requires a signed
+principal); a grant is a
 promise about a slot and not a proof of life, so liveness is decided by
 expiry and an alive but slow host loses its grant anyway; the ledger
 arbitrates mandates and does not run the work, so it says who may run a
@@ -1647,14 +1652,52 @@ ten stages, all passing. Evidence: `supervisorLedgerEscalationJoined: true`,
 `hostedVerified: false`, `modelCalls: 0`. The release gate records it as
 `the-supervisor-the-ledger-and-the-escalation-surface-are-one-system-when-a-mandate-runs`.
 
-What this does not close: the three stores are three SQLite files in one
-process, so the two hosts are two instances on one machine and a network
-partition is still not exercised; the host id is a label and not an
-authenticated principal; the work-item action kind is coarse, so every
+What this does not close: the acceptance's two hosts are two instances in
+one process and it does not cut a link; because it uses a local ledger the
+host id there is a label and not an authenticated principal (the partition
+drill below runs the host behind an authority that requires a signed
+principal); the work-item action kind is coarse, so every
 action the host takes is reserved as an execution; the scheduler, the source
 and the executor are injected, so the host joins the three systems around
 them and does not decide what the work is; no external channel is contacted;
-and a resolved escalation does not itself resume a mandate — resume is a separate reviewed step, measured in its own section below.
+and a resolved escalation does not itself resume a mandate — resume is a separate reviewed step, measured in its own section below. The real
+partition is exercised separately: `src/mandate-partition-drill.mjs` runs two
+host processes through two proxies against `src/mandate-authority.mjs` and
+cuts one link for real.
+
+### Cross-host arbitration over a real link
+
+The mandate host takes its ledger as an injected dependency, so the same host
+code runs against a local file or a remote authority. `src/mandate-authority.mjs`
+is the mandate ledger behind one HTTP surface on its own TCP port, adding no
+arbitration rules of its own; `src/mandate-authority-client.mjs` gives a host
+that surface over a socket, where a transport failure is
+`MANDATE_AUTHORITY_UNREACHABLE` and a ledger refusal keeps the ledger's own
+code. Every caller is a signed principal from `src/principal.mjs`: the
+authority verifies the HMAC token against an operator key it holds only the
+verification side of, the host id is the principal's subject, a host-scoped
+call may only name its own subject, and a caller with no token, another
+host's token, the wrong tenant or a role without `mission.execute` is refused
+before the ledger runs. `src/mandate-partition-drill.mjs` runs two host
+processes through two proxies against one authority, sharing one supervisor
+store so they arbitrate the same approved mandate. Host A takes the only slot
+under fence 1 and its proxy is severed; it cannot release or reserve; the grant
+expires; host B takes the slot under a strictly higher fence; host A's link
+returns and it is still refused with `GRANT_DENIED`; host B runs one real cycle
+through the authority; and the chain verifies. A second phase proves
+`DUPLICATE_ACTION` across two live hosts holding two slots. The release gate
+records it as
+`the-mandate-arbitrates-across-two-host-processes-and-a-real-partition`, and
+`npm run autonomy:partition` is the operator entry point. What this does not
+close: the authority is one process on one machine, so "another host" is
+another process on loopback and not another machine; the signed principal
+authenticates the caller, but the socket is plaintext loopback with no TLS and
+no server certificate, so the client cannot authenticate the authority in
+return and a token read off the link can be replayed; a host token is a bearer
+credential in its process environment; the clock is one clock, so clock skew is
+not exercised; the proxy models a clean cut and not packet loss or a half-open
+link; the supervisor store is shared, not replicated; and the authority is not
+a hosted database.
 ### A suspended mandate resumes only on a human decision
 
 The escalation built earlier was a record of a human decision and not a trigger
@@ -1702,11 +1745,13 @@ What this does not close: the resume is still an explicit call, so nothing
 watches for a resolved escalation and starts the mandate by itself — this makes
 unattended operation possible and does not yet make it automatic; the operator
 key is a single shared secret with no per-operator identity, no rotation and no
-revocation, so it authenticates a capability rather than a person; the three
-stores are three SQLite files in one process, so the host id is still a label
-and a network partition is still not exercised; the budget of a mandate is a
-count and an expiry and not a rate or a cost ceiling; and no model was called
-and no hosted candidate was run.
+revocation, so it authenticates a capability rather than a person; the
+supervisor and escalation stores are local SQLite files and the resume path
+itself is not run across a severed link, though the mandate arbitration's
+partition is now exercised by the two-process drill above; the budget of a
+mandate is a count and an expiry, plus a cost ceiling for a priced mandate
+bound to the cost ledger, and not a rate; and no model was called and no hosted
+candidate was run.
 ### The mandate states what it will do before it does it
 
 Phase AG is the phase where this becomes a platform rather than a library. It

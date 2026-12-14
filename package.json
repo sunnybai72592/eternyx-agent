@@ -15,6 +15,7 @@
     "channel:probe": "node src/channel-delivery-cli.mjs --live",
     "audit:probe": "node src/audit-sink-cli.mjs --live",
     "partition:drill": "node src/network-partition-cli.mjs",
+    "autonomy:partition": "node src/mandate-partition-cli.mjs",
     "hosted:suite": "node src/hosted-suite-cli.mjs",
     "hosted:suite:canonical": "node src/hosted-suite-cli.mjs --canonical",
     "tenant:isolation": "node src/hosted-tenant-isolation-cli.mjs",

@@ -1111,13 +1111,13 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   `authenticatedHostIdentity: false`, `externalChannelContacted: false`,
   `hostedVerified: false`, `modelCalls: 0`. The release gate records it as
   `the-supervisor-the-ledger-and-the-escalation-surface-are-one-system-when-a-mandate-runs`.
-  What this does not close: the three stores are three SQLite files in one
-  process, so the two hosts are two instances on one machine and a network
-  partition is still not exercised; the host id is a label and not an
+  What this does not close: the acceptance's two hosts are two instances in
+  one process and it does not cut a link; the host id is a label and not an
   authenticated principal; the work-item action kind is coarse; the
   scheduler, the source and the executor are injected; no external channel
   is contacted; and, at this slice, a resolved escalation does not yet resume
-  anything (slice 4 adds the reviewed resume path).
+  anything (slice 4 adds the reviewed resume path). Slice 5 adds the real
+  two-process partition drill against a remote mandate authority.
 - **Phase AF slice 4 — the safe unattended resume.** The escalation built in
   slice 2 was a record of a human decision and not a trigger for one: a human
   could resolve it and the mandate would still stay suspended. `src/mandate-host.mjs`
@@ -1147,10 +1147,52 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   What this does not close: the resume is still an explicit call, so nothing
   watches for a resolved escalation and starts the mandate by itself; the
   operator key is a single shared secret with no per-operator identity, no
-  rotation and no revocation; the three stores are three SQLite files in one
-  process, so the host id is still a label and a network partition is still not
-  exercised; a mandate's budget is a count and an expiry and not a rate or a
-  cost ceiling; and no model was called and no hosted candidate was run.
+  rotation and no revocation; the supervisor and escalation stores are still
+  local SQLite files and the resume path itself is not run across a severed
+  link, though the mandate arbitration's partition is exercised by slice 5;
+  a mandate's budget is a count and an expiry, plus a cost ceiling for a
+  priced mandate bound to the cost ledger, and not a rate; and no model was
+  called and no hosted candidate was run.
+- **Phase AF slice 5 — cross-host mandate arbitration over a real link.**
+  Every earlier proof that two hosts cannot both run a mandate was two callers
+  in one process against one SQLite file. That proves the arbitration and it
+  does not prove what a host does when the link to the arbiter is gone.
+  `src/mandate-authority.mjs` puts the mandate ledger behind one HTTP surface
+  on its own TCP port, adding no rules of its own; `src/mandate-authority-client.mjs`
+  gives a host that surface over a socket, where a transport failure becomes
+  `MANDATE_AUTHORITY_UNREACHABLE` and a ledger refusal keeps the ledger's own
+  code; and `src/mandate-host.mjs` now takes its ledger as an injected
+  dependency, so the same host code runs against a local file or a remote
+  authority. `src/mandate-partition-drill.mjs` runs two host processes through
+  two proxies against one authority, sharing one supervisor store so they
+  arbitrate the same approved mandate. Host A takes the only slot under fence
+  1 and its proxy is severed; it cannot release or reserve; the grant expires;
+  host B takes the slot under a strictly higher fence; host A's link returns
+  and it is still refused with `GRANT_DENIED`; host B runs one real cycle
+  through the authority; and the authority's chain verifies. A second phase
+  proves `DUPLICATE_ACTION` across two live hosts holding two slots. Every
+  caller to the authority is a signed principal (`src/principal.mjs`): the
+  authority verifies an HMAC token against an operator key it holds only the
+  verification side of, the host id is the principal's subject, a host-scoped
+  call may only name its own subject, and a caller with no token, another
+  host's token, the wrong tenant or a role without `mission.execute` is
+  refused before the ledger runs. Evidence:
+  `mandateNetworkPartitionExercised: true`,
+  `duplicateActionPreventedAcrossHosts: true`, `twoMachines: false`,
+  `realRemoteHost: false`, `hostedDatabase: false`,
+  `authenticatedPrincipal: true`, `authorityAuthenticated: true`,
+  `transportEncrypted: false`, `clientVerifiesAuthority: false`,
+  `modelCalls: 0`. The release gate records it as
+  `the-mandate-arbitrates-across-two-host-processes-and-a-real-partition`.
+  What this does not close: the authority is one process on one machine, so
+  "another host" is another process on loopback and not another machine; the
+  signed principal authenticates the caller, but the socket has no TLS and no
+  server certificate, so the client cannot authenticate the authority in
+  return and a token read off the plaintext link can be replayed; the clock is
+  one clock, so clock skew is
+  not exercised; the proxy models a clean cut and not packet loss or a
+  half-open link; the supervisor store is shared, not replicated; and the
+  authority is not a hosted database.
 - **Phase AG slice 1 — the expectation contract.** Phase AG cannot begin with
   a console that runs autonomous work and shows a spinner; it has to begin
   with the promise. `src/expectation-contract.mjs` derives a contract

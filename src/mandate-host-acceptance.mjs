@@ -16,9 +16,13 @@
 //      and it is never run again.
 //
 // What this does not close: the three stores are three SQLite files in one
-// process, so the two "hosts" here are two instances on one machine and a
-// network partition is not exercised. The host id is a label and not an
-// authenticated principal. No external channel is contacted: the
+// process, so the two "hosts" here are two instances on one machine and this
+// acceptance does not cut a link. The real partition is measured separately
+// by `src/mandate-partition-drill.mjs`, which runs two host processes through
+// two proxies against a remote mandate authority. In this acceptance, which
+// uses the local ledger, the host id is a label and not an authenticated
+// principal; the partition drill authenticates each host with a signed
+// principal. No external channel is contacted: the
 // escalation transport is a local outbox. This acceptance does not exercise
 // resume; the resume path (a resolved escalation, no uncertain action left
 // behind, no new budget and a new fence) is measured separately by

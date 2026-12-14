@@ -92,9 +92,9 @@ A suspended mandate is resumed only by a reviewed decision, not a continuation o
 
 ## What this does not close
 
-- The work is still local, single-host and deterministic. A mandate running on one SQLite file is not a distributed workforce.
+- The work is still local and deterministic, and there is no replicated store. The mandate *arbitration* now runs across two host processes through a remote authority and a severed link (see [the mandate partition drill](mandate-partition.md)), and that authority requires a signed principal for every caller, but it is one process on one machine, the link is plaintext loopback with no TLS, the supervisor store is shared rather than replicated, and the executor is injected. A mandate running on one machine is not a distributed workforce.
 - A priced mandate needs the cost ledger to be bound to be authoritative. Without a binding the supervisor still counts its own spend and refuses to overspend, but the money trail lives in the supervisor's file rather than the shared ledger.
 - The executor is injected. This module decides when to run and within what bounds, and says nothing about what the work does.
-- The mandate's bounds are the only brake. There is no anomaly detection, no drift detection and no escalation policy beyond "suspend and wait".
+- The mandate's bounds are the only brake. There is no anomaly detection and no drift detection, and the supervisor itself does not decide an escalation: it suspends, and the host raises that suspension on the escalation surface.
 - Resume is bounded and audited, but it does not itself decide whether the interrupted action is safe to re-run; that check belongs to the component holding both records.
 - `LEVEL_LIMITS` remains the only source of parallelism limits, and the supervisor enforces them per cycle rather than across the whole mandate.

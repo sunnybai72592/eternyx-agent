@@ -40,16 +40,29 @@ import { openMandateEscalationBridge } from './mandate-escalation.mjs';
 //      immediately, and it raises the escalation, because a released slot
 //      with nobody told is a mandate that silently stopped.
 //
-// What this does not close: the ledger, the supervisor and the escalation
-// surface are three SQLite files on one host, so the "two hosts" here are
-// two instances in one process and a network partition is still not
-// exercised. The host id is a label and not an authenticated principal. No
-// external channel is contacted: the escalation transport is a local outbox.
-// Resume is gated on a resolved escalation and on nothing uncertain being
-// left behind, but it trusts the operator key and the local ledger to be the
-// whole truth. And no model was called.
+// The ledger is injectable. Opened from `ledgerPath`, it is a file beside
+// the host; passed as `ledger`, it can be `src/mandate-authority-client.mjs`
+// and the arbitration is an authority on another socket. The same host code
+// then runs against either, and `src/mandate-partition-drill.mjs` runs two
+// host processes through separate proxies and cuts one link for real.
+//
+// What this does not close: the supervisor and the escalation surface are
+// still SQLite files, so a shared mandate across hosts means a shared
+// supervisor store and not a replicated one; the mandate authority is one
+// process on one machine, so "another host" is another process on loopback
+// and not another machine; a host is a signed principal only when it is
+// pointed at the authority with one, and the authority socket is plaintext
+// with no TLS or server certificate. No external channel is contacted: the
+// escalation transport is a local outbox. Resume is gated on a resolved
+// escalation and on nothing uncertain being left behind, but it trusts the
+// operator key and the ledger to be the whole truth. And no model was called.
 const deny = code => { throw Error(code); };
 const sha = value => createHash('sha256').update(value).digest('hex');
+// The ledger may be local and synchronous or remote and asynchronous. The
+// host keeps one code path: a value is either handed straight to `next`, or
+// awaited and then handed to `next`. A local ledger never sees a Promise, so
+// every existing caller keeps its synchronous result.
+const chain = (value, next) => value !== null && typeof value === 'object' && typeof value.then === 'function' ? value.then(next) : next(value);
 
 // The action kind a work item is reserved under. The ledger distinguishes
 // read, write, execute and external; a supervisor work item names a tool,
@@ -67,13 +80,21 @@ export function openMandateHost({
   clock = Date.now,
   maxSlots = 1,
   ttlMs = 60000,
-  transport = null
+  transport = null,
+  ledger: injectedLedger = null
 } = {}) {
   if (typeof hostId !== 'string' || !/^[A-Za-z0-9_.:-]{1,64}$/.test(hostId)) deny('INVALID_HOST_ID');
   if (!Number.isSafeInteger(ttlMs) || ttlMs < 1000 || ttlMs > 3600000) deny('INVALID_HOST_TTL');
+  if (injectedLedger !== null && (typeof injectedLedger !== 'object' || typeof injectedLedger.claim !== 'function')) deny('INVALID_HOST_LEDGER');
 
   const supervisor = openAutonomySupervisor(supervisorPath, { mode: 'local-rehearsal', scope, clock });
-  const ledger = openMandateLedger(ledgerPath, { mode: 'local-rehearsal', scope, clock, maxSlots });
+  // A local ledger is owned and closed by the host. An injected one may be a
+  // remote client or a ledger another component owns, so it is not closed
+  // here.
+  const ownsLedger = injectedLedger === null;
+  const ledger = ownsLedger
+    ? openMandateLedger(ledgerPath, { mode: 'local-rehearsal', scope, clock, maxSlots })
+    : injectedLedger;
   const bridge = openMandateEscalationBridge(escalationPath, { mode: 'local-rehearsal', scope, clock, transport });
   const surface = bridge.surface;
 
@@ -91,23 +112,26 @@ export function openMandateHost({
   // review hash, so a second attempt with a different manifest is refused
   // with MANDATE_CONFLICT rather than silently replacing the first.
   function sync() {
-    ledger.registerHost({ hostId });
-    const active = supervisor.active();
-    if (!active) return { hostId, mandateId: null, grant: null, state: 'no-active-mandate' };
-    if (installedMandateId !== null && installedMandateId !== active.id) {
-      // A different mandate is now active. The old slot belongs to the old
-      // mandate and is released rather than carried over.
-      releaseSlot('MANDATE_REPLACED');
-    }
-    const installed = ledger.installMandate({
-      mandateId: active.id,
-      manifestHash: active.reviewHash,
-      level: active.mandate.level,
-      maxSlots,
-      expiresAt: active.expiresAt
+    return chain(ledger.registerHost({ hostId }), () => {
+      const active = supervisor.active();
+      if (!active) return { hostId, mandateId: null, grant: null, state: 'no-active-mandate' };
+      const install = () => chain(ledger.installMandate({
+        mandateId: active.id,
+        manifestHash: active.reviewHash,
+        level: active.mandate.level,
+        maxSlots,
+        expiresAt: active.expiresAt
+      }), installed => {
+        installedMandateId = installed.mandateId;
+        return { hostId, mandateId: installed.mandateId, grant, state: 'synced' };
+      });
+      if (installedMandateId !== null && installedMandateId !== active.id) {
+        // A different mandate is now active. The old slot belongs to the old
+        // mandate and is released rather than carried over.
+        return chain(releaseSlot('MANDATE_REPLACED'), install);
+      }
+      return install();
     });
-    installedMandateId = installed.mandateId;
-    return { hostId, mandateId: installed.mandateId, grant, state: 'synced' };
   }
 
   // Take a slot in the mandate. The fence that comes back is the only fence
@@ -118,24 +142,28 @@ export function openMandateHost({
     // A host that has not registered cannot claim a slot. The registration is
     // idempotent and is done here rather than assumed, so a host that was
     // started fresh and asked to acquire does the right thing.
-    ledger.registerHost({ hostId });
-    const installed = ledger.installMandate({
+    return chain(ledger.registerHost({ hostId }), () => chain(ledger.installMandate({
       mandateId: active.id,
       manifestHash: active.reviewHash,
       level: active.mandate.level,
       maxSlots,
       expiresAt: active.expiresAt
-    });
-    installedMandateId = installed.mandateId;
-    grant = ledger.claim({ mandateId: active.id, hostId, ttlMs });
-    return grant;
+    }), installed => {
+      installedMandateId = installed.mandateId;
+      return chain(ledger.claim({ mandateId: active.id, hostId, ttlMs }), claimed => {
+        grant = claimed;
+        return grant;
+      });
+    }));
   }
 
   function releaseSlot(reason) {
     if (!grant) return { released: false, reason: 'HOST_NO_GRANT' };
-    const released = ledger.release({ mandateId: grant.mandateId, hostId, fence: grant.fence });
-    grant = null;
-    return { released: true, reason, slot: released.slot, fence: released.fence };
+    const held = grant;
+    return chain(ledger.release({ mandateId: held.mandateId, hostId, fence: held.fence }), released => {
+      grant = null;
+      return { released: true, reason, slot: released.slot, fence: released.fence };
+    });
   }
 
   // Run one supervisor cycle with every action reserved in the ledger.
@@ -162,7 +190,7 @@ export function openMandateHost({
     const guarded = {
       execute: async (claim, item) => {
         const actionKey = sha(['mandate-host-v1', active.id, item.id, item.reviewHash].join('\u0000'));
-        const reserved = ledger.reserveAction({
+        const reserved = await ledger.reserveAction({
           mandateId: active.id,
           hostId,
           fence,
@@ -185,7 +213,7 @@ export function openMandateHost({
         }
         const resultHash = sha([outcome.outcome ?? 'unknown', JSON.stringify(outcome.detail ?? {})].join('\u0000'));
         try {
-          ledger.settleAction({ actionKey: reserved.action.actionKey, hostId, fence, resultHash });
+          await ledger.settleAction({ actionKey: reserved.action.actionKey, hostId, fence, resultHash });
         } catch (e) {
           // The settlement failed, so the action stays reserved and its
           // outcome is unknown. That is exactly the state the ledger is
@@ -203,7 +231,7 @@ export function openMandateHost({
       // A refused cycle is still a mandate that stopped. The reason is
       // mapped to an escalation when it is one the surface knows.
       const escalated = bridge.fromSupervisor({ mandateId: active.id, reason, subject: `the cycle was refused with ${reason}` });
-      releaseSlot('CYCLE_REFUSED');
+      await releaseSlot('CYCLE_REFUSED');
       return {
         outcome: 'refused',
         reason,
@@ -215,13 +243,13 @@ export function openMandateHost({
 
     if (result.suspended) {
       const escalated = bridge.fromSupervisor({ mandateId: active.id, reason: result.reason, subject: `the mandate suspended with ${result.reason}` });
-      const released = releaseSlot('MANDATE_SUSPENDED');
+      const released = await releaseSlot('MANDATE_SUSPENDED');
       return { ...result, escalated: escalated.raised, escalationReason: escalated.reason, released, reservations };
     }
 
     // The cycle is done. The slot is released so another host may take the
     // mandate over without waiting for a lease to expire.
-    const released = releaseSlot('CYCLE_COMPLETE');
+    const released = await releaseSlot('CYCLE_COMPLETE');
     return { ...result, escalated: false, escalationReason: null, released, reservations };
   }
 
@@ -230,16 +258,18 @@ export function openMandateHost({
   // retried.
   function uncertainActions() {
     if (!installedMandateId) return [];
-    return ledger.actions(installedMandateId).filter(a => a.state === 'reserved');
+    return chain(ledger.actions(installedMandateId), actions => actions.filter(a => a.state === 'reserved'));
   }
 
   function escalateUncertainActions() {
-    const escalated = [];
-    for (const action of uncertainActions()) {
-      const result = bridge.fromLedgerAction(action);
-      if (result.raised) escalated.push(result.escalation);
-    }
-    return escalated;
+    return chain(uncertainActions(), actions => {
+      const escalated = [];
+      for (const action of actions) {
+        const result = bridge.fromLedgerAction(action);
+        if (result.raised) escalated.push(result.escalation);
+      }
+      return escalated;
+    });
   }
 
   // Resume a suspended mandate, safely.
@@ -281,8 +311,8 @@ export function openMandateHost({
     if (escalation.mandateId !== target.id) deny('HOST_ESCALATION_MISMATCH');
     if (!surface.verify().valid) deny('HOST_ESCALATION_CHAIN_INVALID');
     // Nothing uncertain may be left behind.
-    const uncertain = target.id ? ledger.actions(target.id).filter(a => a.state === 'reserved') : [];
-    if (uncertain.length > 0) deny('HOST_UNCERTAIN_ACTION_UNRESOLVED');
+    const uncertain = target.id ? await ledger.actions(target.id) : [];
+    if (uncertain.filter(a => a.state === 'reserved').length > 0) deny('HOST_UNCERTAIN_ACTION_UNRESOLVED');
     const resumed = supervisor.resume({
       id: target.id,
       reviewHash: target.reviewHash,
@@ -292,14 +322,14 @@ export function openMandateHost({
     // Take a fresh slot under a fresh fence. The installation is idempotent
     // and carries the same manifest hash, so a mandate that is already in
     // the ledger is not replaced by a different one.
-    ledger.installMandate({
+    await ledger.installMandate({
       mandateId: target.id,
       manifestHash: target.reviewHash,
       level: target.mandate.level,
       maxSlots,
       expiresAt: target.expiresAt
     });
-    grant = ledger.claim({ mandateId: target.id, hostId, ttlMs });
+    grant = await ledger.claim({ mandateId: target.id, hostId, ttlMs });
     return { mandateId: target.id, state: resumed.state, fence: grant.fence, slot: grant.slot, resumedFromEscalation: escalationId };
   }
 
@@ -320,7 +350,6 @@ export function openMandateHost({
     const mandateId = installedMandateId ?? active?.id ?? null;
     if (!mandateId) deny('HOST_NO_MANDATE_TO_OBSERVE');
     const manifest = supervisor.inspect(mandateId);
-    const actions = ledger.actions(mandateId);
     const escalations = surface.list().filter(e => e.mandateId === mandateId);
 
     // The tools that ran, read from the supervisor's cycle events. The events
@@ -336,46 +365,47 @@ export function openMandateHost({
       }
     }
 
-    const externalActions = actions.filter(a => a.kind === 'external').length;
-    const productionActions = actions.filter(a => a.kind === 'write').length;
-    const actionsSettled = actions.every(a => a.state === 'settled' || a.state === 'abandoned');
-    const escalationReasons = [...new Set(escalations.map(e => e.reason))];
+    return chain(ledger.actions(mandateId), actions => chain(ledger.verify(), ledgerChain => {
+      const externalActions = actions.filter(a => a.kind === 'external').length;
+      const productionActions = actions.filter(a => a.kind === 'write').length;
+      const actionsSettled = actions.every(a => a.state === 'settled' || a.state === 'abandoned');
+      const escalationReasons = [...new Set(escalations.map(e => e.reason))];
 
-    const supervisorChain = supervisor.verify();
-    const ledgerChain = ledger.verify();
-    const escalationChain = surface.verify();
+      const supervisorChain = supervisor.verify();
+      const escalationChain = surface.verify();
 
-    return {
-      facts: {
-        toolsUsed,
-        executions: manifest.executions,
-        cycles: manifest.cyclesRun,
-        durationMs: Math.max(0, clock() - manifest.installedAt),
-        productionActions,
-        externalActions,
-        escalationReasons,
-        actionsSettled,
-        ended: manifest.state
-      },
-      evidence: {
-        supervisor: { headHash: supervisorChain.headHash, entries: supervisorChain.entries },
-        ledger: { headHash: ledgerChain.headHash, entries: ledgerChain.entries },
-        escalation: { headHash: escalationChain.headHash, entries: escalationChain.entries }
-      }
-    };
+      return {
+        facts: {
+          toolsUsed,
+          executions: manifest.executions,
+          cycles: manifest.cyclesRun,
+          durationMs: Math.max(0, clock() - manifest.installedAt),
+          productionActions,
+          externalActions,
+          escalationReasons,
+          actionsSettled,
+          ended: manifest.state
+        },
+        evidence: {
+          supervisor: { headHash: supervisorChain.headHash, entries: supervisorChain.entries },
+          ledger: { headHash: ledgerChain.headHash, entries: ledgerChain.entries },
+          escalation: { headHash: escalationChain.headHash, entries: escalationChain.entries }
+        }
+      };
+    }));
   }
 
   function verify() {
-    return {
+    return chain(ledger.verify(), ledgerChain => ({
       supervisor: supervisor.verify(),
-      ledger: ledger.verify(),
+      ledger: ledgerChain,
       escalation: surface.verify()
-    };
+    }));
   }
 
   function close() {
     try { supervisor.close(); } catch { /* the supervisor is closed with the host */ }
-    try { ledger.close(); } catch { /* the ledger is closed with the host */ }
+    if (ownsLedger) try { ledger.close(); } catch { /* the ledger is closed with the host */ }
     try { bridge.close(); } catch { /* the escalation surface is closed with the host */ }
   }
 
