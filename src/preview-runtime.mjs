@@ -116,14 +116,26 @@ export async function startPreviewRuntime({
   entry.count++;
   return true;
  }
- function modelQuota(accountId){
-  const now=clock();
-  const entry=quotas.get(accountId);
-  if(!entry||now-entry.start>=MODEL_QUOTA_WINDOW_MS){quotas.set(accountId,{start:now,count:1});return true;}
-  if(entry.count>=maxModelCallsPerHour)return false;
-  entry.count++;
-  return true;
- }
+  function modelQuota(accountId){
+   const now=clock();
+   const entry=quotas.get(accountId);
+   if(!entry||now-entry.start>=MODEL_QUOTA_WINDOW_MS){quotas.set(accountId,{start:now,count:1});return true;}
+   if(entry.count>=maxModelCallsPerHour)return false;
+   entry.count++;
+   return true;
+  }
+  // The per-account model budget, as a fact the person at the keyboard can
+  // read. It is the same window the quota check spends from, so what the
+  // session reports and what the server enforces cannot drift: an account that
+  // has used its hour is told how many calls are left (zero) before it tries.
+  function quotaStatus(accountId){
+   const now=clock();
+   const entry=quotas.get(accountId);
+   const live=entry&&now-entry.start<MODEL_QUOTA_WINDOW_MS;
+   const used=live?entry.count:0;
+   const start=live?entry.start:now;
+   return {limit:maxModelCallsPerHour,used,remaining:Math.max(0,maxModelCallsPerHour-used),resetsAt:start+MODEL_QUOTA_WINDOW_MS};
+  }
  function sessionFor(req){
   // The session token travels in a request header as well as a cookie, because
   // a preview is framed cross-origin and a strict cookie would not be sent
@@ -196,7 +208,7 @@ export async function startPreviewRuntime({
     const route=(req.url||'/').split('?')[0];
     if(route==='/api/session'){
      const session=sessionFor(req);
-      return json(200,{mode:'preview-rehearsal',banner:'Preview rehearsal. Local sandbox runtime, not a production deployment.',authenticated:!!session,account:session?session.account:null,planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,historyEnabled:!!history,model:modelName,chatModel:chatModelName,chatLocality,tools:catalog,registrationEnabled:allowRegistration});
+      return json(200,{mode:'preview-rehearsal',banner:'Preview rehearsal. Local sandbox runtime, not a production deployment.',authenticated:!!session,account:session?session.account:null,planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,historyEnabled:!!history,model:modelName,chatModel:chatModelName,chatLocality,tools:catalog,registrationEnabled:allowRegistration,...(session?{modelQuota:quotaStatus(session.account.id)}:{})});
     }
     if(route==='/api/missions'){
      const session=sessionFor(req);
@@ -314,7 +326,7 @@ export async function startPreviewRuntime({
     validateChatRequest(body);
     if(planning)return json(409,{error:'PREVIEW_BUSY'});
     planning=true;
-    try{return json(200,await conversation.reply(body));}
+    try{return json(200,{...(await conversation.reply(body)),modelQuota:quotaStatus(session.account.id)});}
     catch(error){const f=modelFailure(error,'MODEL_CHAT_FAILED');return json(f.status,f.body);}
     finally{planning=false;}
    }
@@ -334,8 +346,8 @@ export async function startPreviewRuntime({
     planning=true;
     try{
      const proposal=await planner.plan(body.objective,selected);
-     if(proposal.status==='unsupported')return json(200,{state:'unsupported',reason:proposal.reason,executed:false});
-     return json(200,{...review(session,proposal.mission),executed:false,contextWithheld:withheldMemory.length?withheldMemory:undefined});
+     if(proposal.status==='unsupported')return json(200,{state:'unsupported',reason:proposal.reason,executed:false,modelQuota:quotaStatus(session.account.id)});
+     return json(200,{...review(session,proposal.mission),executed:false,contextWithheld:withheldMemory.length?withheldMemory:undefined,modelQuota:quotaStatus(session.account.id)});
      }catch(error){const f=modelFailure(error,'MODEL_PLAN_FAILED');return json(f.status,f.body);}
      finally{planning=false;}
    }

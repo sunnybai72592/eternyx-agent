@@ -58,7 +58,11 @@ that matter once there is an account at all:
   hour, after which the request is refused with `MODEL_QUOTA_EXCEEDED` and
   said so in the response. The budget belongs to the account, so one caller
   cannot spend everybody else's share of the local model, and a refusal is
-  named rather than answered with silence.
+  named rather than answered with silence. The same window is reported as
+  `modelQuota` on `/api/session` for a signed-in account and in every chat and
+  plan response, and the preview shows the calls remaining before the budget
+  runs out, so the number the UI shows and the number the server enforces are
+  one count.
 
 ## Refusals
 

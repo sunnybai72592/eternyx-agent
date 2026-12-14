@@ -3587,8 +3587,16 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       try{
        const limitedCreate=await fetch(limited.origin+'/api/account/register',{method:'POST',headers:{'Content-Type':'application/json','X-Eternyx-Preview':'1'},body:JSON.stringify({email:'quota@example.com',password:'correct horse battery'})});
        const limitedAuth={'X-Eternyx-Preview-Session':(await limitedCreate.json()).sessionToken};
-       const firstCall=await fetch(limited.origin+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json','X-Eternyx-Preview':'1',...limitedAuth},body:JSON.stringify({message:'hello'})});
-       assert.equal(firstCall.status,200);
+        const firstCall=await fetch(limited.origin+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json','X-Eternyx-Preview':'1',...limitedAuth},body:JSON.stringify({message:'hello'})});
+        assert.equal(firstCall.status,200);
+        // The budget the UI shows is the budget the server enforces.
+        const firstBody=await firstCall.json();
+        assert.equal(firstBody.modelQuota.limit,1);
+        assert.equal(firstBody.modelQuota.remaining,0);
+        const quotaSession=await fetch(limited.origin+'/api/session',{headers:{...limitedAuth}});
+        const quotaSessionBody=await quotaSession.json();
+        assert.equal(quotaSessionBody.modelQuota.used,1);
+        assert.equal(quotaSessionBody.modelQuota.remaining,0);
        const secondCall=await fetch(limited.origin+'/api/chat',{method:'POST',headers:{'Content-Type':'application/json','X-Eternyx-Preview':'1',...limitedAuth},body:JSON.stringify({message:'again'})});
        assert.equal(secondCall.status,429);
        assert.equal((await secondCall.json()).error,'MODEL_QUOTA_EXCEEDED');

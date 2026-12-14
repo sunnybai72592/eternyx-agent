@@ -30,6 +30,17 @@ function setBanner(state,text){
  banner.dataset.state=state;
  banner.textContent=text;
 }
+// The per-account model budget the server enforces is shown before it runs
+// out, not discovered by a refusal. A signed-out visitor has no budget line.
+function renderBudget(s){
+ const node=$('budget-state');
+ if(!node)return;
+ const q=s&&s.modelQuota;
+ if(!q){node.hidden=true;node.textContent='';return;}
+ node.hidden=false;
+ const mins=Math.max(1,Math.ceil((q.resetsAt-Date.now())/60000));
+ node.textContent='Model budget: '+q.remaining+' of '+q.limit+' model calls left this hour (resets in about '+mins+' min).';
+}
 function refresh(){
  const signedIn=!!session&&session.authenticated;
  $('chat-send').disabled=!signedIn||busy||!session.chatEnabled;
@@ -266,6 +277,8 @@ $('chat-form').addEventListener('submit',async e=>{
   if(result.state!=='answered'||result.executed!==false||typeof result.reply!=='string')throw Error('INVALID_CHAT_RESPONSE');
   drawChat('assistant',result.reply);
   chatTurns=[...chatTurns,{role:'user',text:message},{role:'assistant',text:result.reply}].slice(-4);
+  if(result.modelQuota)session.modelQuota=result.modelQuota;
+  renderBudget(session);
   show('chat-status','Model-generated reply. No tool executed.');
  }catch(error){show('chat-status','Could not generate a reply: '+error.message);}
  finally{busy=false;refresh();}
@@ -293,6 +306,8 @@ $('plan-form').addEventListener('submit',async e=>{
  show('plan-status','Requesting a local model proposal. No execution authorized.');
  try{
   const result=await request('/api/plan',{objective});
+  if(result.modelQuota)session.modelQuota=result.modelQuota;
+  renderBudget(session);
   if(result.state==='unsupported')show('plan-status','No supported plan: '+result.reason);
   else if(result.state==='awaiting_review'){presentReview(result);show('plan-status','Proposal ready. Review every input before approving.');}
   else throw Error('INVALID_PLAN_RESPONSE');
@@ -490,6 +505,7 @@ $('memory-load').addEventListener('click',()=>{if(!busy)loadMemory();});
    if(note)note.textContent='This chat is answered by a hosted model provider. Your message is screened, then sent off this machine, and the provider may keep it. It still has no web, file, account or payment access and never executes anything.';
   }
   if(session.authenticated)signedInView();else signedOutView();
+  renderBudget(session);
   if(session.authenticated&&session.memoryEnabled)await loadMemory();
  }catch{
   setBanner('limited','The preview runtime is unavailable. Start the local preview server and reload.');

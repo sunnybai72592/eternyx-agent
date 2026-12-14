@@ -226,6 +226,33 @@ test('the model budget of an account is bounded and the refusal is named',async 
  assert.equal(third.status,200);
 });
 
+test('the session reports the model budget remaining, and it matches what chat spends',async t=>{
+ const dir=scratch(t);
+ const router=createModelRouter({
+  mode:'local-rehearsal',
+  providers:[{id:'stub',adapter:{generate:async()=>JSON.stringify({reply:'stub reply'})},maxActive:1}],
+  routes:{chat:'stub'},
+  maxCalls:16,maxActive:1,maxInputBytes:65536
+ });
+ const runtime=await startPreviewRuntime({port:0,host:'127.0.0.1',accountsPath:join(dir,'accounts.sqlite'),modelRouter:router,maxModelCallsPerHour:5});
+ t.after(()=>runtime.close());
+ const anon=await call(runtime,{path:'/api/session',method:'GET'});
+ assert.equal(anon.value.modelQuota,undefined);
+ const created=await register(runtime);
+ const auth={'x-eternyx-preview-session':created.value.sessionToken};
+ const before=await call(runtime,{path:'/api/session',method:'GET',headers:auth});
+ assert.equal(before.value.modelQuota.limit,5);
+ assert.equal(before.value.modelQuota.used,0);
+ assert.equal(before.value.modelQuota.remaining,5);
+ assert.ok(before.value.modelQuota.resetsAt>Date.now());
+ const chat=await call(runtime,{path:'/api/chat',body:{message:'hello'},headers:auth});
+ assert.equal(chat.status,200);
+ assert.equal(chat.value.modelQuota.remaining,4);
+ const after=await call(runtime,{path:'/api/session',method:'GET',headers:auth});
+ assert.equal(after.value.modelQuota.used,1);
+ assert.equal(after.value.modelQuota.remaining,4);
+});
+
 test('registration can be closed and sign-in is required for the workspace',async t=>{
  const runtime=await start(t,{allowRegistration:false});
  const closed=await register(runtime);
