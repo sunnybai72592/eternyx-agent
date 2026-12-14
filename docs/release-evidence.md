@@ -305,9 +305,13 @@ filesystem. It proves the contract, not the distribution.
   here demonstrates reasoning.
 - The continuous autonomy acceptance proves that a mandate is bounded,
   inert until reviewed, and suspended rather than guessing when something is
-  ambiguous. It does not prove that a real unattended workload behaves, that
-  the bounds are the right ones, or that a suspended mandate can be resumed
-  safely. No cost model and no anomaly detection are exercised.
+  ambiguous. A priced mandate now reserves its money ceiling in the cost
+  ledger at approval, is charged per settled execution, and completes rather
+  than overspending, and a suspended mandate is resumed only by a typed,
+  reasoned, bounded confirmation. It does not prove that a real unattended
+  workload behaves, that the bounds are the right ones, or that a resumed
+  mandate is safe to re-run an interrupted action — that check belongs to the
+  component holding both records. No anomaly detection is exercised.
 - The cross-host lease acceptance proves the three rules of the lease
   contract: exclusive acquisition, fencing on takeover, and explicit
   recorded expiry. It does not prove the lease survives a database restart, a

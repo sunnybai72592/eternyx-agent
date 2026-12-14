@@ -23,6 +23,9 @@ Every bound is checked *before* work is claimed, not after:
 | `maxCycles` | 1–1000 | An unattended loop that never stops. |
 | `maxExecutions` | 1–10000 | A mandate from doing an unbounded amount of work. |
 | `maxDurationMs` | 1s–24h | A mandate outliving the window it was approved for. |
+| `costPerExecutionMicro` / `maxCostMicro` | optional pair | An execution bound that costs money without a money bound. |
+
+A mandate is **unpriced** unless it declares both cost keys. A priced mandate states what one execution costs and the most it may spend in total, both in integer micro-USD, and its manifest carries exactly those two extra keys. A priced mandate whose ceiling is smaller than one execution is `INVALID_MANDATE_COST`, because it could never afford its first execution. When a priced mandate is bound to the authoritative cost ledger, the ceiling is opened and reserved there at approval, each settled (or dead-lettered) execution is charged once, and the mission is closed with the remainder released when the mandate reaches a terminal state. The cycle claims only as much work as the money still allows, and completes the mandate with `MANDATE_COST_BUDGET_EXHAUSTED` rather than overspending.
 
 **2. The mandate is bound to the principal that installed it.**
 
@@ -42,10 +45,10 @@ The supervisor decides *when* to run and *within what bounds*. The durable sched
 
 Each cycle:
 
-1. Checks the mandate is active, unexpired, and within its cycle and execution budgets.
+1. Checks the mandate is active, unexpired, within its cycle and execution budgets, and — if priced — within its money ceiling.
 2. Asks the source for ready work.
-3. Claims each item under the scheduler's fence, refusing anything whose tool the mandate does not authorize.
-4. Executes it and settles it through the scheduler.
+3. Claims each item under the scheduler's fence, refusing anything whose tool the mandate does not authorize, and never claiming more executions than the remaining money can pay for.
+4. Executes it and settles it through the scheduler, charging the cost ledger once per settled or dead-lettered execution when priced.
 5. Stops on the first ambiguity and suspends.
 
 `pump()` runs cycles until the mandate stops: it runs out of work, exhausts a bound, expires or suspends. The number of cycles is itself bounded, so an unattended loop cannot run forever.
@@ -56,7 +59,7 @@ Each cycle:
 | --- | --- |
 | `awaiting_review` | Installed, not yet approved. Inert. |
 | `active` | Approved and running unattended. |
-| `suspended` | Stopped on ambiguity. Needs a human. |
+| `suspended` | Stopped on ambiguity, a dead letter, or an unavailable cost ledger. Needs a human or a reviewed resume. |
 | `completed` | A bound was reached. |
 | `expired` | The duration window closed. |
 
@@ -67,19 +70,29 @@ Every state change is written to a hash-chained, append-only event log, and `ver
 ```
 node src/autonomy-supervisor-cli.mjs install --mandate <mandate.json> --principal <principal.json>
 node src/autonomy-supervisor-cli.mjs approve --id <id> --review-hash <hash> --confirmation "APPROVE <hash>"
+node src/autonomy-supervisor-cli.mjs resume --id <id> --review-hash <hash> --confirmation "RESUME <hash>" --reason <text>
 node src/autonomy-supervisor-cli.mjs list
 node src/autonomy-supervisor-cli.mjs active
 node src/autonomy-supervisor-cli.mjs events [limit]
 node src/autonomy-supervisor-cli.mjs verify
 ```
 
-The path comes from `ETERNYX_AUTONOMY_SUPERVISOR_PATH`. The CLI never runs a cycle: an unattended cycle is driven by the supervisor against the durable scheduler, not by an operator at a terminal.
+The path comes from `ETERNYX_AUTONOMY_SUPERVISOR_PATH`. A priced mandate may be bound to the authoritative cost ledger with `--cost-ledger <path>` or `ETERNYX_AUTONOMY_COST_LEDGER`. The CLI never runs a cycle: an unattended cycle is driven by the supervisor against the durable scheduler, not by an operator at a terminal.
+
+## Resuming a suspended mandate
+
+A suspended mandate is resumed only by a reviewed decision, not a continuation of the approval:
+
+- It needs the same typed confirmation bound to the manifest, spelled `RESUME <hash>`, plus a stated reason.
+- It grants no new budget. Cycles and executions already spent are still spent, and the expiry is unchanged; a mandate that ran out of room is not resumed into more room.
+- The number of resumes is bounded (three), derived from the event chain rather than stored.
+- The supervisor does not decide whether a resume is *safe*. Whether an uncertain action would be re-run is a question for the component that holds both records; the resume path records the decision, it does not make it.
 
 ## What this does not close
 
 - The work is still local, single-host and deterministic. A mandate running on one SQLite file is not a distributed workforce.
-- The supervisor has no cost model of its own. It bounds *executions*, not money; the cost ledger still governs spend elsewhere.
+- A priced mandate needs the cost ledger to be bound to be authoritative. Without a binding the supervisor still counts its own spend and refuses to overspend, but the money trail lives in the supervisor's file rather than the shared ledger.
 - The executor is injected. This module decides when to run and within what bounds, and says nothing about what the work does.
 - The mandate's bounds are the only brake. There is no anomaly detection, no drift detection and no escalation policy beyond "suspend and wait".
-- A mandate cannot be resumed after suspension through this API. That is deliberate for now — resuming an unattended mandate should be a reviewed decision, and the review path for that is not written yet.
+- Resume is bounded and audited, but it does not itself decide whether the interrupted action is safe to re-run; that check belongs to the component holding both records.
 - `LEVEL_LIMITS` remains the only source of parallelism limits, and the supervisor enforces them per cycle rather than across the whole mandate.

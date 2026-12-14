@@ -41,7 +41,7 @@ import { LEVEL_LIMITS } from './principal.mjs';
 // the retry budget and the dead-letter ledger. The supervisor decides *when*
 // to run and *within what bounds*; the scheduler owns *what happens to each
 // item*.
-const APP = 1163152766, SCHEMA = 1, MAX_MANDATES = 32;
+const APP = 1163152766, SCHEMA = 2, MAX_MANDATES = 32;
 const deny = code => { throw Error(code); };
 const exact = (v, keys) => v !== null && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype && Object.keys(v).length === keys.length && keys.every(k => Object.hasOwn(v, k));
 const label = v => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v);
@@ -65,12 +65,24 @@ export const MANDATE_BOUNDS = Object.freeze({
   // How many times one mandate may be put back into unattended operation.
   // A mandate that keeps failing and keeps being resumed is a loop, and the
   // loop is closed here rather than by the patience of the operator.
-  maxResumes: 3
+  maxResumes: 3,
+  // The money bound. An execution-count bound is not a money bound: one
+  // execution can be expensive, and an unattended mandate that only counts
+  // executions can spend without a ceiling. A priced mandate declares what one
+  // execution costs and the most it may spend in total, both in integer
+  // micro-USD (1 USD = 1,000,000).
+  maxCostMicro: 1000000000,
+  maxCostPerExecutionMicro: 1000000000
 });
 
 // The mandate states exactly what the supervisor may do unattended.
 function normalizeMandate(mandate) {
-  if (!exact(mandate, ['mandateId', 'objective', 'level', 'authorizedTools', 'maxCycles', 'maxExecutions', 'maxDurationMs', 'productionAccess', 'externalTransactions'])) deny('INVALID_MANDATE');
+  const base = ['mandateId', 'objective', 'level', 'authorizedTools', 'maxCycles', 'maxExecutions', 'maxDurationMs', 'productionAccess', 'externalTransactions'];
+  const priced = mandate !== null && typeof mandate === 'object' && (Object.hasOwn(mandate, 'costPerExecutionMicro') || Object.hasOwn(mandate, 'maxCostMicro'));
+  // The two cost keys are optional but must appear together, so a mandate is
+  // never priced by half: a per-execution price with no ceiling, or a ceiling
+  // with no price, would each describe a budget that cannot be enforced.
+  if (priced ? !exact(mandate, [...base, 'costPerExecutionMicro', 'maxCostMicro']) : !exact(mandate, base)) deny('INVALID_MANDATE');
   if (!label(mandate.mandateId)) deny('INVALID_MANDATE');
   if (typeof mandate.objective !== 'string' || !mandate.objective.isWellFormed() || mandate.objective.includes('\0') || mandate.objective.length < 1 || mandate.objective.length > 2000) deny('INVALID_MANDATE');
   if (!CONTINUOUS_LEVELS.includes(mandate.level)) deny('INVALID_MANDATE_LEVEL');
@@ -85,7 +97,18 @@ function normalizeMandate(mandate) {
   // two rules the mission contract already enforces.
   if (mandate.productionAccess && mandate.level < 4) deny('PRODUCTION_ACCESS_DENIED');
   if (mandate.externalTransactions && mandate.level < 5) deny('EXTERNAL_TRANSACTION_DENIED');
-  return {
+  const costPerExecutionMicro = priced ? mandate.costPerExecutionMicro : 0;
+  const maxCostMicro = priced ? mandate.maxCostMicro : 0;
+  // A mandate that declares the cost keys is priced: a zero price per
+  // execution would describe a free mandate while looking priced, so the
+  // price must be at least one micro-USD.
+  if (priced && !integer(costPerExecutionMicro, 1, MANDATE_BOUNDS.maxCostPerExecutionMicro)) deny('INVALID_MANDATE_COST');
+  if (!integer(maxCostMicro, 0, MANDATE_BOUNDS.maxCostMicro)) deny('INVALID_MANDATE_COST');
+  // A priced mandate must carry a ceiling at least as large as one execution,
+  // so it can never be approved with a ceiling it would exhaust before its
+  // first execution.
+  if (maxCostMicro < costPerExecutionMicro) deny('INVALID_MANDATE_COST');
+  const normalized = {
     mandateId: mandate.mandateId,
     objective: mandate.objective,
     level: mandate.level,
@@ -96,6 +119,15 @@ function normalizeMandate(mandate) {
     productionAccess: mandate.productionAccess,
     externalTransactions: mandate.externalTransactions
   };
+  // The cost keys are written into the manifest only for a priced mandate, so
+  // an unpriced mandate keeps exactly the shape and review hash it had before
+  // the money dimension existed. Consumers that read the cost read it with a
+  // zero default.
+  if (priced) {
+    normalized.costPerExecutionMicro = costPerExecutionMicro;
+    normalized.maxCostMicro = maxCostMicro;
+  }
+  return normalized;
 }
 
 // The mandate may not exceed the principal that installed it. The mandate
@@ -118,11 +150,13 @@ function checkAgainstPrincipal(mandate, principal) {
   return true;
 }
 
-export function openAutonomySupervisor(path, { mode = 'locked', scope, clock = Date.now } = {}) {
+export function openAutonomySupervisor(path, { mode = 'locked', scope, clock = Date.now, costLedger = null } = {}) {
   if (mode !== 'local-rehearsal') deny('SUPERVISOR_LOCKED');
   if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0')) deny('INVALID_SUPERVISOR_CONFIG');
   if (!exact(scope, ['actor', 'tenant']) || !Object.values(scope).every(label)) deny('INVALID_SUPERVISOR_SCOPE');
   if (typeof clock !== 'function') deny('INVALID_SUPERVISOR_CLOCK');
+  if (costLedger !== null && (typeof costLedger.openMission !== 'function' || typeof costLedger.reserve !== 'function' ||
+      typeof costLedger.charge !== 'function' || typeof costLedger.closeMission !== 'function')) deny('INVALID_COST_LEDGER_BINDING');
   const owner = { actor: scope.actor, tenant: scope.tenant };
   try { if (!lstatSync(path).isFile()) deny('INVALID_SUPERVISOR_PATH'); } catch (e) { if (e.code !== 'ENOENT') throw e; }
   const db = new DatabaseSync(path, { allowExtension: false, enableDoubleQuotedStringLiterals: false });
@@ -136,11 +170,16 @@ export function openAutonomySupervisor(path, { mode = 'locked', scope, clock = D
       if (app === 0 && version === 0) {
         if (db.prepare("SELECT count(*) AS n FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'").get().n !== 0) deny('FOREIGN_SUPERVISOR_DATABASE');
         db.exec("CREATE TABLE supervisor_meta(id INTEGER PRIMARY KEY CHECK(id=1),scope TEXT NOT NULL,last_ms INTEGER NOT NULL,head_hash TEXT NOT NULL) STRICT; INSERT INTO supervisor_meta VALUES(1,'" + JSON.stringify(owner) + "',0,'" + GENESIS + "');" +
-          "CREATE TABLE mandates(id TEXT PRIMARY KEY,actor TEXT NOT NULL,tenant TEXT NOT NULL,manifest TEXT NOT NULL,review_hash TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('awaiting_review','active','suspended','completed','expired')),installed_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,cycles_run INTEGER NOT NULL DEFAULT 0,executions INTEGER NOT NULL DEFAULT 0,consecutive_failures INTEGER NOT NULL DEFAULT 0,last_hash TEXT) STRICT;" +
+          "CREATE TABLE mandates(id TEXT PRIMARY KEY,actor TEXT NOT NULL,tenant TEXT NOT NULL,manifest TEXT NOT NULL,review_hash TEXT NOT NULL,state TEXT NOT NULL CHECK(state IN ('awaiting_review','active','suspended','completed','expired')),installed_at INTEGER NOT NULL,expires_at INTEGER NOT NULL,cycles_run INTEGER NOT NULL DEFAULT 0,executions INTEGER NOT NULL DEFAULT 0,consecutive_failures INTEGER NOT NULL DEFAULT 0,last_hash TEXT,cost_micro INTEGER NOT NULL DEFAULT 0) STRICT;" +
           "CREATE TABLE supervisor_events(seq INTEGER PRIMARY KEY AUTOINCREMENT,at INTEGER NOT NULL,mandate_id TEXT NOT NULL,kind TEXT NOT NULL,detail TEXT NOT NULL,payload_hash TEXT NOT NULL,prev_hash TEXT NOT NULL,entry_hash TEXT NOT NULL) STRICT;" +
           "CREATE TRIGGER supervisor_event_no_update BEFORE UPDATE ON supervisor_events BEGIN SELECT RAISE(ABORT,'SUPERVISOR_APPEND_ONLY'); END;" +
           "CREATE TRIGGER supervisor_event_no_delete BEFORE DELETE ON supervisor_events BEGIN SELECT RAISE(ABORT,'SUPERVISOR_APPEND_ONLY'); END;" +
           'PRAGMA application_id=' + APP + '; PRAGMA user_version=' + SCHEMA + ';');
+      } else if (app === APP && version === 1) {
+        // v1 → v2 adds the money dimension. The cycle and execution budgets
+        // are untouched; an existing mandate starts with zero cost spent and
+        // its reviewed cost bounds come from its own manifest.
+        db.exec('ALTER TABLE mandates ADD COLUMN cost_micro INTEGER NOT NULL DEFAULT 0; PRAGMA user_version=' + SCHEMA + ';');
       } else if (app !== APP || version !== SCHEMA) deny('UNSUPPORTED_SUPERVISOR_SCHEMA');
       const m = db.prepare('SELECT scope FROM supervisor_meta WHERE id=1').get();
       if (!m || m.scope !== JSON.stringify(owner)) deny('SUPERVISOR_SCOPE_DENIED');
@@ -167,9 +206,10 @@ export function openAutonomySupervisor(path, { mode = 'locked', scope, clock = D
   }
   function view(row) {
     const manifest = JSON.parse(row.manifest);
+    const mandate = manifest.mandate;
     return {
       id: row.id,
-      mandate: manifest.mandate,
+      mandate,
       state: row.state,
       reviewHash: row.review_hash,
       installedAt: row.installed_at,
@@ -177,8 +217,39 @@ export function openAutonomySupervisor(path, { mode = 'locked', scope, clock = D
       cyclesRun: row.cycles_run,
       executions: row.executions,
       consecutiveFailures: row.consecutive_failures,
-      lastHash: row.last_hash
+      lastHash: row.last_hash,
+      priced: (mandate.costPerExecutionMicro ?? 0) > 0,
+      costMicro: row.cost_micro ?? 0,
+      costRemainingMicro: Math.max(0, (mandate.maxCostMicro ?? 0) - (row.cost_micro ?? 0))
     };
+  }
+
+  // The cost-ledger binding. When a cost ledger is supplied and the mandate is
+  // priced, the mandate's money ceiling is opened and reserved in the ledger at
+  // approval, every settled execution is charged there, and the mission is
+  // closed (releasing the remainder) when the mandate reaches a terminal state.
+  // A suspended mandate keeps its mission open, because a suspension is
+  // resumable and the money it has not spent is still committed to it.
+  const missionIdFor = id => 'autonomy-mandate-' + id;
+  function bindCostMission(row) {
+    if (costLedger === null) return;
+    const mandate = JSON.parse(row.manifest).mandate;
+    if (!(mandate.costPerExecutionMicro > 0)) return;
+    const missionId = missionIdFor(row.id);
+    costLedger.openMission(owner, missionId, mandate.maxCostMicro);
+    costLedger.reserve(owner, missionId, mandate.maxCostMicro);
+  }
+  function chargeCostMission(id, mandate) {
+    if (costLedger === null || !(mandate.costPerExecutionMicro > 0)) return;
+    costLedger.charge(owner, missionIdFor(id), mandate.costPerExecutionMicro);
+  }
+  // Each execution is charged in the ledger as it settles, so the spend is
+  // already recorded there. Closing the mission therefore settles nothing new
+  // (0) and releases whatever reservation is left.
+  function settleCostMission(id, mandate) {
+    if (costLedger === null || !(mandate.costPerExecutionMicro > 0)) return;
+    try { costLedger.closeMission(owner, missionIdFor(id), 0); }
+    catch (e) { if (!/MISSION_NOT_OPEN/.test(e instanceof Error ? e.message : '')) throw e; }
   }
 
   // Install a mandate. The mandate is a proposal until a human approves the
@@ -212,7 +283,7 @@ export function openAutonomySupervisor(path, { mode = 'locked', scope, clock = D
   // it happens once.
   function approve(request) {
     if (!exact(request, ['id', 'reviewHash', 'confirmation'])) deny('INVALID_MANDATE_APPROVAL');
-    return tx(() => {
+    const approved = tx(() => {
       const t = now();
       const row = db.prepare('SELECT * FROM mandates WHERE id=?').get(request.id);
       if (!row) deny('SUPERVISOR_UNKNOWN_MANDATE');
@@ -227,8 +298,20 @@ export function openAutonomySupervisor(path, { mode = 'locked', scope, clock = D
       if (db.prepare("SELECT count(*) AS n FROM mandates WHERE state='active'").get().n > 0) deny('SUPERVISOR_MANDATE_ALREADY_ACTIVE');
       db.prepare("UPDATE mandates SET state='active',expires_at=? WHERE id=?").run(t + body.mandate.maxDurationMs, row.id);
       appendEvent(row.id, 'approved', { reviewHash: row.review_hash, expiresAt: t + body.mandate.maxDurationMs });
-      return view(db.prepare('SELECT * FROM mandates WHERE id=?').get(row.id));
+      return db.prepare('SELECT * FROM mandates WHERE id=?').get(row.id);
     });
+    // Bind the money ceiling in the ledger after the approval is committed.
+    // If the ledger refuses (already open, insufficient capacity), revert the
+    // approval so the mandate is not active with an unbound budget.
+    try { bindCostMission(approved); }
+    catch (e) {
+      tx(() => {
+        db.prepare("UPDATE mandates SET state='awaiting_review' WHERE id=?").run(approved.id);
+        appendEvent(approved.id, 'approval_reverted', { reason: e instanceof Error ? e.message : 'COST_BINDING_FAILED' });
+      });
+      throw e;
+    }
+    return view(approved);
   }
 
   // Suspend a mandate. A supervisor that hits ambiguity suspends itself; an
@@ -325,27 +408,41 @@ export function openAutonomySupervisor(path, { mode = 'locked', scope, clock = D
     if (!current) deny('SUPERVISOR_NO_ACTIVE_MANDATE');
     const mandate = current.mandate;
     const limits = LEVEL_LIMITS[mandate.level];
+    const priced = (mandate.costPerExecutionMicro ?? 0) > 0;
     const t = now();
     if (current.expiresAt <= t) {
       tx(() => { db.prepare("UPDATE mandates SET state='expired' WHERE id=?").run(current.id); appendEvent(current.id, 'expired', { reason: 'MANDATE_EXPIRED' }); });
+      settleCostMission(current.id, mandate);
       deny('MANDATE_EXPIRED');
     }
     if (current.cyclesRun >= mandate.maxCycles) {
       tx(() => { db.prepare("UPDATE mandates SET state='completed' WHERE id=?").run(current.id); appendEvent(current.id, 'completed', { reason: 'CYCLE_BUDGET_EXHAUSTED' }); });
+      settleCostMission(current.id, mandate);
       deny('MANDATE_CYCLE_BUDGET_EXHAUSTED');
     }
     if (current.executions >= mandate.maxExecutions) {
       tx(() => { db.prepare("UPDATE mandates SET state='completed' WHERE id=?").run(current.id); appendEvent(current.id, 'completed', { reason: 'EXECUTION_BUDGET_EXHAUSTED' }); });
+      settleCostMission(current.id, mandate);
       deny('MANDATE_EXECUTION_BUDGET_EXHAUSTED');
+    }
+    // A priced mandate has a money ceiling beside its execution ceiling. It is
+    // checked before any work is claimed, so a cycle that would overspend is
+    // never started and the mandate completes instead of guessing.
+    if (priced && current.costMicro + mandate.costPerExecutionMicro > mandate.maxCostMicro) {
+      tx(() => { db.prepare("UPDATE mandates SET state='completed' WHERE id=?").run(current.id); appendEvent(current.id, 'completed', { reason: 'COST_BUDGET_EXHAUSTED' }); });
+      settleCostMission(current.id, mandate);
+      deny('MANDATE_COST_BUDGET_EXHAUSTED');
     }
     const ready = source.ready(t);
     if (!Array.isArray(ready) || ready.length === 0) {
       tx(() => { db.prepare('UPDATE mandates SET cycles_run=cycles_run+1 WHERE id=?').run(current.id); appendEvent(current.id, 'idle', { reason: 'NO_WORK_READY' }); });
       return { mandateId: current.id, cycle: current.cyclesRun + 1, claimed: 0, settled: 0, suspended: false, outcome: 'idle' };
     }
-    const budget = Math.min(limits.maxParallelWorkers, mandate.maxExecutions - current.executions);
+    const moneyRoom = priced ? Math.floor((mandate.maxCostMicro - current.costMicro) / mandate.costPerExecutionMicro) : Infinity;
+    const budget = Math.min(limits.maxParallelWorkers, mandate.maxExecutions - current.executions, moneyRoom);
     const claimed = [];
     const settled = [];
+    let chargedMicro = 0;
     let suspended = false;
     let reason = null;
     for (const item of ready) {
@@ -373,6 +470,17 @@ export function openAutonomySupervisor(path, { mode = 'locked', scope, clock = D
       }
       const result = scheduler.settle(claim, outcome.outcome, outcome.detail ?? {});
       settled.push({ id: item.id, tool: item.tool, state: result.state, reason: result.reason ?? null });
+      // A settled execution is a real execution and is charged once, whether
+      // it ended well or not: the work was attempted under the mandate. A
+      // dead letter stops the mandate below, and its cost is still counted so
+      // a mandate that keeps dead-lettering does not get free attempts.
+      if (result.state === 'settled' || result.state === 'dead') {
+        if (priced) {
+          try { chargeCostMission(current.id, mandate); chargedMicro += mandate.costPerExecutionMicro; }
+          catch (e) { suspended = true; reason = e instanceof Error ? e.message : 'COST_LEDGER_UNAVAILABLE'; }
+        }
+      }
+      if (suspended) break;
       if (result.state === 'dead') {
         // A dead letter is a real failure. It is not ambiguity, but it is
         // also not something a supervisor should power through.
@@ -390,8 +498,8 @@ export function openAutonomySupervisor(path, { mode = 'locked', scope, clock = D
     tx(() => {
       const row = db.prepare('SELECT * FROM mandates WHERE id=?').get(current.id);
       const failures = settled.filter(s => s.state !== 'settled').length;
-      db.prepare('UPDATE mandates SET cycles_run=cycles_run+1,executions=executions+?,consecutive_failures=?,last_hash=?,state=? WHERE id=?')
-        .run(settled.length, row.consecutive_failures + failures, hash(settled), state, current.id);
+      db.prepare('UPDATE mandates SET cycles_run=cycles_run+1,executions=executions+?,consecutive_failures=?,last_hash=?,state=?,cost_micro=cost_micro+? WHERE id=?')
+        .run(settled.length, row.consecutive_failures + failures, hash(settled), state, chargedMicro, current.id);
       appendEvent(current.id, 'cycle', { cycle: row.cycles_run + 1, claimed: claimed.length, settled: settled.length, suspended, reason, results: settled });
       if (suspended) appendEvent(current.id, 'suspended', { reason });
     });

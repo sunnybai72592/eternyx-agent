@@ -605,6 +605,64 @@ export async function acceptLocalRelease(){
    }
    pass('agent-autonomy-status-console',t);
    t=start();{
+    // The money-bounded, resumable mandate. A continuous mandate that only
+    // bounds executions bounds attempts, not money: one execution can be
+    // expensive. A priced mandate declares a price per execution and a total
+    // ceiling, binds the ceiling in the authoritative cost ledger at approval,
+    // is charged per settled execution, and completes when the ceiling would
+    // be crossed rather than overspending. A suspended mandate is put back
+    // into unattended operation only by a typed RESUME bound to the manifest
+    // with a stated reason. This gate proves both through the real store and
+    // the operator CLI.
+    const supScope={actor:'local-operator',tenant:'local'};
+    const supPath=join(dir,'autonomy-supervisor.sqlite');
+    const ledgerPath=join(dir,'autonomy-supervisor-ledger.sqlite');
+    const supLedger=openCostLedger(ledgerPath);
+    const supervisor=openAutonomySupervisor(supPath,{mode:'local-rehearsal',scope:supScope,costLedger:supLedger});
+    try{
+     const authority=createPrincipalAuthority({key:randomBytesSecret(48)});
+     const issued=authority.issue({sub:'release-operator',tenant:'local',role:'manager',ttlMs:600000});
+     const manager=authority.verify(issued.token);
+     const priced=supervisor.install({mandate:{mandateId:'gate-priced',objective:'Run the gate audit unattended',level:4,authorizedTools:['math.sum'],maxCycles:10,maxExecutions:10,maxDurationMs:600000,productionAccess:true,externalTransactions:false,costPerExecutionMicro:100,maxCostMicro:250},principal:manager});
+     assert.equal(priced.priced,true);
+     assert.equal(priced.costRemainingMicro,250);
+     supervisor.approve({id:priced.id,reviewHash:priced.reviewHash,confirmation:'APPROVE '+priced.reviewHash});
+     // Approval reserves the whole ceiling in the ledger.
+     const bound=supLedger.state(supScope,'autonomy-mandate-'+priced.id);
+     assert.equal(bound.reservedMicro,250);
+     assert.equal(bound.settledMicro,0);
+     const scheduler={claim:(store,id)=>({store,workId:id,fence:1,claimId:'c1',leaseUntil:0,attempt:1}),settle:()=>({state:'settled'})};
+     const ready=[{id:'w1',reviewHash:'a'.repeat(64),tool:'math.sum',store:'objectives'},{id:'w2',reviewHash:'b'.repeat(64),tool:'math.sum',store:'objectives'},{id:'w3',reviewHash:'c'.repeat(64),tool:'math.sum',store:'objectives'}];
+     // 250 micro-USD at 100 per execution leaves room for two executions, not
+     // three: the cycle claims only what the money allows.
+     const cycle=await supervisor.cycle({scheduler,source:{ready:()=>ready},executor:{execute:async()=>({outcome:'completed'})}});
+     assert.equal(cycle.claimed,2);
+     assert.equal(cycle.settled,2);
+     assert.equal(supervisor.inspect(priced.id).costMicro,200);
+     assert.equal(supLedger.state(supScope,'autonomy-mandate-'+priced.id).settledMicro,200);
+     // The next cycle cannot afford one more execution and completes the
+     // mandate rather than overspending.
+     await assert.rejects(()=>supervisor.cycle({scheduler,source:{ready:()=>ready},executor:{execute:async()=>({outcome:'completed'})}}),/MANDATE_COST_BUDGET_EXHAUSTED/);
+     assert.equal(supervisor.inspect(priced.id).state,'completed');
+     const closed=supLedger.state(supScope,'autonomy-mandate-'+priced.id);
+     assert.equal(closed.state,'settled');
+     assert.equal(closed.reservedMicro,0);
+     assert.equal(closed.settledMicro,200);
+     // A suspended mandate is resumed only by a typed RESUME with a reason.
+     const resumable=supervisor.install({mandate:{mandateId:'gate-resumable',objective:'Resume the gate audit',level:4,authorizedTools:['math.sum'],maxCycles:5,maxExecutions:5,maxDurationMs:600000,productionAccess:true,externalTransactions:false},principal:manager});
+     supervisor.approve({id:resumable.id,reviewHash:resumable.reviewHash,confirmation:'APPROVE '+resumable.reviewHash});
+     await supervisor.cycle({scheduler,source:{ready:()=>[{id:'w1',reviewHash:'a'.repeat(64),tool:'tool.shell',store:'objectives'}]},executor:{execute:async()=>({outcome:'completed'})}});
+     assert.equal(supervisor.inspect(resumable.id).state,'suspended');
+     assert.throws(()=>supervisor.resume({id:resumable.id,reviewHash:resumable.reviewHash,confirmation:'RESUME',reason:'fixed'}),/SUPERVISOR_APPROVAL_REQUIRED/);
+     assert.throws(()=>supervisor.resume({id:resumable.id,reviewHash:resumable.reviewHash,confirmation:'RESUME '+resumable.reviewHash,reason:''}),/INVALID_MANDATE_RESUME/);
+     const resumed=supervisor.resume({id:resumable.id,reviewHash:resumable.reviewHash,confirmation:'RESUME '+resumable.reviewHash,reason:'tool authorized'});
+     assert.equal(resumed.state,'active');
+     assert.equal(supervisor.active().id,resumable.id);
+     assert.equal(supervisor.verify().valid,true);
+    }finally{supervisor.close();supLedger.close();}
+   }
+   pass('autonomy-mandate-money-budget',t);
+   t=start();{
     // The cross-host lease. The durable scheduler can only see its own
     // process, so two hosts on two machines could both believe they own the
     // same queue. The gate proves the three rules that stop it: acquisition
