@@ -56,11 +56,16 @@ const DEFAULT_SYSTEM = [
   'Be concise. Do not claim an action was performed unless a tool result says so.'
 ].join(' ');
 
-export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens = 1024, maxCalls = 32, allowedTools = null, system = DEFAULT_SYSTEM, ledger = null, runId = null, callGuard = null, verifier = null, criteria = null, trajectory = null, reflection = null, context = null, tools = null, toolRunner = null } = {}) {
+export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens = 1024, maxCalls = 32, allowedTools = null, system = DEFAULT_SYSTEM, ledger = null, runId = null, journal = null, callGuard = null, verifier = null, criteria = null, trajectory = null, reflection = null, context = null, tools = null, toolRunner = null } = {}) {
   if (callGuard !== null && typeof callGuard !== 'function') deny('INVALID_CALL_GUARD');
   if (!transport || typeof transport.complete !== 'function') deny('INVALID_TRANSPORT');
   if (!authorizer || typeof authorizer.authorize !== 'function') deny('INVALID_AUTHORIZER');
   if (ledger !== null && (typeof ledger.openRun !== 'function')) deny('INVALID_LEDGER');
+  // A journal makes a run resumable. It is optional, but when it is present it
+  // must be able to save and load a checkpoint, and the run must carry an id
+  // so a restart can find the same checkpoint again.
+  if (journal !== null && (typeof journal.save !== 'function' || typeof journal.load !== 'function')) deny('INVALID_RUN_JOURNAL');
+  if (journal !== null && !(typeof runId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(runId))) deny('INVALID_RUN_ID');
   if (verifier !== null && typeof verifier.verify !== 'function') deny('INVALID_VERIFIER');
   if (verifier === null && criteria !== null) deny('INVALID_VERIFIER');
   if (verifier !== null && !Array.isArray(criteria)) deny('INVALID_VERIFIER');
@@ -123,21 +128,42 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
   }
 
   async function run(objective) {    if (!bounded(objective, 2000) || !objective.trim()) deny('INVALID_OBJECTIVE');
-    const messages = [{ role: 'user', content: objective }];
-    const turns = [];
-    const receipts = [];
-    const refusals = [];
+    // A journal checkpoint for this run id, bound to the same objective, lets
+    // a restarted process continue where the last one stopped. A checkpoint
+    // for a different objective, or one that already reached a terminal state,
+    // is not a resume: the run starts fresh.
+    const saved = journal ? journal.load(runId) : null;
+    const resume = saved && saved.state === 'running' && saved.objective === objective ? saved.checkpoint : null;
+    const messages = resume && Array.isArray(resume.messages) ? resume.messages.map(m => ({ ...m })) : [{ role: 'user', content: objective }];
+    const turns = resume && Array.isArray(resume.turns) ? resume.turns : [];
+    const receipts = resume && Array.isArray(resume.receipts) ? resume.receipts : [];
+    const refusals = resume && Array.isArray(resume.refusals) ? resume.refusals : [];
     // Records that were withheld before the model could see them. The run
     // reports them, so a withheld tool result is visible to the operator
     // rather than being silently absent.
-    const quarantines = [];
-    let final = null;
-    const seenIds=new Set(), grantIds=new Set();
-    let proposedCount=0;
+    const quarantines = resume && Array.isArray(resume.quarantines) ? resume.quarantines : [];
+    let final = resume && typeof resume.final === 'string' ? resume.final : null;
+    const seenIds = new Set(resume && Array.isArray(resume.seenIds) ? resume.seenIds : []);
+    const grantIds = new Set(resume && Array.isArray(resume.grantIds) ? resume.grantIds : []);
+    let proposedCount = resume && Number.isInteger(resume.proposedCount) ? resume.proposedCount : 0;
+    const startStep = turns.length;
+    const resumed = startStep > 0;
     // The ledger is optional. When it is present, every authorized tool call
     // becomes a fenced work item in the shared durable scheduler.
     const runHandle = ledger ? ledger.openRun(runId ?? undefined) : null;
-    const ledgerOutcomes = [];
+    const ledgerOutcomes = resume && Array.isArray(resume.ledgerOutcomes) ? resume.ledgerOutcomes : [];
+    // The serializable slice of the loop that a restart needs. Everything
+    // here is plain data: messages, receipts, the ids already spent and the
+    // counters. The one-use grants are deliberately absent, because a grant
+    // is not resumable — a resumed call is a fresh call with a fresh grant.
+    const checkpoint = () => ({
+      messages, turns, receipts, refusals, quarantines,
+      seenIds: [...seenIds], grantIds: [...grantIds], proposedCount, final, ledgerOutcomes
+    });
+    const saveJournal = state => {
+      if (journal === null) return;
+      try { journal.save(runId, { objective, checkpoint: checkpoint(), state }); } catch { /* a journal write never aborts the run */ }
+    };
     // The verifier is optional and only ever consulted once the conversation
     // is complete. Without it the loop keeps its historical behaviour and
     // never claims the objective was fulfilled: receipts prove individual
@@ -160,7 +186,10 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
         const outcome=status==='completed'?'completed':status==='failed'?'failed':status==='incomplete'?'incomplete':(refusals.length?'refused':'failed');
         try{trajectory.recordTrajectory({objective,steps,outcome});}catch{}
       }
-      const record=Object.freeze({status,...(reason?{reason}:{}),objective,turns:Object.freeze(turns),receipts:Object.freeze(receipts),refusals:Object.freeze(refusals),quarantines:Object.freeze(quarantines.slice()),final,stepCount:turns.length,conversationComplete:status==='completed',objectiveVerified,evidence,...(verification?{verification:Object.freeze(verification)}:{}),...(runHandle?{ledger:Object.freeze(ledgerOutcomes.slice())}:{})});
+      const record=Object.freeze({status,...(reason?{reason}:{}),objective,turns:Object.freeze(turns),receipts:Object.freeze(receipts),refusals:Object.freeze(refusals),quarantines:Object.freeze(quarantines.slice()),final,stepCount:turns.length,conversationComplete:status==='completed',objectiveVerified,evidence,...(verification?{verification:Object.freeze(verification)}:{}),...(runHandle?{ledger:Object.freeze(ledgerOutcomes.slice())}:{}),...(journal?{journal:Object.freeze({runId,resumed})}:{})});
+      // A terminal state is written down so a restart does not resume a run
+      // that already ended. Only a `running` checkpoint is resumable.
+      saveJournal(status);
       // The reflection is optional. It is a critique of the finished run, so
       // it is produced after the record exists and is attached to it. A
       // reflection may only draw a lesson from a run whose objective was
@@ -171,7 +200,7 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
       return record;
     }
 
-    for (let step = 0; step < maxSteps; step++) {
+    for (let step = startStep; step < maxSteps; step++) {
       let turn;
       try {
         const request = buildRequest({ system, messages, tools: definitions, maxTokens });
@@ -316,6 +345,10 @@ export function createAgentLoop({ transport, authorizer, maxSteps = 8, maxTokens
       }
 
       turns.push(Object.freeze(record));
+      // The turn is complete: its calls ran and its results are in the
+      // conversation. Writing the checkpoint here is what makes the next
+      // start resume from this turn instead of replaying it.
+      saveJournal('running');
     }
 
     // The step ceiling was reached without a final answer. The work done so

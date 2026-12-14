@@ -187,6 +187,36 @@ unpriced policy ignores it. If the ledger refuses at approval, the approval is
 reverted and recorded, so a policy is never active with an unbound budget.
 
 
+## Resuming an unattended run
+
+A bounded run is not yet a resumable one. Kill the process after three of five
+tool calls and the budget is spent but the work is lost. `src/agent-run-journal.mjs`
+writes the agent loop's conversation down after every completed turn — the
+messages the model has seen, the receipts it produced and the call identifiers
+already spent — and a restart with the same run id continues from the last
+finished turn instead of starting over.
+
+```sh
+ETERNYX_AGENT_RUN_JOURNAL=/private/runs.sqlite \
+ETERNYX_AGENT_RUN_ID=invoice-2026-06 \
+ETERNYX_AGENT_POLICY_STORE=/private/policy.sqlite \
+ETERNYX_LOCAL_MODEL=1 ETERNYX_MODEL=<model> \
+npm run agent -- --json 'Add two lists'
+```
+
+The run id is the operator's to keep across restarts: the same id finds the
+same checkpoint, a different id starts a fresh run. A checkpoint bound to a
+different objective, or one that already reached a terminal state, is not a
+resume. The checkpoint is hash-verified on load, so a torn or tampered row is
+refused rather than resumed from, and the journal keeps a hash-chained,
+append-only event log that `verify()` recomputes.
+
+The journal is **not** the budget. The call counter lives in the durable policy
+store and is spent before a call runs; the journal only records what happened
+so a resume does not repeat it. A crash mid-turn re-runs that one turn, which
+is safe because the five local tools are deterministic and read-only, and the
+durable call ceiling still bounds the total.
+
 ## What this does not do
 
 - It does not give the agent a filesystem, a network or credentials. The tool
@@ -200,4 +230,4 @@ reverted and recorded, so a policy is never active with an unbound budget.
   `src/autonomy-supervisor.mjs` and `src/mandate-ledger.mjs`, documented in
   [continuous autonomy](continuous-autonomy.md).
 
-Run `node --test test/agent-policy.test.mjs test/agent-policy-store.test.mjs`.
+Run `node --test test/agent-policy.test.mjs test/agent-policy-store.test.mjs test/agent-run-journal.test.mjs`.

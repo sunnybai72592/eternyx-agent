@@ -7,6 +7,7 @@ import { openAgentPolicyStore } from './agent-policy-store.mjs';
 import { openCostLedger } from './cost-ledger.mjs';
 import { createAgentLoop, runDigest } from './agent-loop.mjs';
 import { openAgentMissionLedger } from './agent-mission-ledger.mjs';
+import { openAgentRunJournal } from './agent-run-journal.mjs';
 import { createObjectiveVerifier, createToolEvidenceAdjudicator } from './objective-verifier.mjs';
 import { readFileSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
@@ -131,11 +132,27 @@ async function main() {
   const ledger = ledgerPath
     ? openAgentMissionLedger({ path: ledgerPath, scope: { actor: 'local-operator', tenant: 'local' } })
     : null;
+  // A run journal makes the run resumable. It is opt-in through a path, and
+  // it needs a stable run id so a restarted process finds the same checkpoint
+  // instead of starting over. The id is the operator's to keep across restarts.
+  const journalPath = process.env.ETERNYX_AGENT_RUN_JOURNAL;
+  let journal = null;
+  let journalRunId = null;
+  if (journalPath) {
+    if (!isAbsolute(journalPath) || journalPath.includes('\0')) deny('INVALID_RUN_JOURNAL_PATH');
+    journalRunId = process.env.ETERNYX_AGENT_RUN_ID;
+    if (!journalRunId) deny('AGENT_RUN_ID_REQUIRED');
+    journal = openAgentRunJournal(journalPath, {
+      mode: 'local-rehearsal',
+      scope: { actor: 'local-operator', tenant: 'local' }
+    });
+  }
   const options = {
     transport,
     authorizer,
     maxSteps: Number(process.env.ETERNYX_AGENT_MAX_STEPS || 8),
-    ledger
+    ledger,
+    ...(journal ? { journal, runId: journalRunId } : {})
   };
 
   // Whole-objective verification is opt-in. Without a reviewed criteria file
@@ -195,6 +212,7 @@ async function main() {
         console.log(`verification: ${result.verification.state} (${result.verification.reason})`);
       }
       console.log(`\nreceipts: ${result.receipts.length}  refusals: ${result.refusals.length}  grants: ${grantCount()}`);
+      if (journal) console.log(`run: ${journalRunId} (${result.journal?.resumed ? 'resumed' : 'fresh'}, ${result.turns.length} steps)`);
       if (policyStatus) {
         const snapshot = policySnapshot();
         const shown = policyStore ? snapshot.active : snapshot;
@@ -208,6 +226,7 @@ async function main() {
     process.exitCode = result.status === 'completed' ? 0 : 1;
   } finally {
     ledger?.close();
+    journal?.close();
     policyStore?.close();
   }
 }

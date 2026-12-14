@@ -69,6 +69,7 @@ import {createAgentLoop} from './agent-loop.mjs';
 import {createAgentAuthorizer} from './agent-authorization.mjs';
 import {agentPolicyReviewHash,createPolicyBoundAuthorizer} from './agent-policy.mjs';
 import {openAgentPolicyStore} from './agent-policy-store.mjs';
+import {openAgentRunJournal} from './agent-run-journal.mjs';
 import {openPolicyArtifacts,effectiveRetryPolicy} from './policy-artifacts.mjs';
 import {openSemanticMemory} from './semantic-memory.mjs';
 import {createReflectionLoop} from './reflection-loop.mjs';
@@ -543,6 +544,36 @@ export async function acceptLocalRelease(){
     }finally{store.close();ledger.close();}
    }
    pass('agent-policy-cost-ledger-binding',t);
+   t=start();{
+    // The resumable run. A crash between turns must not lose the work already
+    // done or spend the budget on it twice: the journal writes the
+    // conversation down after each completed turn, and a restart with the same
+    // run id continues from there without re-running a completed tool call.
+    const journalPath=join(dir,'agent-run-journal.sqlite');
+    const journal=openAgentRunJournal(journalPath,{mode:'local-rehearsal',scope:{actor:'local-operator',tenant:'local'}});
+    try{
+     const authorizer=createAgentAuthorizer();
+     const objective='Add two lists';
+     let step=0;
+     // The first process finishes turn one and dies before a terminal state:
+     // the terminal save is dropped, which is the window a crash leaves.
+     const crashed={load:id=>journal.load(id),save:(id,req)=>req.state==='running'?journal.save(id,req):undefined};
+     const first=await createAgentLoop({transport:{async complete(){return step++===0?{text:null,toolCalls:[{id:'call_1',name:'math.sum',arguments:{values:[2,3]}}]}:Promise.reject(new Error('MODEL_CONNECTION_ERROR'));}},authorizer,journal:crashed,runId:'gate-run',maxSteps:4}).run(objective);
+     assert.equal(first.status,'failed');
+     assert.equal(journal.load('gate-run').state,'running');
+     assert.equal(journal.load('gate-run').checkpoint.turns.length,1);
+     // The restart continues from the checkpoint instead of the beginning.
+     const second=await createAgentLoop({transport:{async complete(){return {text:'The sum is 5.',toolCalls:[]};}},authorizer,journal,runId:'gate-run',maxSteps:4}).run(objective);
+     assert.equal(second.status,'completed');
+     assert.equal(second.journal.resumed,true);
+     assert.equal(second.turns.length,2);
+     assert.equal(second.receipts.length,1);
+     assert.equal(authorizer.stats().grants,1);
+     assert.equal(journal.load('gate-run').state,'completed');
+     assert.equal(journal.verify().valid,true);
+    }finally{journal.close();}
+   }
+   pass('agent-run-journal-resume',t);
    t=start();{
     // The cross-host lease. The durable scheduler can only see its own
     // process, so two hosts on two machines could both believe they own the
