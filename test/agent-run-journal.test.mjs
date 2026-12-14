@@ -3,10 +3,14 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { execFileSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { openAgentRunJournal } from '../src/agent-run-journal.mjs';
 import { createAgentLoop } from '../src/agent-loop.mjs';
 import { createAgentAuthorizer } from '../src/agent-authorization.mjs';
+
+const cli = fileURLToPath(new URL('../src/agent-run-journal-cli.mjs', import.meta.url));
 
 const scope = { actor: 'local-operator', tenant: 'local' };
 
@@ -140,4 +144,21 @@ test('a checkpoint for a different objective is not resumed', async (t) => {
   }).run('Add two lists');
   assert.equal(result.journal.resumed, false);
   assert.equal(result.turns.length, 1);
+});
+
+test('the journal CLI lists, inspects, verifies and clears a run', (t) => {
+  const { journal, path } = fixture(t);
+  journal.save('run_cli', { objective: 'Add two lists', checkpoint: checkpoint(), state: 'running' });
+  journal.close();
+  const run = args => JSON.parse(execFileSync(process.execPath, [cli, ...args, '--journal', path], { encoding: 'utf8' }));
+  const status = run(['status']);
+  assert.equal(status.runs, 1);
+  assert.equal(status.states.running, 1);
+  const inspected = run(['inspect', '--id', 'run_cli']);
+  assert.equal(inspected.objective, 'Add two lists');
+  assert.equal(inspected.state, 'running');
+  assert.equal(run(['verify']).valid, true);
+  assert.deepEqual(run(['clear', '--id', 'run_cli']), { cleared: true });
+  assert.equal(run(['list']).runs.length, 0);
+  assert.throws(() => run(['inspect', '--id', 'run_cli']), /RUN_NOT_FOUND/);
 });

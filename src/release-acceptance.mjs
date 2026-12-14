@@ -70,6 +70,7 @@ import {createAgentAuthorizer} from './agent-authorization.mjs';
 import {agentPolicyReviewHash,createPolicyBoundAuthorizer} from './agent-policy.mjs';
 import {openAgentPolicyStore} from './agent-policy-store.mjs';
 import {openAgentRunJournal} from './agent-run-journal.mjs';
+import {measureAgentAutonomy} from './agent-autonomy-status.mjs';
 import {openPolicyArtifacts,effectiveRetryPolicy} from './policy-artifacts.mjs';
 import {openSemanticMemory} from './semantic-memory.mjs';
 import {createReflectionLoop} from './reflection-loop.mjs';
@@ -574,6 +575,35 @@ export async function acceptLocalRelease(){
     }finally{journal.close();}
    }
    pass('agent-run-journal-resume',t);
+   t=start();{
+    // The one-command status snapshot. An unattended operator must be able to
+    // read budget, resumable work and spend from one place, and a source that
+    // is not configured must read as unavailable with a reason rather than a
+    // comfortable zero. This gate builds all three stores and checks the
+    // snapshot composes them.
+    const policyPath=join(dir,'autonomy-policy.sqlite');
+    const journalPath=join(dir,'autonomy-journal.sqlite');
+    const ledgerPath=join(dir,'autonomy-ledger.sqlite');
+    const policyStore=openAgentPolicyStore(policyPath,{mode:'local-rehearsal',scope:{actor:'local-operator',tenant:'local'}});
+    const installed=policyStore.install({policy:{policyId:'gate-autonomy',objective:'Add two lists',authorizedTools:['math.sum'],maxCalls:3,maxDurationMs:60000}});
+    policyStore.approve({id:installed.id,reviewHash:installed.reviewHash,confirmation:'APPROVE '+installed.reviewHash});
+    policyStore.authorize({id:'a1',name:'math.sum',arguments:{values:[1]}});
+    policyStore.close();
+    const jr=openAgentRunJournal(journalPath,{mode:'local-rehearsal',scope:{actor:'local-operator',tenant:'local'}});
+    jr.save('gate-run',{objective:'Add two lists',checkpoint:{messages:[],turns:[],receipts:[],refusals:[],quarantines:[],seenIds:[],grantIds:[],proposedCount:0,final:null,ledgerOutcomes:[]},state:'running'});
+    jr.close();
+    const lg=openCostLedger(ledgerPath);lg.openMission({actor:'local-operator',tenant:'local'},'agent-policy-x',2000);lg.reserve({actor:'local-operator',tenant:'local'},'agent-policy-x',2000);lg.charge({actor:'local-operator',tenant:'local'},'agent-policy-x',400);lg.closeMission({actor:'local-operator',tenant:'local'},'agent-policy-x',0);lg.close();
+    const snapshot=measureAgentAutonomy({env:{ETERNYX_AGENT_POLICY_STORE:policyPath,ETERNYX_AGENT_RUN_JOURNAL:journalPath,ETERNYX_AGENT_COST_LEDGER:ledgerPath},scope:{actor:'local-operator',tenant:'local'}});
+    assert.equal(snapshot.budgetOpen,true);
+    assert.equal(snapshot.policy.active.remaining,2);
+    assert.equal(snapshot.resumableRuns,1);
+    assert.equal(snapshot.journal.resumable[0].runId,'gate-run');
+    assert.equal(snapshot.ledger.spentMicro,400);
+    const empty=measureAgentAutonomy({env:{},scope:{actor:'local-operator',tenant:'local'}});
+    assert.equal(empty.policy.available,false);
+    assert.equal(empty.budgetOpen,false);
+   }
+   pass('agent-autonomy-status-console',t);
    t=start();{
     // The cross-host lease. The durable scheduler can only see its own
     // process, so two hosts on two machines could both believe they own the

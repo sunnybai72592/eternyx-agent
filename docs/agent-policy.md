@@ -211,6 +211,39 @@ resume. The checkpoint is hash-verified on load, so a torn or tampered row is
 refused rather than resumed from, and the journal keeps a hash-chained,
 append-only event log that `verify()` recomputes.
 
+Operators inspect a journal without running the agent:
+
+```sh
+npm run journal:agent -- status   --journal /private/runs.sqlite
+npm run journal:agent -- list     --journal /private/runs.sqlite
+npm run journal:agent -- inspect  --journal /private/runs.sqlite --id invoice-2026-06
+npm run journal:agent -- verify   --journal /private/runs.sqlite
+npm run journal:agent -- clear    --journal /private/runs.sqlite --id invoice-2026-06
+```
+
+`clear` drops the resumable checkpoint so the next start with that id is
+fresh; the event log keeps the fact that it was cleared.
+
+## One view for an unattended operator
+
+Before walking away, an operator wants one answer: is a budget still open,
+what runs can resume, and what has been spent. `src/agent-autonomy-status.mjs`
+composes the three stores into one read-only snapshot:
+
+```sh
+ETERNYX_AGENT_POLICY_STORE=/private/policy.sqlite \
+ETERNYX_AGENT_RUN_JOURNAL=/private/runs.sqlite \
+ETERNYX_AGENT_COST_LEDGER=/private/cost.sqlite \
+npm run autonomy:agent
+```
+
+It reads each store in the operator's own review mode, closes it again, and
+never creates or writes one. A source that is not configured, or is on disk
+but cannot be read, is reported as `available: false` with the reason attached
+rather than as a comfortable zero. The snapshot lifts the two facts that
+matter most to the top: `budgetOpen` (an active policy still has calls or money
+left) and `resumableRuns` (journal checkpoints in the `running` state).
+
 The journal is **not** the budget. The call counter lives in the durable policy
 store and is spent before a call runs; the journal only records what happened
 so a resume does not repeat it. A crash mid-turn re-runs that one turn, which
@@ -230,4 +263,4 @@ durable call ceiling still bounds the total.
   `src/autonomy-supervisor.mjs` and `src/mandate-ledger.mjs`, documented in
   [continuous autonomy](continuous-autonomy.md).
 
-Run `node --test test/agent-policy.test.mjs test/agent-policy-store.test.mjs test/agent-run-journal.test.mjs`.
+Run `node --test test/agent-policy.test.mjs test/agent-policy-store.test.mjs test/agent-run-journal.test.mjs test/agent-autonomy-status.test.mjs`.
