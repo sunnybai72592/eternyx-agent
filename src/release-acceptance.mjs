@@ -68,6 +68,7 @@ import {createObjectiveVerifier,createToolEvidenceAdjudicator} from './objective
 import {createAgentLoop} from './agent-loop.mjs';
 import {createAgentAuthorizer} from './agent-authorization.mjs';
 import {agentPolicyReviewHash,createPolicyBoundAuthorizer} from './agent-policy.mjs';
+import {openAgentPolicyStore} from './agent-policy-store.mjs';
 import {openPolicyArtifacts,effectiveRetryPolicy} from './policy-artifacts.mjs';
 import {openSemanticMemory} from './semantic-memory.mjs';
 import {createReflectionLoop} from './reflection-loop.mjs';
@@ -476,6 +477,29 @@ export async function acceptLocalRelease(){
     assert.equal(authorizer.authorize({id:'p3',name:'math.sum',arguments:{values:[1]}}).reason,'AGENT_POLICY_CALL_BUDGET_EXHAUSTED');
    }
    pass('policy-bound-agent-autonomy',t);
+   t=start();{
+    // The durable agent budget. The in-process policy proves the bounds; this
+    // proves they survive a restart, because a budget that resets when the
+    // process restarts is not a budget.
+    const storePath=join(dir,'agent-policy.sqlite');
+    const policy={policyId:'gate-durable',objective:'Add two lists',authorizedTools:['math.sum'],maxCalls:2,maxDurationMs:60000};
+    let store=openAgentPolicyStore(storePath,{mode:'local-rehearsal',scope:{actor:'local-operator',tenant:'local'}});
+    const installed=store.install({policy});
+    assert.equal(store.authorize({id:'p1',name:'math.sum',arguments:{values:[1]}}).reason,'AGENT_POLICY_NO_ACTIVE_POLICY');
+    const approved=store.approve({id:installed.id,reviewHash:installed.reviewHash,confirmation:'APPROVE '+installed.reviewHash});
+    assert.equal(approved.state,'active');
+    assert.equal(store.authorize({id:'p1',name:'math.sum',arguments:{values:[1]}}).decision,'approved');
+    store.close();
+    store=openAgentPolicyStore(storePath,{mode:'local-rehearsal',scope:{actor:'local-operator',tenant:'local'}});
+    try{
+     assert.equal(store.inspect(installed.id).calls,1);
+     assert.equal(store.inspect(installed.id).remaining,1);
+     assert.equal(store.authorize({id:'p2',name:'math.sum',arguments:{values:[2]}}).decision,'approved');
+     assert.equal(store.authorize({id:'p3',name:'math.sum',arguments:{values:[3]}}).reason,'AGENT_POLICY_CALL_BUDGET_EXHAUSTED');
+     assert.equal(store.verify().valid,true);
+    }finally{store.close();}
+   }
+   pass('durable-agent-policy-budget',t);
    t=start();{
     // The cross-host lease. The durable scheduler can only see its own
     // process, so two hosts on two machines could both believe they own the

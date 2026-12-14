@@ -87,14 +87,60 @@ denied with `AGENT_POLICY_REVOKED`. A clock that rolls back, or a run that
 reaches `maxDurationMs`, is denied with `AGENT_POLICY_EXPIRED` rather than
 silently extending the window.
 
+## The durable budget
+
+An in-process policy is bounded for one run. Restart the process and the call
+counter starts at zero, so the same approval could be spent again. That is a
+suggestion, not a budget. `src/agent-policy-store.mjs` writes the budget down:
+
+- the installed policy and its derived review hash,
+- the approval, the expiry window (fixed at approval) and the call and grant
+  counters,
+- a hash-chained, append-only event log that `verify()` recomputes.
+
+Every authorized call increments the counter inside one transaction *after*
+its one-use grant is consumed, so a crash anywhere after the grant spends the
+budget. A denial spends nothing. Reopening the store continues from the exact
+count and window that were written.
+
+```sh
+# Install (inert) and print the id + review hash.
+npm run policy:agent -- install --store /private/policy.sqlite --policy /private/policy.json
+
+# Approve once with the exact typed confirmation.
+npm run policy:agent -- approve --store /private/policy.sqlite \
+  --id <id> --review-hash <hash> --confirmation "APPROVE <hash>"
+
+# Inspect, revoke, read the chain and verify it.
+npm run policy:agent -- status --store /private/policy.sqlite
+npm run policy:agent -- revoke --store /private/policy.sqlite --id <id>
+npm run policy:agent -- events --store /private/policy.sqlite
+npm run policy:agent -- verify --store /private/policy.sqlite
+```
+
+Point a run at the active durable policy instead of the per-call authorizer:
+
+```sh
+ETERNYX_AGENT_POLICY_STORE=/private/policy.sqlite \
+ETERNYX_LOCAL_MODEL=1 ETERNYX_MODEL=<model> \
+npm run agent -- --json 'Add two lists'
+```
+
+Only one policy may be active at a time, for the same reason the supervisor
+allows one mandate: two budgets running at once each look bounded while the
+host carries both. The store is scope-bound: a file written for one
+actor/tenant refuses to open for another. `ETERNYX_AGENT_POLICY_PATH` and
+`ETERNYX_AGENT_POLICY_STORE` are mutually exclusive.
+
 ## What this does not do
 
 - It does not give the agent a filesystem, a network or credentials. The tool
   surface is still the five deterministic local tools.
 - It does not price a call in money. `maxCalls` is the budget; the cost
   ledger still governs spend on the mission path.
-- It does not survive the process. A durable, host-level, multi-cycle mandate
-  is `src/autonomy-supervisor.mjs` and is documented in
+- The durable store survives a process restart on one host. Cross-host
+  arbitration, leases and multi-cycle scheduling remain
+  `src/autonomy-supervisor.mjs` and `src/mandate-ledger.mjs`, documented in
   [continuous autonomy](continuous-autonomy.md).
 
-Run `node --test test/agent-policy.test.mjs`.
+Run `node --test test/agent-policy.test.mjs test/agent-policy-store.test.mjs`.

@@ -3,6 +3,7 @@ import { createOllamaTransport } from './ollama-transport.mjs';
 import { createOpenAICompatibleTransport } from './openai-compatible-transport.mjs';
 import { createAgentAuthorizer } from './agent-authorization.mjs';
 import { createPolicyBoundAuthorizer, agentPolicyReviewHash } from './agent-policy.mjs';
+import { openAgentPolicyStore } from './agent-policy-store.mjs';
 import { createAgentLoop, runDigest } from './agent-loop.mjs';
 import { openAgentMissionLedger } from './agent-mission-ledger.mjs';
 import { createObjectiveVerifier, createToolEvidenceAdjudicator } from './objective-verifier.mjs';
@@ -79,9 +80,29 @@ async function main() {
   // one-use grant. The policy is inert unless the exact typed confirmation is
   // supplied, and it is bound to the objective the operator is running.
   const policyPath = process.env.ETERNYX_AGENT_POLICY_PATH;
+  // A durable store is the stronger form: the reviewed budget is written to
+  // SQLite, so restarting the process does not reset the call count or the
+  // expiry window. Exactly one of the two policy sources may be given.
+  const policyStorePath = process.env.ETERNYX_AGENT_POLICY_STORE;
   let authorizer;
   let policyStatus = null;
-  if (policyPath) {
+  let policyStore = null;
+  if (policyPath && policyStorePath) deny('AMBIGUOUS_AGENT_POLICY');
+  if (policyStorePath) {
+    if (!isAbsolute(policyStorePath) || policyStorePath.includes('\0')) deny('INVALID_POLICY_STORE_PATH');
+    policyStore = openAgentPolicyStore(policyStorePath, {
+      mode: 'local-rehearsal',
+      scope: {
+        actor: process.env.ETERNYX_POLICY_SCOPE_ACTOR || 'local-operator',
+        tenant: process.env.ETERNYX_POLICY_SCOPE_TENANT || 'local'
+      }
+    });
+    const active = policyStore.active();
+    if (!active) deny('AGENT_POLICY_NO_ACTIVE_POLICY');
+    if (active.objective !== objective) deny('AGENT_POLICY_OBJECTIVE_MISMATCH');
+    authorizer = policyStore;
+    policyStatus = policyStore.status();
+  } else if (policyPath) {
     if (!isAbsolute(policyPath) || policyPath.includes('\0')) deny('INVALID_AGENT_POLICY');
     let policy;
     try { policy = JSON.parse(readFileSync(policyPath, 'utf8')); } catch { deny('INVALID_AGENT_POLICY'); }
@@ -129,6 +150,14 @@ async function main() {
     options.criteria = criteria;
   }
 
+  // The two policy sources expose different surfaces: the in-process
+  // authorizer counts grants in memory, the durable store keeps them per
+  // policy. Normalize both for the report.
+  const grantCount = () => policyStore
+    ? policyStore.status().policies.reduce((sum, p) => sum + p.grants, 0)
+    : authorizer.stats().grants;
+  const policySnapshot = () => policyStore ? policyStore.status() : (policyStatus ? authorizer.status() : null);
+
   try {
     const result = verify
       ? await runVerifiedObjective(objective, options)
@@ -136,8 +165,8 @@ async function main() {
     const payload = {
       ...result,
       digest: runDigest(result),
-      grants: authorizer.stats().grants,
-      ...(policyStatus ? { policy: authorizer.status() } : {})
+      grants: grantCount(),
+      ...(policyStatus ? { policy: policySnapshot() } : {})
     };
     if (json) {
       console.log(JSON.stringify(payload, null, 2));
@@ -155,16 +184,18 @@ async function main() {
       if (result.verification) {
         console.log(`verification: ${result.verification.state} (${result.verification.reason})`);
       }
-      console.log(`\nreceipts: ${result.receipts.length}  refusals: ${result.refusals.length}  grants: ${authorizer.stats().grants}`);
+      console.log(`\nreceipts: ${result.receipts.length}  refusals: ${result.refusals.length}  grants: ${grantCount()}`);
       if (policyStatus) {
-        const status = authorizer.status();
-        console.log(`policy: ${status.policyId} (${status.state}) ${status.calls}/${status.maxCalls} calls`);
+        const snapshot = policySnapshot();
+        const shown = policyStore ? snapshot.active : snapshot;
+        if (shown) console.log(`policy: ${shown.policyId} (${shown.state}) ${shown.calls}/${shown.maxCalls} calls, ${shown.remaining} remaining`);
       }
       console.log(`digest: ${payload.digest}`);
     }
     process.exitCode = result.status === 'completed' ? 0 : 1;
   } finally {
     ledger?.close();
+    policyStore?.close();
   }
 }
 
