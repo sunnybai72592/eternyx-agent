@@ -482,6 +482,7 @@ $('memory-load').addEventListener('click',()=>{if(!busy)loadMemory();});
   show('chat-state',session.chatEnabled?(session.chatLocality==='remote'?'Hosted model':'Local model'):'Disabled');
   show('planner-state',session.planningEnabled?'Local model':'Disabled');
   show('memory-state',session.memoryEnabled?'Enabled':'Disabled');
+  show('history-state',session.historyEnabled?'On':'Disabled');
   const hosted=session.chatLocality==='remote';
   setBanner('ready',session.banner+' Model: '+(session.model?session.model:'not configured')+'. Tools: '+session.tools.length+' local computations. No external channels, no host execution.'+(hosted?' Chat runs on a hosted provider, so your messages leave this machine.':''));
   if(hosted){
@@ -496,6 +497,7 @@ $('memory-load').addEventListener('click',()=>{if(!busy)loadMemory();});
   show('chat-state','Offline');
   show('planner-state','Offline');
   show('memory-state','Offline');
+  show('history-state','Offline');
  }
  refresh();
 })();

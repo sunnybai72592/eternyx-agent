@@ -121,6 +121,15 @@ history along with its notes.
 The panel reads it through `GET /api/missions` and refreshes after an execution
 and on sign-in, so the record on screen is the record on disk.
 
+The ledger renders each mission as a collapsed disclosure: the objective, when
+it ran and its status are visible at a glance, and opening it shows the exact
+stored task graph — the same graph a replay would review again. Collapsed rows
+stay collapsed because a closed `details` hides everything but its summary; the
+stylesheet states that explicitly, since setting a display on the children would
+otherwise beat the browser's own rule and leak the task list open. A row
+recorded before the task graph was stored is shown with a note saying it cannot
+be replayed rather than a button that would fail.
+
 ### Replaying a past mission
 
 A stored row keeps the mission's task graph alongside the receipts, in

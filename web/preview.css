@@ -29,7 +29,7 @@
 .example-chips{display:flex;flex-wrap:wrap;gap:8px}
 .chip{min-height:44px;padding:9px 14px;border-radius:999px;border:1px solid var(--edge);background:var(--field);color:var(--text);font-weight:650;font-size:.85rem;cursor:pointer;width:auto}
 .chip:hover{border-color:var(--accent)}
-.chip:disabled{opacity:.55;cursor:not-allowed}
+button.chip:disabled{opacity:.55;cursor:not-allowed}
 @media(max-width:760px){.start-steps{grid-template-columns:minmax(0,1fr)}}
 
 /* Recent missions read as a scannable record when collapsed and as the exact
@@ -49,3 +49,140 @@
    here explicitly. */
 .history-item:not([open])>:not(summary){display:none}
 .history-item>button{margin:0 14px 14px}
+
+/* ==========================================================================
+   The preview, dressed.
+   The shared layer gives every page glass and depth; this file adds the parts
+   that are specific to the workspace: a hero for the first step, cards that
+   lift, and a banner that reads as an instrument rather than a strip.
+   ========================================================================== */
+.preview-banner{
+  position:relative;
+  background:linear-gradient(180deg,var(--glass-hi),transparent),var(--glass-bg-strong);
+  -webkit-backdrop-filter:blur(18px) saturate(140%);
+  backdrop-filter:blur(18px) saturate(140%);
+  border-bottom:1px solid var(--glass-hair);
+  padding:12px clamp(16px,3vw,36px);
+  font-size:.86rem;letter-spacing:.005em;
+}
+.preview-banner::before{
+  content:"";position:absolute;left:0;top:0;bottom:0;width:3px;
+  background:linear-gradient(180deg,var(--accent),transparent);
+}
+.preview-banner[data-state=ready]::before{background:linear-gradient(180deg,var(--success),transparent)}
+.preview-banner[data-state=limited]::before{background:linear-gradient(180deg,#f0b25e,transparent)}
+.preview-label{border-color:color-mix(in srgb,var(--accent) 45%,transparent);color:var(--text);background:color-mix(in srgb,var(--accent) 10%,var(--glass-field))}
+.preview-label .dot{box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 18%,transparent)}
+@media(prefers-reduced-motion:no-preference){
+ .preview-label .dot{animation:pulse-dot 3.4s var(--ease) infinite}
+ @keyframes pulse-dot{0%,100%{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 16%,transparent)}50%{box-shadow:0 0 0 7px color-mix(in srgb,var(--accent) 5%,transparent)}}
+}
+
+/* The account gate is the first thing anyone sees, so it is centred, generous
+   and quiet — one decision, no clutter. */
+.account-gate{
+  max-width:620px;margin:clamp(24px,6vw,72px) auto;
+  padding:clamp(24px,4vw,40px);
+  border-radius:var(--radius-xl);
+  box-shadow:var(--lift-3),0 1px 0 var(--glass-hi) inset;
+}
+.account-gate h2{font-size:clamp(1.5rem,2.6vw,2rem);letter-spacing:-.03em;margin:0 0 12px}
+.account-gate form{border-top:1px solid var(--glass-hair);margin-top:20px;padding-top:20px;gap:10px}
+.account-gate .actions{margin-top:18px}
+#account-status{margin-top:16px;font-size:.88rem}
+
+/* The hero: the one panel that explains the product. It gets a wider radius,
+   a warmer wash and a larger heading than any other surface. */
+.start-panel{
+  padding:clamp(24px,3.6vw,40px);
+  border-radius:var(--radius-xl);
+  background:
+    radial-gradient(120% 140% at 0% 0%,color-mix(in srgb,var(--accent) 14%,transparent),transparent 55%),
+    linear-gradient(168deg,var(--glass-hi),transparent 40%),
+    var(--glass-bg);
+  box-shadow:var(--lift-3),0 1px 0 var(--glass-hi) inset;
+}
+.start-panel::before{opacity:1;height:1px;background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--accent) 70%,transparent),transparent)}
+.start-panel h2{font-size:clamp(1.45rem,2.8vw,2.15rem);letter-spacing:-.035em;margin:0}
+.start-panel .tag{background:color-mix(in srgb,var(--accent) 12%,var(--glass-field));border-color:color-mix(in srgb,var(--accent) 35%,transparent)}
+.start-lead{max-width:64ch;font-size:1rem;line-height:1.6}
+
+/* Steps as three lit cards that lift on hover, with the number as a gradient
+   disc. The arrow between them is drawn with a pseudo-element so the markup
+   stays a plain ordered list. */
+.start-steps{gap:14px;margin:22px 0 8px}
+.start-steps li{
+  position:relative;
+  background:linear-gradient(180deg,var(--glass-hi),transparent 55%),var(--glass-field);
+  border:1px solid var(--glass-hair);
+  border-radius:var(--radius);
+  padding:18px;
+  transition:transform .25s var(--ease),border-color .25s var(--ease),box-shadow .25s var(--ease);
+}
+.start-steps li:hover{
+  transform:translateY(-3px);
+  border-color:color-mix(in srgb,var(--accent) 32%,var(--glass-hair));
+  box-shadow:0 22px 44px -28px color-mix(in srgb,var(--accent) 60%,transparent);
+}
+.start-steps li strong{font-size:.95rem;letter-spacing:-.01em}
+.start-steps li p{margin:6px 0 0;font-size:.83rem;line-height:1.5}
+.step-num{
+  width:34px;height:34px;font-size:.92rem;
+  background:linear-gradient(150deg,color-mix(in srgb,var(--accent) 96%,#fff),color-mix(in srgb,var(--accent) 58%,#0b0d15));
+  color:#fff;
+  box-shadow:0 8px 18px -10px color-mix(in srgb,var(--accent) 90%,transparent),0 1px 0 rgba(255,255,255,.4) inset;
+}
+.start-examples-label{margin:20px 0 10px;font-weight:700;font-size:.8rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+
+/* Example chips: glass pills that light up on hover and press on click. */
+/* A chip is a quiet control, not a primary action. It is written as
+   `button.chip` so it beats the lit primary-button rule in the shared layer. */
+button.chip{
+  border-radius:999px;font-weight:650;color:var(--text);
+  background:linear-gradient(180deg,var(--glass-hi),transparent),var(--glass-field);
+  border:1px solid var(--glass-hair);
+  box-shadow:0 1px 0 var(--glass-hi) inset;
+  transition:transform .18s var(--ease),border-color .18s var(--ease),box-shadow .18s var(--ease),background-color .18s var(--ease);
+}
+button.chip:hover{
+  transform:translateY(-2px);
+  border-color:color-mix(in srgb,var(--accent) 55%,transparent);
+  box-shadow:0 14px 30px -18px color-mix(in srgb,var(--accent) 75%,transparent);
+  background:color-mix(in srgb,var(--accent) 10%,var(--glass-field));
+}
+button.chip:active{transform:translateY(0) scale(.985)}
+
+/* The ledger: each mission is a card that opens. The summary line is a grid so
+   the objective, the time and the status never collide on a narrow screen. */
+.history-item{
+  background:linear-gradient(180deg,var(--glass-hi),transparent 50%),var(--glass-field);
+  border:1px solid var(--glass-hair);
+  border-radius:var(--radius);
+  transition:border-color .22s var(--ease),box-shadow .22s var(--ease);
+}
+.history-item:hover{border-color:color-mix(in srgb,var(--accent) 26%,var(--glass-hair))}
+.history-item[open]{border-color:color-mix(in srgb,var(--accent) 38%,var(--glass-hair));box-shadow:0 22px 50px -34px color-mix(in srgb,var(--accent) 70%,transparent)}
+.history-item>summary{list-style:none;border-radius:inherit}
+.history-item>summary::-webkit-details-marker{display:none}
+.history-item>summary::after{
+  content:"›";flex:none;color:var(--muted);font-size:1.1rem;line-height:1;
+  transition:transform .22s var(--ease);transform:rotate(90deg);
+}
+.history-item[open]>summary::after{transform:rotate(-90deg);color:var(--accent)}
+.history-item .tag{background:transparent;font-size:.72rem}
+.history-item.verified .tag{color:var(--success);border-color:color-mix(in srgb,var(--success) 40%,transparent)}
+.history-tasks li{background:color-mix(in srgb,#000 12%,var(--glass-field));border-color:var(--glass-hair)}
+html[data-theme=light] .history-tasks li{background:color-mix(in srgb,#fff 40%,var(--glass-field))}
+.history-item>button{margin:0 14px 16px}
+
+/* Settings and profile get a little more air now that panels are taller. */
+#settings form{gap:10px}
+.shell-hint{line-height:1.5}
+
+/* The ledger is the durable record, so it spans the full width and reads as
+   one continuous timeline rather than a side note. */
+.ledger-panel{grid-column:1/-1}
+.ledger-bar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin:14px 0 4px}
+.ledger-bar #history-summary{margin:0;font-size:.82rem;color:var(--muted);font-variant-numeric:tabular-nums}
+.ledger-panel .item-list{grid-template-columns:repeat(auto-fill,minmax(320px,1fr));align-items:start}
+@media(max-width:760px){.ledger-panel .item-list{grid-template-columns:minmax(0,1fr)}}

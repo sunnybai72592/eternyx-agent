@@ -96,8 +96,8 @@
     <p id="manual-status" role="status"></p>
    </section>
 
-   <section class="panel" id="memory" aria-labelledby="memory-title">
-    <div class="panel-heading"><div><p class="eyebrow">MEMORY</p><h2 id="memory-title">Saved knowledge</h2></div><span class="tag" id="memory-state">Checking</span></div>
+   <section class="panel" id="memory" aria-labelledby="memory-heading">
+    <div class="panel-heading"><div><p class="eyebrow">MEMORY</p><h2 id="memory-heading">Saved knowledge</h2></div><span class="tag" id="memory-state">Checking</span></div>
     <p>Save notes and preferences in this preview's local store. Notes stay scoped to your account.</p>
     <form id="memory-form">
      <label for="memory-kind">Type</label>
@@ -112,13 +112,8 @@
     <div id="memory-list" class="item-list"></div>
    </section>
 
-   <section class="panel" id="history" aria-labelledby="history-title">
-    <div class="panel-heading"><div><p class="eyebrow">LEDGER</p><h2 id="history-title">Recent missions</h2></div><span class="tag" id="history-state">Checking</span></div>
-    <p>Every mission this account has executed, newest first. This is a durable record of what actually ran, kept across sessions and restarts. A mission appears only after it executed.</p>
-    <button type="button" id="history-load" class="secondary" disabled>Refresh history</button>
-    <p id="history-summary" role="status"></p>
-    <div id="history-list" class="item-list"></div>
-   </section>
+
+
   </div>
 
   <div class="governance-column">
@@ -156,7 +151,14 @@
     </div>
     <p class="shell-hint">Deleting the account removes its saved notes and ends every session it owns.</p>
    </section>
-  </div>
+     </div>
+
+  <section class="panel ledger-panel" id="history" aria-labelledby="history-title">
+   <div class="panel-heading"><div><p class="eyebrow">LEDGER</p><h2 id="history-title">Recent missions</h2></div><span class="tag" id="history-state">Checking</span></div>
+   <p>Every mission this account has executed, newest first. This is a durable record of what actually ran, kept across sessions and restarts. A mission appears only after it executed.</p>
+   <div class="ledger-bar"><button type="button" id="history-load" class="secondary" disabled>Refresh history</button><p id="history-summary" role="status"></p></div>
+   <div id="history-list" class="item-list"></div>
+  </section>
  </div>
 </main>
 <footer>ETERNYX · PREVIEW REHEARSAL · Local sandbox runtime, not a production deployment</footer>
