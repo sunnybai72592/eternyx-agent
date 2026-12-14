@@ -52,7 +52,8 @@ import { openMandateEscalationBridge } from './mandate-escalation.mjs';
 // process on one machine, so "another host" is another process on loopback
 // and not another machine; a host is a signed principal only when it is
 // pointed at the authority with one, and the authority socket is plaintext
-// with no TLS or server certificate. No external channel is contacted: the
+// with no TLS (the response is signed, but under a symmetric key shared with
+// the hosts). No external channel is contacted: the
 // escalation transport is a local outbox. Resume is gated on a resolved
 // escalation and on nothing uncertain being left behind, but it trusts the
 // operator key and the ledger to be the whole truth. And no model was called.

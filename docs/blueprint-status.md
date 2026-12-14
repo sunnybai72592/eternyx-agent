@@ -1678,7 +1678,10 @@ authority verifies the HMAC token against an operator key it holds only the
 verification side of, the host id is the principal's subject, a host-scoped
 call may only name its own subject, and a caller with no token, another
 host's token, the wrong tenant or a role without `mission.execute` is refused
-before the ledger runs. `src/mandate-partition-drill.mjs` runs two host
+before the ledger runs; the authority also signs every response with an HMAC
+over the caller's fresh nonce, the status and the exact body, and the host
+refuses a rogue server that cannot sign (`MANDATE_AUTHORITY_UNVERIFIED`).
+`src/mandate-partition-drill.mjs` runs two host
 processes through two proxies against one authority, sharing one supervisor
 store so they arbitrate the same approved mandate. Host A takes the only slot
 under fence 1 and its proxy is severed; it cannot release or reserve; the grant
@@ -1691,9 +1694,11 @@ records it as
 `npm run autonomy:partition` is the operator entry point. What this does not
 close: the authority is one process on one machine, so "another host" is
 another process on loopback and not another machine; the signed principal
-authenticates the caller, but the socket is plaintext loopback with no TLS and
-no server certificate, so the client cannot authenticate the authority in
-return and a token read off the link can be replayed; a host token is a bearer
+authenticates the caller, and the authority signs every response over a fresh
+nonce so the host verifies it in return and an impostor server is refused,
+but the response key is symmetric and shared with the hosts, the socket is
+plaintext loopback with no TLS, and a token read off the link can be replayed;
+a host token is a bearer
 credential in its process environment; the clock is one clock, so clock skew is
 not exercised; the proxy models a clean cut and not packet loss or a half-open
 link; the supervisor store is shared, not replicated; and the authority is not

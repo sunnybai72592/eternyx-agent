@@ -14,10 +14,12 @@
 //
 // What this does not close: the child is a process on the same machine and
 // not a machine on another network, and its clock is the same clock as the
-// authority's. Its per-host signed principal is handed to the process in its
-// environment, which is a bearer credential: a process with the same user can
-// read it. It is a real process making real authenticated socket calls, and it
-// is not a real remote host.
+// authority's. Its per-host signed principal and the response-verification key
+// are handed to the process in its environment, which are bearer secrets: a
+// process with the same user can read them, and the response key is symmetric
+// so the host could also sign as the authority. It is a real process making
+// real mutually authenticated socket calls over a plaintext loopback link, and
+// it is not a real remote host.
 import { createInterface } from 'node:readline';
 import { createHash } from 'node:crypto';
 import { openMandateHost } from './mandate-host.mjs';
@@ -43,7 +45,12 @@ try {
     maxSlots: config.maxSlots,
     ttlMs: config.ttlMs,
     clock: () => config.clockMs,
-    ledger: openMandateAuthorityClient({ url: config.authorityUrl, token: process.env.ETERNYX_MANDATE_HOST_TOKEN ?? null, timeoutMs: config.timeoutMs ?? 2000 })
+    ledger: openMandateAuthorityClient({
+      url: config.authorityUrl,
+      token: process.env.ETERNYX_MANDATE_HOST_TOKEN ?? null,
+      authorityKey: process.env.ETERNYX_MANDATE_AUTHORITY_RESPONSE_KEY ? Buffer.from(process.env.ETERNYX_MANDATE_AUTHORITY_RESPONSE_KEY, 'base64') : null,
+      timeoutMs: config.timeoutMs ?? 2000
+    })
   });
 } catch (error) {
   process.stderr.write('mandate-partition-host: ' + (error instanceof Error ? error.message : String(error)) + '\n');

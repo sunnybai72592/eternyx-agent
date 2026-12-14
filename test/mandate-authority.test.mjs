@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { createServer } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -37,15 +38,17 @@ function install(client) {
   return client.installMandate({ mandateId, manifestHash, level: 4, maxSlots: 2, expiresAt: EXPIRES });
 }
 
+const NONCE = 'a'.repeat(32);
+
 async function rawCall(port, body, token = null) {
-  const headers = { 'Content-Type': 'application/json' };
+  const headers = { 'Content-Type': 'application/json', 'X-Authority-Nonce': NONCE };
   if (token !== null) headers.Authorization = 'Bearer ' + token;
   const response = await fetch(`http://127.0.0.1:${port}/call`, { method: 'POST', headers, body: JSON.stringify(body) });
   return { status: response.status, body: await response.json() };
 }
 
 async function rawGet(port, path, token = null) {
-  const headers = {};
+  const headers = { 'X-Authority-Nonce': NONCE };
   if (token !== null) headers.Authorization = 'Bearer ' + token;
   const response = await fetch(`http://127.0.0.1:${port}${path}`, { method: 'GET', headers });
   return { status: response.status, body: await response.json() };
@@ -199,4 +202,62 @@ test('the client refuses a URL that is not an authority and a malformed token', 
   assert.throws(() => openMandateAuthorityClient({ url: 'not-a-url' }), /INVALID_AUTHORITY_URL/);
   assert.throws(() => openMandateAuthorityClient({ url: 'ftp://127.0.0.1:1' }), /INVALID_AUTHORITY_URL/);
   assert.throws(() => openMandateAuthorityClient({ url: 'http://127.0.0.1:1', token: 'short' }), /INVALID_AUTHORITY_TOKEN/);
+  assert.throws(() => openMandateAuthorityClient({ url: 'http://127.0.0.1:1', authorityKey: Buffer.alloc(16) }), /INVALID_AUTHORITY_RESPONSE_KEY/);
+});
+
+test('the authority signs every response and a client with the key refuses an impostor', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'eternyx-mandate-authority-'));
+  const responseKey = Buffer.alloc(32, 9);
+  const wrongKey = Buffer.alloc(32, 10);
+  const principals = createPrincipalAuthority({ key: KEY, clock: () => CLOCK });
+  const token = issue(principals, 'host-a');
+  const server = createMandateAuthorityServer({ ledgerPath: join(root, 'authority.db'), scope, clock: () => CLOCK, maxSlots: 16, principals, responseKey });
+  const port = await server.listen();
+  try {
+    assert.equal(server.responseSigned, true);
+    const client = openMandateAuthorityClient({ url: `http://127.0.0.1:${port}`, token, authorityKey: responseKey });
+    await install(client);
+    await client.registerHost({ hostId: 'host-a' });
+    assert.equal((await client.hosts())[0].hostId, 'host-a');
+
+    // A client with the wrong key refuses a genuine response rather than
+    // trusting a body it cannot verify.
+    const wrong = openMandateAuthorityClient({ url: `http://127.0.0.1:${port}`, token, authorityKey: wrongKey });
+    await assert.rejects(() => wrong.hosts(), /MANDATE_AUTHORITY_UNVERIFIED/);
+
+    // A request without a nonce cannot be answered with a signature.
+    const noNonce = await fetch(`http://127.0.0.1:${port}/health`);
+    assert.equal(noNonce.status, 400);
+    assert.equal((await noNonce.json()).error, 'AUTHORITY_NONCE_REQUIRED');
+
+    // A rogue server that answers with a plausible body but cannot sign is
+    // refused before the client trusts a byte.
+    const rogue = createServer((req, res) => {
+      const payload = JSON.stringify({ result: [] });
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) });
+      res.end(payload);
+    });
+    await new Promise((resolve, reject) => { rogue.once('error', reject); rogue.listen(0, '127.0.0.1', resolve); });
+    try {
+      const rogueClient = openMandateAuthorityClient({ url: `http://127.0.0.1:${rogue.address().port}`, token, authorityKey: responseKey });
+      await assert.rejects(() => rogueClient.hosts(), /MANDATE_AUTHORITY_UNVERIFIED/);
+    } finally {
+      await new Promise(resolve => rogue.close(resolve));
+    }
+  } finally {
+    await server.close();
+    principals.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('the authority refuses an invalid response key', () => {
+  const root = mkdtempSync(join(tmpdir(), 'eternyx-mandate-authority-'));
+  const principals = createPrincipalAuthority({ key: KEY, clock: () => CLOCK });
+  try {
+    assert.throws(() => createMandateAuthorityServer({ ledgerPath: join(root, 'authority.db'), scope, principals, responseKey: Buffer.alloc(8) }), /INVALID_AUTHORITY_RESPONSE_KEY/);
+  } finally {
+    principals.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

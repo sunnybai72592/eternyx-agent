@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -49,11 +50,17 @@ import { createPartitionProxy } from './partition-proxy.mjs';
 // no token and a caller with a token for the wrong host are both refused
 // before the ledger is consulted.
 //
+// Both ends are authenticated. The authority signs every response with an
+// HMAC over a fresh per-request nonce, the HTTP status and the exact response
+// body, and each host verifies that signature before it trusts a byte. A
+// rogue server on the same URL that cannot sign is refused with
+// `MANDATE_AUTHORITY_UNVERIFIED`.
+//
 // What this does not close: the authority is one process on one machine, so
 // "another host" is another process on loopback and not another machine; the
-// socket has no TLS and no server certificate, so the signed principal proves
-// the caller to the authority but cannot prove the authority to the client,
-// and a token read off the plaintext link can be replayed; a host's token is a
+// socket has no TLS, so the link is readable and a bearer token read off it
+// can be replayed; the response key is symmetric and shared with the hosts, so
+// a host holding it could also sign as the authority; a host's token is a
 // bearer credential in its process environment; the clock is one clock, so
 // clock skew between hosts is not exercised; the proxy models a clean cut and
 // not packet loss, a half-open link or a partition that hangs; a partition
@@ -84,7 +91,11 @@ function openChild({ world }) {
       ttlMs: world.ttlMs,
       clockMs: world.clockMs,
       timeoutMs: 2000
-    })], { stdio: ['pipe', 'pipe', 'inherit'], env: { ...process.env, ETERNYX_MANDATE_HOST_TOKEN: world.token } });
+    })], { stdio: ['pipe', 'pipe', 'inherit'], env: {
+      ...process.env,
+      ETERNYX_MANDATE_HOST_TOKEN: world.token,
+      ETERNYX_MANDATE_AUTHORITY_RESPONSE_KEY: world.responseKey.toString('base64')
+    } });
     reader = createInterface({ input: child.stdout });
     reader.on('line', line => {
       let message;
@@ -155,15 +166,18 @@ async function createWorld({ prefix, maxSlots, ttlMs, clockMs }) {
   // Each host gets its own signed principal, and the token proves the subject
   // rather than naming it.
   const principals = createPrincipalAuthority({ key: randomBytes(32), clock: () => now });
+  // The authority signs every response under its own key; each host verifies
+  // that signature against the same key before trusting a byte.
+  const responseKey = randomBytes(32);
   const tokens = {
     'host-a': principals.issue({ sub: 'host-a', tenant: scope.tenant, role: 'specialist', ttlMs: 3600000 }).token,
     'host-b': principals.issue({ sub: 'host-b', tenant: scope.tenant, role: 'specialist', ttlMs: 3600000 }).token
   };
-  const authority = createMandateAuthorityServer({ ledgerPath: join(root, 'authority.db'), scope, clock: () => now, maxSlots: 16, principals });
+  const authority = createMandateAuthorityServer({ ledgerPath: join(root, 'authority.db'), scope, clock: () => now, maxSlots: 16, principals, responseKey });
   const port = await authority.listen();
 
   const world = {
-    root, scope, supervisor, supervisorPath, authority, principals, tokens, port,
+    root, scope, supervisor, supervisorPath, authority, principals, responseKey, tokens, port,
     mandateId: installed.id,
     maxSlots, ttlMs, clockMs
   };
@@ -230,6 +244,33 @@ async function exclusionPhase({ ttlMs, clockMs, checks }) {
 
     record('the-authority-requires-a-principal-on-every-call',
       world.authority.authenticated === true, { authenticated: world.authority.authenticated });
+
+    // The authority also authenticates itself: a rogue server on a socket
+    // that answers with a plausible body but cannot produce the response
+    // signature is refused before the host trusts a byte.
+    const rogue = createServer((req, res) => {
+      const payload = JSON.stringify({ result: { hostId: 'host-a', state: 'held', slot: 0, fence: 1 } });
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) });
+      res.end(payload);
+    });
+    await new Promise((resolve, reject) => { rogue.once('error', reject); rogue.listen(0, '127.0.0.1', resolve); });
+    let rogueError = null;
+    try {
+      const rogueClient = openMandateAuthorityClient({
+        url: `http://127.0.0.1:${rogue.address().port}`,
+        token: world.tokens['host-a'],
+        authorityKey: world.responseKey
+      });
+      try { await rogueClient.claim({ mandateId: world.mandateId, hostId: 'host-a', ttlMs: 60000 }); }
+      catch (error) { rogueError = error.message; }
+    } finally {
+      await new Promise(resolve => rogue.close(resolve));
+    }
+    record('a-rogue-authority-that-cannot-sign-is-refused',
+      rogueError === 'MANDATE_AUTHORITY_UNVERIFIED', { error: rogueError });
+
+    record('the-authority-signs-every-response',
+      world.authority.responseSigned === true, { responseSigned: world.authority.responseSigned });
 
     const mandateA = await a.send({ op: 'mandate' });
     const mandateB = await b.send({ op: 'mandate' });
@@ -320,7 +361,9 @@ async function exclusionPhase({ ttlMs, clockMs, checks }) {
         tokenBound: true,
         rejectedWithoutToken: anonymousError === 'AUTHORITY_UNAUTHENTICATED',
         rejectedCrossHost: mismatchError === 'AUTHORITY_HOST_MISMATCH',
-        rejectedWithoutCapability: capabilityError === 'CAPABILITY_DENIED'
+        rejectedWithoutCapability: capabilityError === 'CAPABILITY_DENIED',
+        authorityResponseSigned: world.authority.responseSigned === true,
+        rogueAuthorityRefused: rogueError === 'MANDATE_AUTHORITY_UNVERIFIED'
       },
       chainValid: verification.valid === true,
       chainEntries: verification.entries,
@@ -421,10 +464,10 @@ export async function runMandatePartitionDrill({ ttlMs = 1000, clockMs = 1700000
     authenticatedPrincipal: true,
     authorityAuthenticated: true,
     transportEncrypted: false,
-    clientVerifiesAuthority: false,
+    clientVerifiesAuthority: true,
     twoMachines: false,
     realRemoteHost: false,
     hostedDatabase: false,
-    whatThisDoesNotClose: 'What this does not close: the authority is one process on one machine, so "another host" is another process on loopback and not another machine; each host proves possession of a per-host signed principal, so the host id is authenticated, but the socket has no TLS and no server certificate, so the client cannot authenticate the authority in return and a token read off the plaintext link can be replayed; a host token is a bearer credential in its process environment; the clock is one clock, so clock skew between hosts is not exercised; the proxy models a clean cut and not packet loss, a half-open link or a partition that hangs; a partition longer than the grant is indistinguishable from a dead host, so a slow host loses its slot by design; the supervisor store is shared, not replicated; and the authority is not a hosted database.'
+    whatThisDoesNotClose: 'What this does not close: the authority is one process on one machine, so "another host" is another process on loopback and not another machine; each host proves possession of a per-host signed principal and verifies the authority\'s signature over a fresh nonce and the exact response body, so both ends are authenticated, but the socket has no TLS so the link is readable and a token read off it can be replayed; the response key is symmetric and shared with the hosts, so a host holding it could also sign as the authority; a host token and the response key are bearer secrets in its process environment; the clock is one clock, so clock skew between hosts is not exercised; the proxy models a clean cut and not packet loss, a half-open link or a partition that hangs; a partition longer than the grant is indistinguishable from a dead host, so a slow host loses its slot by design; the supervisor store is shared, not replicated; and the authority is not a hosted database.'
   };
 }

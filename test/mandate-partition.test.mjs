@@ -35,11 +35,13 @@ test('a severed mandate host loses its slot to a higher fence and is refused aft
   assert.equal(report.authenticatedPrincipal, true);
   assert.equal(report.authorityAuthenticated, true);
   assert.equal(report.transportEncrypted, false);
-  assert.equal(report.clientVerifiesAuthority, false);
+  assert.equal(report.clientVerifiesAuthority, true);
   assert.equal(report.observed.authentication.required, true);
   assert.equal(report.observed.authentication.rejectedWithoutToken, true);
   assert.equal(report.observed.authentication.rejectedCrossHost, true);
   assert.equal(report.observed.authentication.rejectedWithoutCapability, true);
+  assert.equal(report.observed.authentication.authorityResponseSigned, true);
+  assert.equal(report.observed.authentication.rogueAuthorityRefused, true);
   assert.match(report.whatThisDoesNotClose, /What this does not close/);
   assert.ok(report.checks.length >= 12);
   assert.ok(report.checks.every(check => check.ok === true), JSON.stringify(report.checks.filter(c => !c.ok)));

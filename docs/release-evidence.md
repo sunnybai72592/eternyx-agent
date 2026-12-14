@@ -1176,19 +1176,24 @@ The local HTTP security boundary and actual browser accessibility evidence are r
   verification side of, the host id is the principal's subject, a host-scoped
   call may only name its own subject, and a caller with no token, another
   host's token, the wrong tenant or a role without `mission.execute` is
-  refused before the ledger runs. Evidence:
+  refused before the ledger runs. The authority also signs every response
+  over the caller's fresh nonce, the HTTP status and the exact body
+  (`X-Authority-Signature`), and the client verifies it before trusting a
+  byte, so a rogue server that cannot sign is refused with
+  `MANDATE_AUTHORITY_UNVERIFIED`. Evidence:
   `mandateNetworkPartitionExercised: true`,
   `duplicateActionPreventedAcrossHosts: true`, `twoMachines: false`,
   `realRemoteHost: false`, `hostedDatabase: false`,
   `authenticatedPrincipal: true`, `authorityAuthenticated: true`,
-  `transportEncrypted: false`, `clientVerifiesAuthority: false`,
+  `transportEncrypted: false`, `clientVerifiesAuthority: true`,
   `modelCalls: 0`. The release gate records it as
   `the-mandate-arbitrates-across-two-host-processes-and-a-real-partition`.
   What this does not close: the authority is one process on one machine, so
   "another host" is another process on loopback and not another machine; the
-  signed principal authenticates the caller, but the socket has no TLS and no
-  server certificate, so the client cannot authenticate the authority in
-  return and a token read off the plaintext link can be replayed; the clock is
+  signed principal authenticates the caller and the signed response
+  authenticates the authority, but the response key is symmetric and shared
+  with the hosts, the socket has no TLS, so a token read off the plaintext
+  link can be replayed; the clock is
   one clock, so clock skew is
   not exercised; the proxy models a clean cut and not packet loss or a
   half-open link; the supervisor store is shared, not replicated; and the

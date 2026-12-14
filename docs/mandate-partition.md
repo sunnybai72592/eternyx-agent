@@ -42,6 +42,13 @@ touching the other.
    `AUTHORITY_HOST_MISMATCH`) before the ledger is consulted, and a valid
    principal whose role lacks `mission.execute` is refused
    (`CAPABILITY_DENIED`).
+2. Both ends are authenticated. The authority signs every response with an
+   HMAC-SHA256 over the caller's fresh nonce, the HTTP status and the exact
+   response body (`X-Authority-Signature`); each host verifies it before
+   trusting a byte. A rogue server on another port that answers with a
+   plausible body but cannot sign is refused with
+   `MANDATE_AUTHORITY_UNVERIFIED`, and a request without a nonce is refused
+   with `AUTHORITY_NONCE_REQUIRED`.
 2. Host A acquires the only slot through its own socket, under fence 1.
 3. Proxy A is severed. Host A can no longer reach the authority: its release
    and its reservation both fail with `MANDATE_AUTHORITY_UNREACHABLE`, a real
@@ -85,6 +92,8 @@ network outside this machine. It reports:
 | a caller without a token was refused | `rejectedWithoutToken: true`, `AUTHORITY_UNAUTHENTICATED` |
 | a host could not claim another host's identity | `rejectedCrossHost: true`, `AUTHORITY_HOST_MISMATCH` |
 | a role without the execution capability was refused | `rejectedWithoutCapability: true`, `CAPABILITY_DENIED` |
+| the authority signed every response | `authorityResponseSigned: true`, `clientVerifiesAuthority: true` |
+| a rogue authority that could not sign was refused | `rogueAuthorityRefused: true`, `MANDATE_AUTHORITY_UNVERIFIED` |
 | the cut-off host could not release or reserve | `hostA.releasedAfterSever: false`, `hostA.reservedAfterSever: false` |
 | the takeover was a higher fence | `hostB.takeover: true`, `hostB.fence > hostA.fence` |
 | the restored host was refused | `GRANT_DENIED` on its release and reservation |
@@ -101,20 +110,23 @@ The honest flags are part of the report, not a comment beside it:
 | `authenticatedPrincipal` | `true` | the host id is a verified signed principal's subject |
 | `authorityAuthenticated` | `true` | the authority verifies a signed principal on every call |
 | `transportEncrypted` | `false` | the link is plaintext loopback; there is no TLS |
-| `clientVerifiesAuthority` | `false` | the client cannot authenticate the server in return |
+| `clientVerifiesAuthority` | `true` | the client verifies a per-response signature from the authority |
 
 ## What this does not close
 
 The authority is one process on one machine, so "another host" is another
 process on loopback and not another machine. Each host proves possession of a
 per-host signed principal, so the host id is authenticated rather than named,
-but the socket is plaintext loopback with no TLS and no server certificate:
-the client cannot authenticate the authority in return, and a token read off
-the link can be replayed. A host's token is handed to its process in the
-environment, which is a bearer credential. The clock is one clock, so clock
-skew between hosts is not exercised. The proxy models a clean cut and not
-packet loss, a half-open link or a partition that hangs. A partition longer
-than the grant is indistinguishable from a dead host, so a slow host loses
-its slot by design. The supervisor store is shared between the two processes,
-not replicated, and its budget is still counted by one file; the authority is
-not a hosted database and is not a replicated store.
+and each host verifies the authority's signature over a fresh nonce and the
+exact response body, so both ends are authenticated and an impostor without
+the key is refused. But the response key is symmetric and shared with the
+hosts, so a host holding it could also sign as the authority; the socket is
+plaintext loopback with no TLS, so the link is readable and a token read off
+it can be replayed. A host's token and the response key are handed to its
+process in the environment, which are bearer secrets. The clock is one clock,
+so clock skew between hosts is not exercised. The proxy models a clean cut
+and not packet loss, a half-open link or a partition that hangs. A partition
+longer than the grant is indistinguishable from a dead host, so a slow host
+loses its slot by design. The supervisor store is shared between the two
+processes, not replicated, and its budget is still counted by one file; the
+authority is not a hosted database and is not a replicated store.

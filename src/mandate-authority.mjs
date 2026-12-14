@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { createHash, createHmac } from 'node:crypto';
 import { openMandateLedger } from './mandate-ledger.mjs';
 
 // The mandate authority.
@@ -21,13 +22,20 @@ import { openMandateLedger } from './mandate-ledger.mjs';
 //
 // What this does not close: the authority is one process on one machine, so
 // "another host" is another process on loopback and not another machine. The
-// socket is plaintext loopback with no TLS and no server certificate, so a
-// signed principal authenticates the caller to the authority but the client
-// cannot authenticate the authority in return, and a token read off the link
-// can be replayed. The authority is not replicated, so its database is still
-// one failure domain; and the clock is the authority's clock, so clock skew
-// between hosts is not exercised here.
+// socket is plaintext loopback with no TLS. The caller is authenticated by a
+// signed principal and the authority authenticates its own responses with an
+// HMAC over a per-request nonce and the response body, so a client with the
+// key refuses an impostor that cannot sign; but the response key is symmetric
+// and shared with the hosts, so a host holding it could also sign as the
+// authority, and a token read off the link can still be replayed. The
+// authority is not replicated, so its database is still one failure domain;
+// and the clock is the authority's clock, so clock skew between hosts is not
+// exercised here.
 export const MANDATE_AUTHORITY_SCHEMA = 'eternyx-mandate-authority-v1';
+
+const NONCE = /^[0-9a-f]{32,128}$/;
+const sha256 = value => createHash('sha256').update(value).digest('hex');
+const responseSignature = (key, nonce, status, payload) => createHmac('sha256', key).update(`${nonce}\n${status}\n${sha256(payload)}`).digest('hex');
 
 const MAX_BODY = 65536;
 const deny = code => { throw Error(code); };
@@ -125,13 +133,25 @@ export function createMandateAuthority({ ledgerPath, scope, clock = Date.now, ma
 // no token, a forged token, an expired token, the wrong tenant or a role
 // without the capability is refused by the authority before the ledger is
 // ever consulted.
+//
+// Responses. When the operator supplies `responseKey`, every response is
+// signed: the caller sends a fresh nonce in `X-Authority-Nonce` and the
+// authority returns `X-Authority-Signature`, an HMAC-SHA256 over the nonce,
+// the HTTP status and the SHA-256 of the exact response body. A client that
+// holds the key therefore refuses a server that cannot sign, and a captured
+// response cannot be replayed to a new request because the nonce is fresh.
+// This is symmetric authentication of the endpoint, not TLS: the body is
+// still readable on the link and the bearer token is still replayable.
 const HOST_SCOPED_OPS = Object.freeze(new Set([
   'registerHost', 'claim', 'renew', 'release', 'reserveAction', 'settleAction'
 ]));
 
-export function createMandateAuthorityServer({ ledgerPath, scope, clock = Date.now, maxSlots = 16, host = '127.0.0.1', principals = null } = {}) {
+export function createMandateAuthorityServer({ ledgerPath, scope, clock = Date.now, maxSlots = 16, host = '127.0.0.1', principals = null, responseKey = null } = {}) {
   if (!principals || typeof principals.verify !== 'function' || typeof principals.requireCapability !== 'function') {
     deny('AUTHORITY_PRINCIPALS_REQUIRED');
+  }
+  if (responseKey !== null && (!Buffer.isBuffer(responseKey) || responseKey.length < 32)) {
+    deny('INVALID_AUTHORITY_RESPONSE_KEY');
   }
   const authority = createMandateAuthority({ ledgerPath, scope, clock, maxSlots });
   const tenant = scope?.tenant;
@@ -154,9 +174,20 @@ export function createMandateAuthorityServer({ ledgerPath, scope, clock = Date.n
   }
 
   const server = createServer(async (req, res) => {
+    const nonce = req.headers['x-authority-nonce'];
     const send = (status, body) => {
       const payload = JSON.stringify(body);
-      res.writeHead(status, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) });
+      const headers = { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) };
+      if (responseKey !== null) {
+        if (typeof nonce !== 'string' || !NONCE.test(nonce)) {
+          const refusal = JSON.stringify({ error: 'AUTHORITY_NONCE_REQUIRED' });
+          res.writeHead(400, { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(refusal) });
+          res.end(refusal);
+          return;
+        }
+        headers['X-Authority-Signature'] = responseSignature(responseKey, nonce, status, payload);
+      }
+      res.writeHead(status, headers);
       res.end(payload);
     };
     const refusal = code => {
@@ -195,6 +226,7 @@ export function createMandateAuthorityServer({ ledgerPath, scope, clock = Date.n
     authority,
     ledger: authority.ledger,
     authenticated: true,
+    responseSigned: responseKey !== null,
     async listen() {
       await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, host, resolve); });
       return server.address().port;

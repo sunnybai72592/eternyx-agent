@@ -3951,8 +3951,10 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      // when its link returns. A second phase proves the duplicate-action rule
      // across two live hosts. Each host is a signed principal, and a caller
      // without a token, with another host's token, or without the execution
-     // capability is refused before the ledger is consulted. It is honest that
-     // this is one machine and not two, and that the link is plaintext.
+     // capability is refused before the ledger is consulted. The authority
+     // also signs every response over a fresh nonce, and a rogue server that
+     // cannot sign is refused. It is honest that this is one machine and not
+     // two, and that the link is plaintext.
     {
      let t=start();
      const drillSource=readFileSync(join(root,'src','mandate-partition-drill.mjs'),'utf8');
@@ -3962,6 +3964,9 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      const authoritySource=readFileSync(join(root,'src','mandate-authority.mjs'),'utf8');
      assert.match(authoritySource,/AUTHORITY_UNAUTHENTICATED/);
      assert.match(authoritySource,/AUTHORITY_HOST_MISMATCH/);
+     assert.match(authoritySource,/X-Authority-Signature/);
+     const authorityClientSource=readFileSync(join(root,'src','mandate-authority-client.mjs'),'utf8');
+     assert.match(authorityClientSource,/MANDATE_AUTHORITY_UNVERIFIED/);
      const report=await runMandatePartitionDrill({ttlMs:1000});
      assert.equal(report.passed,true);
      assert.equal(report.mandateNetworkPartitionExercised,true);
@@ -3973,10 +3978,12 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      assert.equal(report.authenticatedPrincipal,true);
      assert.equal(report.authorityAuthenticated,true);
      assert.equal(report.transportEncrypted,false);
-     assert.equal(report.clientVerifiesAuthority,false);
+     assert.equal(report.clientVerifiesAuthority,true);
      assert.equal(report.observed.authentication.rejectedWithoutToken,true);
      assert.equal(report.observed.authentication.rejectedCrossHost,true);
      assert.equal(report.observed.authentication.rejectedWithoutCapability,true);
+     assert.equal(report.observed.authentication.authorityResponseSigned,true);
+     assert.equal(report.observed.authentication.rogueAuthorityRefused,true);
      assert.equal(report.observed.exclusion.hostA.releasedAfterSever,false);
      assert.equal(report.observed.exclusion.hostA.reservedAfterSever,false);
      assert.equal(report.observed.exclusion.hostB.takeover,true);
