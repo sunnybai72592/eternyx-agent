@@ -107,6 +107,19 @@ test('a signed-in account reviews and executes a real mission',async t=>{
  assert.equal(executed.value.result.receipts[0].output.sum,45);
 });
 
+test('sign-up and sign-in work behind a TLS-terminating proxy',async t=>{
+ const runtime=await start(t);
+ const host=new URL(runtime.origin).host;
+ const proxied={origin:'https://public-preview.example',host,'x-forwarded-proto':'https','x-forwarded-host':'public-preview.example'};
+ const registered=await call(runtime,{path:'/api/account/register',body:{email:'proxy@example.com',password:'correct horse battery'},headers:proxied});
+ assert.equal(registered.status,200);
+ assert.equal(registered.value.account.email,'proxy@example.com');
+ assert.ok(registered.value.sessionToken);
+ const signedIn=await call(runtime,{path:'/api/account/sign-in',body:{email:'proxy@example.com',password:'correct horse battery'},headers:proxied});
+ assert.equal(signedIn.status,200);
+ assert.ok(signedIn.value.sessionToken);
+});
+
 test('the preview runtime refuses cross-origin writes and missing preview headers',async t=>{
  const runtime=await start(t);
  const crossOrigin=await call(runtime,{path:'/api/account/register',body:{email:'x@example.com',password:'correct horse battery'},headers:{origin:'https://evil.example'}});

@@ -65,8 +65,12 @@ that matter once there is an account at all:
 The runtime refuses rather than half-answering:
 
 - Every write needs the `X-Eternyx-Preview: 1` header and, if the browser
-  sends an `Origin`, an origin equal to the one the request was sent to. A
-  cross-site write is `CROSS_ORIGIN_DENIED`.
+  sends an `Origin`, an origin whose host matches the request's `Host` or the
+  proxy's `X-Forwarded-Host`. A cross-site write is `CROSS_ORIGIN_DENIED`.
+  The host, not the scheme, is what decides same-site: the preview runs
+  behind a TLS-terminating proxy, so the browser's `https://` origin never
+  string-equals the internal `http://` request URL, and comparing the full
+  origin refused every sign-up and sign-in from the public preview.
 - The workspace needs a signed-in account. An anonymous chat, plan or
   execution is `SIGN_IN_REQUIRED`.
 - The route set is closed. There is no route for a shell, a file, a

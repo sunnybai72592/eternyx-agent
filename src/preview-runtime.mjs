@@ -183,7 +183,13 @@ export async function startPreviewRuntime({
   res.setHeader('Content-Security-Policy',"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors *; object-src 'none'");
   res.setHeader('X-Robots-Tag','noindex, nofollow');
   const json=(status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value));};
-  const ip=req.socket.remoteAddress??'unknown';
+  // The preview is proxied, so the socket address is the proxy for every
+  // visitor. Keying the per-IP rate limit on it would let one busy visitor
+  // lock out everyone else. The proxy's X-Forwarded-For names the client; the
+  // first entry is the closest thing to a real client and the socket address
+  // is the fallback when no proxy header is present.
+  const forwardedFor=(req.headers['x-forwarded-for']??'').split(',')[0].trim();
+  const ip=forwardedFor||req.socket.remoteAddress||'unknown';
   if(!limit(ip))return json(429,{error:'PREVIEW_RATE_LIMITED'});
   try{
    if(req.method==='GET'||req.method==='HEAD'){
@@ -207,8 +213,29 @@ export async function startPreviewRuntime({
    if(req.method!=='POST')return json(405,{error:'METHOD_DENIED'});
    // Cross-site writes are refused. The request must come from this origin
    // and carry a header that a plain cross-site form cannot set.
-   const selfOrigin='http'+(req.socket.encrypted?'s':'')+'://'+(req.headers.host??'');
-   if(req.headers.origin&&req.headers.origin!==selfOrigin)return json(403,{error:'CROSS_ORIGIN_DENIED'});
+   //
+   // The preview is served behind a TLS-terminating proxy, so the browser's
+   // Origin (https://public-host) never string-equals the internal request
+   // URL (http://127.0.0.1:port). Comparing the full origin refused every
+   // sign-up and sign-in from the public preview. The host is what decides
+   // same-site: accept an Origin whose host matches the Host header or the
+   // proxy's X-Forwarded-Host, ignoring the scheme, and refuse everything
+   // else. The X-Eternyx-Preview header below is still required, and no CORS
+   // response headers are sent, so a cross-site page can neither forge the
+   // header nor read a reply.
+   const originHost=origin=>{
+    if(typeof origin!=='string')return null;
+    try{return new URL(origin).host.toLowerCase();}catch{return null;}
+   };
+   const headerHost=value=>typeof value==='string'?value.split(',')[0].trim().toLowerCase():'';
+   const allowedHosts=new Set([
+    headerHost(req.headers.host),
+    headerHost(req.headers['x-forwarded-host'])
+   ].filter(Boolean));
+   if(req.headers.origin){
+    const host=originHost(req.headers.origin);
+    if(!host||!allowedHosts.has(host))return json(403,{error:'CROSS_ORIGIN_DENIED'});
+   }
    if(req.headers['x-eternyx-preview']!=='1')return json(403,{error:'PREVIEW_HEADER_REQUIRED'});
    if(req.headers['content-type']!=='application/json')return json(415,{error:'CONTENT_TYPE_DENIED'});
    if(!/^\d+$/.test(req.headers['content-length']??''))return json(411,{error:'LENGTH_REQUIRED'});

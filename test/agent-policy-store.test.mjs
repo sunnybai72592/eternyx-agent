@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openAgentPolicyStore } from '../src/agent-policy-store.mjs';
+import { openAgentMissionLedger } from '../src/agent-mission-ledger.mjs';
 import { createAgentLoop } from '../src/agent-loop.mjs';
 
 const scope = { actor: 'local-operator', tenant: 'local' };
@@ -135,4 +136,26 @@ test('the agent loop runs a multi-call objective against the durable budget', as
   assert.equal(result.receipts.length, 2);
   assert.equal(store.status().policies[0].calls, 2);
   assert.equal(store.status().policies[0].state, 'completed');
+});
+
+test('a durable policy composes with the durable mission scheduler', async (t) => {
+  const { dir, store } = fixture(t);
+  installAndApprove(store, { maxCalls: 2 });
+  const ledger = openAgentMissionLedger({ path: join(dir, 'ledger.sqlite'), scope: { actor: 'local-operator', tenant: 'local' } });
+  t.after(() => ledger.close());
+  let step = 0;
+  const transport = {
+    async complete() {
+      return step++ === 0
+        ? { text: null, toolCalls: [call('a', [1, 2]), call('b', [3, 4])] }
+        : { text: 'Total 10', toolCalls: [] };
+    }
+  };
+  const result = await createAgentLoop({ transport, authorizer: store, ledger, maxSteps: 3 }).run('Add two lists');
+  assert.equal(result.status, 'completed');
+  assert.equal(result.receipts.length, 2);
+  assert.equal(result.ledger.length, 2);
+  assert.ok(result.ledger.every(entry => entry.state === 'settled'));
+  assert.equal(ledger.verify().valid, true);
+  assert.equal(store.status().policies[0].calls, 2);
 });
