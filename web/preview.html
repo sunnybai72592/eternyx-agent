@@ -71,26 +71,10 @@
       <div id="thread-list" class="thread-list"></div>
       <p id="thread-status" role="status"></p>
      </div>
-     <div class="chat-main">
-     <div class="thread-scroll">
-      <div class="thread" id="chat-log" role="log" aria-label="Conversation" aria-live="polite"></div>
-      <section class="start-card" id="start" aria-labelledby="start-title">
-       <h2 id="start-title">Give the agent a goal</h2>
-       <p class="start-lead">ETERNYX plans the work, you review it, then it runs and returns a verified receipt. Nothing runs without your approval, and the model never executes anything on its own.</p>
-       <ol class="start-steps">
-        <li><span class="step-num" aria-hidden="true">1</span><div><strong>Describe an outcome</strong><p>Type a goal in plain language, or pick an example below.</p></div></li>
-        <li><span class="step-num" aria-hidden="true">2</span><div><strong>Review the plan</strong><p>See exactly which tasks and inputs will run, then approve them.</p></div></li>
-        <li><span class="step-num" aria-hidden="true">3</span><div><strong>Approve &amp; run</strong><p>Get a receipt proving every task was verified. It is saved in Missions.</p></div></li>
-       </ol>
-       <p class="start-examples-label">Try an example:</p>
-       <div class="example-chips" id="example-chips">
-        <button type="button" class="chip" data-objective="Compute the sum of 480 and 512.">Add two numbers</button>
-        <button type="button" class="chip" data-objective="Report the count, sum, minimum and maximum of these integers: 4, 8, 15, 16, 23, 42.">Summarize a list</button>
-        <button type="button" class="chip" data-objective="Count characters, words and lines in the text: hello world.">Measure text</button>
-        <button type="button" class="chip" data-objective="Total each column of [[1,2],[3,4],[5,6]].">Add table columns</button>
-       </div>
-      </section>
-     </div>
+      <div class="chat-main">
+      <div class="thread-scroll">
+       <div class="thread" id="chat-log" role="log" aria-label="Conversation" aria-live="polite"></div>
+      </div>
       <div class="composer-dock">
        <div class="composer-modes" role="group" aria-label="What the message is for">
         <button type="button" class="mode is-active" id="mode-agent" aria-pressed="true">Agent</button>

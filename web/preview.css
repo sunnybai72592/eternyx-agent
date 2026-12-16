@@ -18,48 +18,51 @@
    is not part of this shell, so a page that never loads this file is
    unaffected. */
 body.muse{
-  --muse-bg:#f6f4f2;
-  --muse-panel:#ffffff;
-  --muse-rail:#ede9e5;
-  --muse-line:#e2ddd8;
-  --muse-line-strong:#d3ccc5;
-  --muse-text:#1f1c1a;
-  --muse-muted:#79716a;
-  --muse-user:#f2d8c2;
-  --muse-user-text:#3a2a1e;
-  --muse-agent:#eae7e3;
-  --muse-shadow:0 1px 2px rgba(31,28,26,.05),0 18px 40px -30px rgba(31,28,26,.35);
-  --muse-radius:22px;
-  background:var(--muse-bg);
-  color:var(--muse-text);
-  min-height:100vh;
-  display:flex;
-  flex-direction:column;
+ --muse-bg:#f6f4f2;
+ --muse-panel:#ffffff;
+ --muse-rail:#ede9e5;
+ --muse-thread:#eeecea;
+ --muse-line:#e2ddd8;
+ --muse-line-strong:#d3ccc5;
+ --muse-text:#1f1c1a;
+ --muse-muted:#79716a;
+ --muse-user:#f4d3bb;
+ --muse-user-text:#3a2a1e;
+ --muse-agent:#ffffff;
+ --muse-shadow:0 1px 2px rgba(31,28,26,.05),0 18px 40px -30px rgba(31,28,26,.35);
+ --muse-radius:22px;
+ background:var(--muse-bg);
+ color:var(--muse-text);
+ min-height:100vh;
+ display:flex;
+ flex-direction:column;
 }
 html[data-theme=dark] body.muse{
-  --muse-bg:#0e0f12;
-  --muse-panel:#16181c;
-  --muse-rail:#121418;
-  --muse-line:#262a31;
-  --muse-line-strong:#343a43;
-  --muse-text:#f1f0ee;
-  --muse-muted:#96908a;
-  --muse-user:#5b4433;
-  --muse-user-text:#f6ece2;
-  --muse-agent:#1d2026;
-  --muse-shadow:0 1px 2px rgba(0,0,0,.4),0 22px 48px -34px rgba(0,0,0,.9);
+ --muse-bg:#0e0f12;
+ --muse-panel:#16181c;
+ --muse-rail:#121418;
+ --muse-thread:#1a1c21;
+ --muse-line:#262a31;
+ --muse-line-strong:#343a43;
+ --muse-text:#f1f0ee;
+ --muse-muted:#96908a;
+ --muse-user:#5b4433;
+ --muse-user-text:#f6ece2;
+ --muse-agent:#22252b;
+ --muse-shadow:0 1px 2px rgba(0,0,0,.4),0 22px 48px -34px rgba(0,0,0,.9);
 }
 html[data-theme=graphite] body.muse{
-  --muse-bg:#151515;
-  --muse-panel:#1e1e1e;
-  --muse-rail:#191919;
-  --muse-line:#2e2e2e;
-  --muse-line-strong:#3d3d3d;
-  --muse-text:#f5f5f5;
-  --muse-muted:#a5a5a5;
-  --muse-user:#4e443c;
-  --muse-user-text:#f4ece4;
-  --muse-agent:#232323;
+ --muse-bg:#151515;
+ --muse-panel:#1e1e1e;
+ --muse-rail:#191919;
+ --muse-thread:#1c1c1c;
+ --muse-line:#2e2e2e;
+ --muse-line-strong:#3d3d3d;
+ --muse-text:#f5f5f5;
+ --muse-muted:#a5a5a5;
+ --muse-user:#4e443c;
+ --muse-user-text:#f4ece4;
+ --muse-agent:#262626;
 }
 
 /* The shared layer paints an ambient field behind every page. This shell is a
@@ -191,27 +194,40 @@ body.muse .summary-item p{font-size:.79rem;color:var(--muse-muted);margin:5px 0 
    The conversation column.
    ========================================================================== */
 body.muse #stage-chats{position:relative}
-body.muse .thread-scroll{flex:1;min-height:0;overflow:auto;padding:20px clamp(12px,3vw,26px) 8px}
-body.muse .thread{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+/* The conversation sits on a quiet grey canvas and the composer is a white
+   pill on it, the way the reference assistant is laid out. */
+body.muse #stage-chats .stage-head{background:var(--muse-thread)}
+body.muse .thread-scroll{flex:1;min-height:0;overflow:auto;padding:20px clamp(12px,3vw,26px) 8px;background:var(--muse-thread)}
+body.muse .thread{max-width:860px;margin:0 auto;display:flex;flex-direction:column;gap:18px}
 body.muse .thread:empty{display:none}
 
-/* A turn is a block: the agent's mark and name above its bubble on the
-   left, the person's bubble on the right in the warm tone. */
+/* A turn is a block: the agent's portrait and its name sit on the top edge
+   of its bubble on the left, the person's bubble is on the right in the warm
+   tone. */
 body.muse .turn{display:flex;flex-direction:column;gap:6px;align-items:flex-start;max-width:88%}
 body.muse .turn.user{margin-left:auto;align-items:flex-end}
-body.muse .turn-head{display:flex;align-items:center;gap:8px}
-body.muse .turn-name{font-size:.72rem;font-weight:700;letter-spacing:.14em;color:var(--muse-muted)}
+body.muse .turn-head{position:relative;z-index:2;display:flex;align-items:flex-end;margin-bottom:-16px}
+body.muse .turn-name{
+ margin:0 0 4px -12px;padding:3px 11px;border-radius:999px;
+ background:var(--muse-panel);border:1px solid var(--muse-line);color:var(--muse-text);
+ font-size:.72rem;font-weight:700;letter-spacing:.06em;white-space:nowrap;
+ box-shadow:0 1px 2px rgba(31,28,26,.06);
+}
 body.muse .avatar{
-  flex:none;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;
-  background:var(--muse-panel);border:1px solid var(--muse-line);color:var(--muse-text);
+  flex:none;width:44px;height:44px;border-radius:50%;display:grid;place-items:center;
+  background:var(--muse-panel);border:2px solid var(--muse-thread);color:var(--muse-text);
   font-weight:800;font-size:.8rem;overflow:hidden;
 }
-body.muse .avatar svg{width:17px;height:17px}
+body.muse .avatar-img{width:100%;height:100%;object-fit:cover;display:block}
+body.muse .avatar-fallback{border-color:var(--muse-line)}
+body.muse .avatar svg{width:20px;height:20px}
 body.muse .bubble{
   padding:12px 17px;border-radius:var(--muse-radius);background:var(--muse-agent);color:var(--muse-text);
   font-size:.92rem;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;
+  border:1px solid var(--muse-line);
 }
-body.muse .turn.user .bubble{background:var(--muse-user);color:var(--muse-user-text);border-bottom-right-radius:8px}
+body.muse .turn.agent .bubble{padding-top:30px;box-shadow:var(--muse-shadow)}
+body.muse .turn.user .bubble{background:var(--muse-user);color:var(--muse-user-text);border-color:transparent;border-bottom-right-radius:8px}
 body.muse .turn.agent .bubble{border-bottom-left-radius:8px}
 body.muse .turn .bubble p{margin:0 0 8px;color:inherit}
 body.muse .turn .bubble p:last-child{margin-bottom:0}
@@ -234,42 +250,16 @@ body.muse .inline-card.verified{border-color:color-mix(in srgb,var(--success) 40
 body.muse .inline-card.verified h3{color:var(--success)}
 body.muse .inline-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 
-/* The empty state: a short card of what the product does, and four
-   examples that fill the composer. */
-body.muse .start-card{
-  max-width:760px;margin:8px auto 20px;background:var(--muse-panel);
-  border:1px solid var(--muse-line);border-radius:24px;padding:clamp(18px,2.6vw,28px);
-  box-shadow:var(--muse-shadow);
-}
-body.muse .start-card h2{font-size:clamp(1.25rem,2.2vw,1.6rem);letter-spacing:-.03em;margin:0 0 8px}
-body.muse .start-lead{font-size:.9rem;color:var(--muse-muted);line-height:1.6;max-width:62ch}
-body.muse .start-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;list-style:none;padding:0;margin:18px 0 6px}
-body.muse .start-steps li{display:flex;gap:11px;align-items:flex-start;min-width:0}
-body.muse .start-steps li strong{display:block;font-size:.86rem}
-body.muse .start-steps li p{margin:3px 0 0;font-size:.79rem;color:var(--muse-muted);line-height:1.45}
-body.muse .step-num{
-  flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;
-  background:color-mix(in srgb,var(--accent) 18%,var(--muse-panel));color:var(--muse-text);
-  font-size:.78rem;font-weight:800;
-}
-body.muse .start-examples-label{margin:16px 0 8px;font-size:.74rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muse-muted);font-weight:700}
-body.muse .example-chips{display:flex;flex-wrap:wrap;gap:8px}
-body.muse .chip{
-  width:auto;min-height:38px;padding:7px 14px;border-radius:999px;font-size:.82rem;font-weight:600;
-  background:var(--muse-rail);border:1px solid var(--muse-line);color:var(--muse-text);
-}
-body.muse .chip:hover{border-color:var(--muse-line-strong);background:var(--muse-panel)}
-
 /* The composer: a rounded pill with a plus on the left and a send on the
    right, sitting at the bottom of the column. */
 body.muse .composer-dock{
-  flex:none;padding:8px clamp(12px,3vw,26px) 18px;background:var(--muse-bg);
+  flex:none;padding:8px clamp(12px,3vw,26px) 18px;background:var(--muse-thread);
 }
-body.muse .composer-modes{display:flex;gap:6px;max-width:760px;margin:0 auto 8px}
+body.muse .composer-modes{display:flex;gap:6px;max-width:860px;margin:0 auto 8px}
 
 /* The document waiting on the composer, and the document card inside the
    message it travelled with. */
-body.muse .attachments{max-width:760px;margin:0 auto 8px;display:grid;gap:6px}
+body.muse .attachments{max-width:860px;margin:0 auto 8px;display:grid;gap:6px}
 body.muse .doc-card{
   display:grid;grid-template-columns:1fr auto;gap:2px 10px;align-items:start;
   background:var(--muse-panel);border:1px solid var(--muse-line);border-radius:14px;
@@ -287,7 +277,7 @@ body.muse .mode{
 }
 body.muse .mode.is-active{background:var(--muse-panel);border-color:var(--muse-line-strong);color:var(--muse-text)}
 body.muse .composer{
-  max-width:760px;margin:0 auto;display:flex;align-items:center;gap:8px;
+  max-width:860px;margin:0 auto;display:flex;align-items:center;gap:8px;
   background:var(--muse-panel);border:1px solid var(--muse-line);border-radius:999px;
   padding:7px 8px 7px 10px;box-shadow:var(--muse-shadow);
 }
@@ -319,7 +309,7 @@ body.muse .send-button{
   background:var(--muse-text);border:0;color:var(--muse-bg);
 }
 body.muse .send-button svg{width:18px;height:18px}
-body.muse .composer-foot{max-width:760px;margin:8px auto 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+body.muse .composer-foot{max-width:860px;margin:8px auto 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 body.muse .composer-foot p{margin:0;font-size:.76rem;color:var(--muse-muted)}
 body.muse .link-button{
   min-height:0;padding:0;background:transparent;border:0;color:var(--muse-muted);
@@ -368,8 +358,8 @@ body.muse .history-item.verified .tag{color:var(--success);border-color:color-mi
 @media(max-width:860px){
   body.muse .rail{width:60px}
   body.muse .rail-button{width:40px;height:40px}
-  body.muse .start-steps{grid-template-columns:minmax(0,1fr)}
   body.muse .stage-head{flex-wrap:wrap}
+  body.muse .turn{max-width:96%}
 }
 @media(max-width:520px){
   body.muse .muse-topbar{flex-wrap:wrap}

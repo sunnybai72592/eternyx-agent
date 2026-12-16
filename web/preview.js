@@ -1,5 +1,8 @@
 const $=id=>document.getElementById(id);
 const MICRO=1000000;
+// The example goal the attach menu offers. It is a fixed string, so what the
+// menu puts in the composer is always the same and always readable.
+const EXAMPLE_GOAL='Compute the sum of 480 and 512.';
 const show=(id,v)=>{const node=$(id);if(node)node.textContent=typeof v==='string'?v:JSON.stringify(v,null,2);};
 let session=null,pending=null,busy=false,chatTurns=[],sessionToken=readStoredToken(),agentThread=null;
 let mode='agent',threads=[],turnCount=0,attachedNote=null;
@@ -118,43 +121,49 @@ function setMode(next){
 // tone, the agent's on the left in the neutral one, with the agent's mark
 // and name above its bubble.
 // ==========================================================================
+// The agent's mark and name sit on the top edge of its bubble, the way the
+// reference assistant shows them: a round portrait with the name beside it,
+// so a person can see who is talking before they read what it said.
 function avatar(){
-  const node=document.createElement('div');
-  node.className='avatar';
-  node.setAttribute('aria-hidden','true');
+ const node=document.createElement('div');
+ node.className='avatar';
+ node.setAttribute('aria-hidden','true');
+ const image=document.createElement('img');
+ image.className='avatar-img';
+ image.src='/agent-avatar.png';
+ image.alt='';
+ image.width=44;
+ image.height=44;
+ // If the mark cannot be loaded the turn still reads: the fallback is the
+ // product's own shield, not a broken image.
+ image.addEventListener('error',()=>{
+  image.remove();
+  node.classList.add('avatar-fallback');
   node.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5 6.5 8v5.5c0 3.3 2.3 6 5.5 7 3.2-1 5.5-3.7 5.5-7V8L12 3.5Z"/><path d="M9.5 13.5 11 15l3.5-3.5"/></svg>';
-  return node;
+ });
+ node.append(image);
+ return node;
 }
-// The agent's mark and name sit above its bubble, so a person can see who
-// is talking before they read what it said.
 function agentHead(){
-  const head=document.createElement('div');
-  head.className='turn-head';
-  const name=document.createElement('span');
-  name.className='turn-name';
-  name.textContent='ETERNYX';
-  head.append(avatar(),name);
-  return head;
-}
-// The empty state belongs to an empty thread. Once there is a turn, it
-// goes away so the conversation is the only thing on screen.
-function syncStart(){
- const empty=$('chat-log').children.length===0;
- const card=$('start');
- if(card)card.hidden=!empty;
+ const head=document.createElement('div');
+ head.className='turn-head';
+ const name=document.createElement('span');
+ name.className='turn-name';
+ name.textContent='ETERNYX';
+ head.append(avatar(),name);
+ return head;
 }
 function addTurn(role,text){
-  const turn=document.createElement('div');
-  turn.className='turn '+role;
-  const bubble=document.createElement('div');
-  bubble.className='bubble';
-  bubble.textContent=text;
-  if(role==='agent')turn.append(agentHead());
-  turn.append(bubble);
-  const log=$('chat-log');
-  log.append(turn);
-  while(log.children.length>40)log.firstElementChild.remove();
-  syncStart();
+ const turn=document.createElement('div');
+ turn.className='turn '+role;
+ const bubble=document.createElement('div');
+ bubble.className='bubble';
+ bubble.textContent=text;
+ if(role==='agent')turn.append(agentHead());
+ turn.append(bubble);
+ const log=$('chat-log');
+ log.append(turn);
+ while(log.children.length>40)log.firstElementChild.remove();
   return turn;
 }
 function addCard(turn,heading,rows){
@@ -332,7 +341,6 @@ function renderAgentTurn(result){
 const log=$('chat-log');
   log.append(turn);
   while(log.children.length>40)log.firstElementChild.remove();
-  syncStart();
   return turn;
  }
  function agentReply(turn,text){
@@ -421,7 +429,6 @@ function signedOutView(){
  attachedNote=null;
  renderAttachments();
  $('chat-log').replaceChildren();
- syncStart();
  show('chat-status','Sign in to give the agent a goal.');
 }
 function showForm(id){
@@ -587,7 +594,6 @@ $('chat-clear').addEventListener('click',()=>{
   if(busy)return;
   chatTurns=[];agentThread=null;
   $('chat-log').replaceChildren();
-  syncStart();
   show('chat-status','Thread cleared.');
   refresh();
 });
@@ -617,11 +623,11 @@ $('attach-button').addEventListener('click',()=>{
   $('attach-button').setAttribute('aria-expanded',String(!menu.hidden));
 });
 $('attach-example').addEventListener('click',()=>{
-  const chip=document.querySelector('#example-chips .chip');
-  $('objective').value=chip?chip.dataset.objective:'';
-  $('attach-menu').hidden=true;
-  $('attach-button').setAttribute('aria-expanded','false');
-  $('objective').focus();
+ $('objective').value=EXAMPLE_GOAL;
+ $('attach-menu').hidden=true;
+ $('attach-button').setAttribute('aria-expanded','false');
+ show('attach-status','An example goal was loaded. Press send to give it to the agent.');
+ $('objective').focus();
 });
 $('attach-note').addEventListener('click',async()=>{
  $('attach-menu').hidden=true;
@@ -683,7 +689,6 @@ $('new-thread').addEventListener('click',()=>{
   if(busy)return;
   agentThread=null;
   $('chat-log').replaceChildren();
-  syncStart();
   show('chat-status','A new thread. The earlier turns are still in the thread drawer.');
   refresh();
 });
@@ -704,15 +709,6 @@ $('export-thread').addEventListener('click',()=>{
   show('chat-status','Exported '+turns.length+' turn(s) to eternyx-thread.json.');
 });
 
-// Example chips fill the composer so a first-time visitor never faces a
-// blank box. They only pre-fill text; nothing is sent until they press send.
-for(const chip of document.querySelectorAll('.chip[data-objective]')){
-  chip.addEventListener('click',()=>{
-   $('objective').value=chip.dataset.objective;
-   if(session?.authenticated)$('objective').focus();
-   show('chat-status','Example loaded. Press send to give it to the agent.');
-  });
-}
 $('plan-form').addEventListener('submit',async e=>{
   e.preventDefault();
   if(busy||!session?.planningEnabled)return;

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
+import {mkdtempSync,rmSync,readFileSync,existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {startPreviewRuntime} from '../src/preview-runtime.mjs';
@@ -17,9 +17,24 @@ test('the preview is a conversation with a rail of sections',()=>{
  for(const marker of ['id="rail-chats"','id="rail-missions"','id="rail-memory"','id="rail-profile"','id="stage-chats"','id="stage-missions"','id="stage-memory"','id="stage-profile"']){
   assert.ok(html.includes(marker),'the shell is missing '+marker);
  }
- // The four example goals a first-time visitor can start from.
- assert.equal((html.match(/class="chip"/g)||[]).length,4);
- assert.ok(html.includes('data-objective="Compute the sum of 480 and 512."'));
+ // The conversation opens empty, the way the reference assistant does: the
+ // composer is the invitation, and nothing else stands between a person and
+ // the agent.
+ assert.doesNotMatch(html,/id="start"/);
+ assert.equal((html.match(/id="example-chips"/g)||[]).length,0);
+});
+
+test('the agent looks like the assistant it is modelled on',()=>{
+ // A round portrait and a name on the top edge of the agent's bubble.
+ assert.match(js,/function agentHead\(/);
+ assert.match(js,/function avatar\(/);
+ assert.match(js,/agent-avatar\.png/);
+ assert.match(css,/\.avatar-img/);
+ assert.match(css,/\.turn-name/);
+ // The portrait is a real asset served by the runtime, not a broken image.
+ assert.ok(existsSync(join(root,'web','agent-avatar.png')),'the agent portrait is missing');
+ const runtimeSource=readFileSync(join(root,'src','preview-runtime.mjs'),'utf8');
+ assert.match(runtimeSource,/agent-avatar\.png/);
 });
 
 test('the conversation has a thread, a drawer of past threads and a composer',()=>{
