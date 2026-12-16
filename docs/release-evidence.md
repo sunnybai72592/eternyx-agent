@@ -2042,6 +2042,18 @@ with `GATEWAY_CREDENTIAL_UNAVAILABLE`; and a provider error is refused with
 itself makes no network call and holds no credential.
 `modelCalls: 0`, `networkCalls: 0`, `networkConnectors: 0`.
 
+The release gate records the agent in the live preview as
+`the-live-preview-runs-the-muse-agent`. Evidence: the preview session reports
+`museEnabled` and `musePlannerEnabled`; an anonymous goal is refused with 401;
+a goal runs through the model planner, the closed plan schema and the local
+executor and ends `done` with one verified receipt and a plan digest; the
+thread is readable back through the preview's read routes; and a goal whose
+plan needs a decision ends `waiting` with an approval id, a wrong confirmation
+is refused with `INVALID_CONFIRMATION`, and the exact `APPROVE <approvalId>`
+resumes the thread to `done`. The gate drives a stub planning provider, so the
+gate itself makes no model call: `modelCalls: 0`, `networkCalls: 0`,
+`networkConnectors: 0`.
+
 What this does not close: the planner is a pinned script and not a model; no
 connector handler reaches the network and no credential or scope is requested —
 `scopes` are recorded metadata for a future transport, and a handler is trusted

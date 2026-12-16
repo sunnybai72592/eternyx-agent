@@ -229,6 +229,51 @@ single oversized answer is refused even inside a generous budget.
 The refusals and the adapter's own limits are listed in
 [the model adapter document](muse-model-adapter.md).
 
+## The model planner
+
+A provider-neutral gateway still needs *something* to ask. The model planner
+(`src/muse/model-planner.mjs`) is that something: it asks a `generate`-style
+adapter for a plan in the Muse shape and normalises the answer.
+
+It is deliberately thin. The model is told the tools that exist and the schema
+of each input, so it is not inventing capability names, and the answer is
+normalised into the closed step shapes:
+
+- a code fence around the JSON is stripped;
+- a step naming a tool this agent does not have is **dropped**, not repaired
+  into something the model did not ask for;
+- a reply is only valid as the last step, so the model's *last* reply is kept
+  and moved to the end; a plan that ends in no reply at all gets one;
+- repeated step ids are renumbered.
+
+The normalised plan is validated against the closed schema before it leaves the
+planner, and the gateway validates it again. Normalisation is not authority:
+it cannot add a capability, widen a tool's input or turn an approval into
+something else.
+
+## The agent in the live preview
+
+The platform loop is reachable from the product, not only from a library and a
+CLI. `src/preview-muse.mjs` opens the durable Muse stores for the preview and
+exposes the loop over the preview's HTTP routes:
+
+```
+POST /api/muse/goal      { objective }
+POST /api/muse/approve   { threadId, approvalId, confirmation }
+POST /api/muse/deny      { threadId, approvalId, confirmation }
+GET  /api/muse/threads
+GET  /api/muse/thread?id=<threadId>
+```
+
+Every route needs a signed-in account and obeys the same header, origin and
+body rules as the rest of the preview. The agent is off unless a place to keep
+its threads is named, and it needs a model to plan with; with neither it says
+so rather than answering from anything else. The exact confirmation is checked
+by the orchestrator, so the preview cannot supply an approval the loop would
+not accept.
+
+See [the preview agent document](muse-preview.md).
+
 ## Approvals
 
 An `approval` step pauses the thread before the next sensitive step runs. The
@@ -282,6 +327,7 @@ would be lying about what it knew.
 | Plan contract | `src/muse/plan.mjs` | Validate the closed plan schema (tool, respond, integration, approval), reject unreachable or non-terminal plans, digest the validated plan. |
 | Model seam | `src/muse/model-gateway.mjs` | Provider-neutral `propose(request)` contract, call budget, byte budget, streaming listener, deterministic scripted and function adapters. No provider, no HTTP, no credential. |
 | Model adapter | `src/muse/gateway-adapter.mjs` | Operator-supplied HTTP adapter: HTTPS-only endpoint, credential resolved at call time, streamed response metered against the gateway budgets, provider text re-validated as a plan. |
+| Model planner | `src/muse/model-planner.mjs` | Ask a `generate`-style adapter for a plan in the closed shape; normalise the answer (fences, unknown tools, misplaced replies, repeated ids) and validate it before it leaves the seam. |
 | Conversation | `src/muse/thread-store.mjs` | Durable SQLite threads and turns, scope-bound to actor and tenant, contiguous sequence, compare-and-set status, hash chain with `verify()`. |
 | Effect seam | `src/muse/executor.mjs` | Run validated tool steps through the governed local registry and registered integration steps through a connector registry; return a verified receipt; refuse anything unregistered. |
 | Connectors | `src/muse/connectors.mjs` | Operator manifests (capability, side-effect class, scopes, handler), a registry that refuses duplicate ids and capabilities, and structurally verifiable receipts. No network, no credential. |
@@ -293,6 +339,7 @@ would be lying about what it knew.
 | Operator console | `src/muse/console.mjs` | Loopback-only HTTP surface: thread index, plan card, progress, pending approval, outcome and evidence; token-gated mutations; HTML escaping. |
 | Local planner | `src/muse/local-planner.mjs` | Deterministic offline planner used by both CLIs; no provider call. |
 | Console CLI | `src/muse-console-cli.mjs` | `npm run muse:console` serves the console on a loopback port with a per-process token. |
+| Preview agent | `src/preview-muse.mjs` | The same loop behind the live preview: durable Muse stores for the preview, the preview's local model as plan author, goal, approve, refuse and thread reads over the preview's HTTP routes. |
 
 The layer reuses, rather than duplicates, `src/core.mjs` (deterministic tool
 registry, receipt verification) and the governance modules behind it. The
@@ -444,7 +491,7 @@ npm run muse
 npm run muse -- --goal 'Measure the text "red blue"' --thread demo-1
 npm run muse -- --goal 'book a slot tomorrow' --integration calendar.create --thread book-1
 npm run muse:console -- --db ./.muse/console.db --actor local --tenant local
-npm test -- test/muse-plan.test.mjs test/muse-gateway.test.mjs test/muse-gateway-adapter.test.mjs test/muse-thread-store.test.mjs test/muse-connectors.test.mjs test/muse-memory.test.mjs test/muse-triggers.test.mjs test/muse-console.test.mjs test/muse-local-planner.test.mjs test/muse-orchestrator.test.mjs
+npm test -- test/muse-plan.test.mjs test/muse-gateway.test.mjs test/muse-gateway-adapter.test.mjs test/muse-model-planner.test.mjs test/muse-thread-store.test.mjs test/muse-connectors.test.mjs test/muse-memory.test.mjs test/muse-triggers.test.mjs test/muse-console.test.mjs test/muse-local-planner.test.mjs test/muse-orchestrator.test.mjs test/preview-muse.test.mjs
 ```
 
 The first two runs end `done` with a verified receipt; the third ends `waiting`

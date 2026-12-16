@@ -384,3 +384,119 @@ test('a recorded mission can be replayed into a fresh review but never auto-exec
  const missing=await call(runtime,{path:'/api/missions/replay',body:{missionId:'does-not-exist'},headers:auth});
  assert.equal(missing.status,404);
 });
+
+// The agent inside the live preview. It is the same loop the library runs:
+// a goal becomes a plan, the plan is validated, the steps run against the
+// local tools, and a step that needs a decision stops and asks.
+const MUSE_PLAN=JSON.stringify({
+ objective:'Compute the sum of 480 and 512.',
+ steps:[
+  {id:'s1',kind:'tool',title:'Sum',tool:'math.sum',input:{values:[480,512]}},
+  {id:'s2',kind:'respond',title:'Answer',text:'The total is 992.'}
+ ]
+});
+const MUSE_APPROVAL_PLAN=JSON.stringify({
+ objective:'Delete the record.',
+ steps:[
+  {id:'s1',kind:'approval',title:'Confirm',question:'Delete the record?',risk:'high'},
+  {id:'s2',kind:'respond',title:'Answer',text:'Deleted.'}
+ ]
+});
+async function startWithAgent(t,reply){
+ const dir=scratch(t);
+ const router=createModelRouter({
+  mode:'local-rehearsal',
+  providers:[{id:'local',adapter:{generate:async()=>reply},maxActive:1}],
+  routes:{planning:'local'},
+  maxCalls:16,maxActive:1,maxInputBytes:262144
+ });
+ const runtime=await startPreviewRuntime({
+  port:0,
+  host:'127.0.0.1',
+  accountsPath:join(dir,'accounts.sqlite'),
+  museThreadsPath:join(dir,'muse-threads.sqlite'),
+  museMemoryPath:join(dir,'muse-memory.sqlite'),
+  modelRouter:router
+ });
+ t.after(()=>runtime.close());
+ return runtime;
+}
+
+test('the live preview runs a goal through the agent to a verified outcome',async t=>{
+ const runtime=await startWithAgent(t,MUSE_PLAN);
+ const created=await register(runtime);
+ const auth={'x-eternyx-preview-session':created.value.sessionToken};
+ const session=await call(runtime,{path:'/api/session',method:'GET',headers:auth});
+ assert.equal(session.value.museEnabled,true);
+ assert.equal(session.value.musePlannerEnabled,true);
+ const goal=await call(runtime,{path:'/api/muse/goal',body:{objective:'Compute the sum of 480 and 512.'},headers:auth});
+ assert.equal(goal.status,200);
+ assert.equal(goal.value.state,'done');
+ assert.equal(goal.value.text,'The total is 992.');
+ assert.equal(goal.value.evidence.length,1);
+ assert.equal(goal.value.evidence[0].tool,'math.sum');
+ assert.equal(goal.value.evidence[0].status,'verified');
+ assert.ok(goal.value.thread.plan.digest);
+ // The thread is durable and readable back.
+ const threads=await call(runtime,{path:'/api/muse/threads',method:'GET',headers:auth});
+ assert.equal(threads.value.threads.length,1);
+ assert.equal(threads.value.threads[0].status,'done');
+ const one=await call(runtime,{path:'/api/muse/thread?id='+goal.value.threadId,method:'GET',headers:auth});
+ assert.equal(one.value.thread.status,'done');
+});
+
+test('the live preview asks for an approval and refuses a wrong confirmation',async t=>{
+ const runtime=await startWithAgent(t,MUSE_APPROVAL_PLAN);
+ const created=await register(runtime);
+ const auth={'x-eternyx-preview-session':created.value.sessionToken};
+ const goal=await call(runtime,{path:'/api/muse/goal',body:{objective:'Delete the record.'},headers:auth});
+ assert.equal(goal.value.state,'waiting');
+ assert.ok(goal.value.approvalId);
+ assert.equal(goal.value.question,'Delete the record?');
+ const wrong=await call(runtime,{path:'/api/muse/approve',body:{threadId:goal.value.threadId,approvalId:goal.value.approvalId,confirmation:'yes'},headers:auth});
+ assert.equal(wrong.status,403);
+ assert.equal(wrong.value.error,'INVALID_CONFIRMATION');
+ const approved=await call(runtime,{path:'/api/muse/approve',body:{threadId:goal.value.threadId,approvalId:goal.value.approvalId,confirmation:'APPROVE '+goal.value.approvalId},headers:auth});
+ assert.equal(approved.status,200);
+ assert.equal(approved.value.state,'done');
+});
+
+test('the live preview refuses a denial that is not exact',async t=>{
+ const runtime=await startWithAgent(t,MUSE_APPROVAL_PLAN);
+ const created=await register(runtime);
+ const auth={'x-eternyx-preview-session':created.value.sessionToken};
+ const goal=await call(runtime,{path:'/api/muse/goal',body:{objective:'Delete the record.'},headers:auth});
+ const wrong=await call(runtime,{path:'/api/muse/deny',body:{threadId:goal.value.threadId,approvalId:goal.value.approvalId,confirmation:'no'},headers:auth});
+ assert.equal(wrong.status,403);
+ const denied=await call(runtime,{path:'/api/muse/deny',body:{threadId:goal.value.threadId,approvalId:goal.value.approvalId,confirmation:'DENY '+goal.value.approvalId},headers:auth});
+ assert.equal(denied.status,200);
+ assert.equal(denied.value.state,'failed');
+ assert.equal(denied.value.code,'APPROVAL_DENIED');
+});
+
+test('the live preview keeps the agent behind a signed-in account',async t=>{
+ const runtime=await startWithAgent(t,MUSE_PLAN);
+ const anon=await call(runtime,{path:'/api/muse/goal',body:{objective:'Compute the sum of 480 and 512.'}});
+ assert.equal(anon.status,401);
+ assert.equal(anon.value.error,'SIGN_IN_REQUIRED');
+ const created=await register(runtime);
+ const other=await register(runtime,'other@example.com');
+ const auth={'x-eternyx-preview-session':created.value.sessionToken};
+ const otherAuth={'x-eternyx-preview-session':other.value.sessionToken};
+ await call(runtime,{path:'/api/muse/goal',body:{objective:'Compute the sum of 480 and 512.'},headers:auth});
+ const theirs=await call(runtime,{path:'/api/muse/threads',method:'GET',headers:otherAuth});
+ assert.equal(theirs.value.threads.length,0);
+});
+
+test('the live preview reports the agent as off when it has no thread store',async t=>{
+ const dir=scratch(t);
+ const runtime=await startPreviewRuntime({port:0,host:'127.0.0.1',accountsPath:join(dir,'accounts.sqlite')});
+ t.after(()=>runtime.close());
+ const created=await register(runtime);
+ const auth={'x-eternyx-preview-session':created.value.sessionToken};
+ const session=await call(runtime,{path:'/api/session',method:'GET',headers:auth});
+ assert.equal(session.value.museEnabled,false);
+ const goal=await call(runtime,{path:'/api/muse/goal',body:{objective:'Compute the sum of 480 and 512.'},headers:auth});
+ assert.equal(goal.status,503);
+ assert.equal(goal.value.error,'MUSE_DISABLED');
+});

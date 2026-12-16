@@ -3692,6 +3692,94 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      assert.match(previewDoc,/What this does not close/);
      pass('the-live-preview-runs-the-real-product',t);
     }
+    // The agent inside the live preview.
+    //
+    // This leg proves that the agent is reachable from the product and that
+    // its refusals are real: an anonymous caller gets nothing, a goal runs to
+    // a verified outcome, and a step that needs a decision waits for an exact
+    // confirmation rather than proceeding.
+    {
+     let t=start();
+     const museSource=readFileSync(join(root,'src','preview-muse.mjs'),'utf8');
+     assert.match(museSource,/What this does not close/);
+     const museDoc=readFileSync(join(root,'docs','muse-preview.md'),'utf8');
+     assert.match(museDoc,/What this does not close/);
+     const plannerStub=createModelRouter({
+      mode:'local-rehearsal',
+      providers:[{id:'muse',adapter:{generate:async()=>JSON.stringify({
+       objective:'Compute the sum of 480 and 512.',
+       steps:[
+        {id:'s1',kind:'tool',title:'Sum',tool:'math.sum',input:{values:[480,512]}},
+        {id:'s2',kind:'respond',title:'Answer',text:'The total is 992.'}
+       ]
+      })},maxActive:1}],
+      routes:{planning:'muse'},
+      maxCalls:16,maxActive:1,maxInputBytes:262144
+     });
+     const agent=await startPreviewRuntime({
+      port:0,
+      host:'127.0.0.1',
+      accountsPath:join(dir,'agent-accounts.sqlite'),
+      museThreadsPath:join(dir,'agent-threads.sqlite'),
+      museMemoryPath:join(dir,'agent-memory.sqlite'),
+      modelRouter:plannerStub
+     });
+     try{
+      const post=(path,body,headers={})=>fetch(agent.origin+path,{method:'POST',headers:{'Content-Type':'application/json','X-Eternyx-Preview':'1',...headers},body:JSON.stringify(body)});
+      const anonymousGoal=await post('/api/muse/goal',{objective:'Compute the sum of 480 and 512.'});
+      assert.equal(anonymousGoal.status,401);
+      const created=await post('/api/account/register',{email:'agent@example.com',password:'correct horse battery'});
+      const auth={'X-Eternyx-Preview-Session':(await created.json()).sessionToken};
+      const session=await (await fetch(agent.origin+'/api/session',{headers:auth})).json();
+      assert.equal(session.museEnabled,true);
+      assert.equal(session.musePlannerEnabled,true);
+      const goal=await post('/api/muse/goal',{objective:'Compute the sum of 480 and 512.'},auth);
+      assert.equal(goal.status,200);
+      const run=await goal.json();
+      assert.equal(run.state,'done');
+      assert.equal(run.evidence.length,1);
+      assert.equal(run.evidence[0].status,'verified');
+      assert.ok(run.thread.plan.digest);
+      const threads=await (await fetch(agent.origin+'/api/muse/threads',{headers:auth})).json();
+      assert.equal(threads.threads.length,1);
+     }finally{await agent.close();plannerStub.close();}
+     // The same agent asks before a step that needs a decision, and refuses a
+     // confirmation that is not exact.
+     const approvalStub=createModelRouter({
+      mode:'local-rehearsal',
+      providers:[{id:'muse',adapter:{generate:async()=>JSON.stringify({
+       objective:'Delete the record.',
+       steps:[
+        {id:'s1',kind:'approval',title:'Confirm',question:'Delete the record?',risk:'high'},
+        {id:'s2',kind:'respond',title:'Answer',text:'Deleted.'}
+       ]
+      })},maxActive:1}],
+      routes:{planning:'muse'},
+      maxCalls:16,maxActive:1,maxInputBytes:262144
+     });
+     const asking=await startPreviewRuntime({
+      port:0,
+      host:'127.0.0.1',
+      accountsPath:join(dir,'agent-approval-accounts.sqlite'),
+      museThreadsPath:join(dir,'agent-approval-threads.sqlite'),
+      modelRouter:approvalStub
+     });
+     try{
+      const post=(path,body,headers={})=>fetch(asking.origin+path,{method:'POST',headers:{'Content-Type':'application/json','X-Eternyx-Preview':'1',...headers},body:JSON.stringify(body)});
+      const created=await post('/api/account/register',{email:'asking@example.com',password:'correct horse battery'});
+      const auth={'X-Eternyx-Preview-Session':(await created.json()).sessionToken};
+      const goal=await post('/api/muse/goal',{objective:'Delete the record.'},auth);
+      const paused=await goal.json();
+      assert.equal(paused.state,'waiting');
+      assert.ok(paused.approvalId);
+      const wrong=await post('/api/muse/approve',{threadId:paused.threadId,approvalId:paused.approvalId,confirmation:'yes'},auth);
+      assert.equal(wrong.status,403);
+      const approved=await post('/api/muse/approve',{threadId:paused.threadId,approvalId:paused.approvalId,confirmation:'APPROVE '+paused.approvalId},auth);
+      assert.equal(approved.status,200);
+      assert.equal((await approved.json()).state,'done');
+     }finally{await asking.close();approvalStub.close();}
+     pass('the-live-preview-runs-the-muse-agent',t);
+    }
     // The hosted provider path.
     //
     // This leg proves the transport is narrow and that its refusals are

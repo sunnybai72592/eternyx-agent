@@ -29,6 +29,10 @@ mkdirSync(root,{recursive:true});
 const accountsPath=join(root,'accounts.sqlite');
 const memoryPath=join(root,'memory.sqlite');
 const historyPath=join(root,'missions.sqlite');
+// The agent keeps its own durable stores: one file for the threads it has
+// run and one for what it remembers about the account.
+const museThreadsPath=join(root,'muse-threads.sqlite');
+const museMemoryPath=join(root,'muse-memory.sqlite');
 const available=await probeModel(ollamaPort);
 const modelEnabled=process.env.ETERNYX_PREVIEW_MODEL!=='0'&&available;
 // The hosted chat path is opt-in. It is the one surface of the preview that
@@ -72,9 +76,11 @@ const hostedRouter=hostedEnabled?createModelRouter({
 const registrationEnabled=process.env.ETERNYX_PREVIEW_REGISTRATION!=='0';
 const runtime=await startPreviewRuntime({
  port,
- accountsPath,
- memoryPath,
- historyPath,
+  accountsPath,
+  memoryPath,
+  historyPath,
+  museThreadsPath,
+  museMemoryPath,
  modelRouter:router,
  modelName:modelEnabled?model:null,
  chatRouter:hostedRouter,
@@ -84,6 +90,7 @@ const runtime=await startPreviewRuntime({
 });
 console.log('ETERNYX live preview on '+runtime.origin);
 console.log(modelEnabled?'Local model '+model+' enabled for planning.':'Local model disabled: no Ollama model server answered on 127.0.0.1:'+ollamaPort+'.');
+console.log(modelEnabled?'The agent is on: it plans a goal, runs the local tools and asks before anything else.':'The agent is off: it needs the local model to plan with.');
 console.log(hostedEnabled?'Hosted chat enabled: chat runs on '+hostedModel+' at '+hostedBaseUrl+'. Messages leave this machine.':'Hosted chat disabled: chat runs on the local model.');
 console.log('Accounts and memory live in '+root+'.');
 console.log(registrationEnabled?'Account creation is open.':'Account creation is closed: existing accounts can sign in.');

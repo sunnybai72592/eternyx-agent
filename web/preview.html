@@ -85,7 +85,23 @@
     <p id="plan-status" role="status"></p>
    </section>
 
-   <section class="panel" id="manual" aria-labelledby="manual-title">
+    <section class="panel" id="agent" aria-labelledby="agent-title">
+     <div class="panel-heading"><div><p class="eyebrow">AGENT</p><h2 id="agent-title">Give the agent a goal</h2></div><span class="tag" id="agent-state">Checking</span></div>
+     <p>State a goal in plain language. The agent plans it, runs the local tools it actually has, and asks you before anything else. The answer comes with the evidence for every step.</p>
+     <form id="agent-form">
+      <label for="agent-goal">Goal</label>
+      <textarea id="agent-goal" rows="3" maxlength="2000" required placeholder="Compute the total of 480 and 512"></textarea>
+      <div class="actions"><button type="submit" id="agent-run" disabled>Run goal</button></div>
+     </form>
+     <p id="agent-status" role="status"></p>
+     <div id="agent-steps" class="item-list"></div>
+     <div id="agent-approval" class="actions" hidden>
+      <button type="button" id="agent-approve">Approve</button>
+      <button type="button" id="agent-deny" class="secondary">Refuse</button>
+     </div>
+    </section>
+
+    <section class="panel" id="manual" aria-labelledby="manual-title">
     <div class="panel-heading"><div><p class="eyebrow">MANUAL</p><h2 id="manual-title">Manual mission</h2></div><span class="tag">No model required</span></div>
     <form id="manual-form">
      <label for="tool">Computation tool</label>

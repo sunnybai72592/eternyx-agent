@@ -1,0 +1,129 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {openPreviewMuse} from '../src/preview-muse.mjs';
+
+function scratch(t){
+ const dir=mkdtempSync(join(tmpdir(),'eternyx-preview-muse-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ return dir;
+}
+function open(t,reply,{threads=true,memory=true}={}){
+ const dir=scratch(t);
+ const muse=openPreviewMuse({
+  threadsPath:threads?join(dir,'threads.sqlite'):null,
+  memoryPath:memory?join(dir,'memory.sqlite'):null,
+  plannerAdapter:{generate:async()=>reply}
+ });
+ t.after(()=>muse.close());
+ return muse;
+}
+const SCOPE={actor:'acct-a',tenant:'preview'};
+const OTHER={actor:'acct-b',tenant:'preview'};
+
+const SUM_PLAN=JSON.stringify({
+ objective:'Add 12 and 25',
+ steps:[
+  {id:'s1',kind:'tool',title:'Sum',tool:'math.sum',input:{values:[12,25]}},
+  {id:'s2',kind:'respond',title:'Answer',text:'The total is 37.'}
+ ]
+});
+const APPROVAL_PLAN=JSON.stringify({
+ objective:'Delete the record',
+ steps:[
+  {id:'s1',kind:'approval',title:'Confirm',question:'Delete the record?',risk:'high'},
+  {id:'s2',kind:'respond',title:'Answer',text:'Deleted.'}
+ ]
+});
+
+test('the preview agent runs a goal to a verified outcome',async t=>{
+ const muse=open(t,SUM_PLAN);
+ const run=await muse.goal(SCOPE,'Add 12 and 25');
+ assert.equal(run.state,'done');
+ assert.equal(run.text,'The total is 37.');
+ assert.equal(run.thread.status,'done');
+ assert.equal(run.thread.evidence.length,1);
+ assert.equal(run.thread.evidence[0].tool,'math.sum');
+ assert.equal(run.thread.evidence[0].status,'verified');
+ assert.ok(run.thread.evidence[0].outputHash);
+ assert.ok(run.thread.plan.digest);
+});
+
+test('the preview agent asks before a step that needs a decision',async t=>{
+ const muse=open(t,APPROVAL_PLAN);
+ const run=await muse.goal(SCOPE,'Delete the record');
+ assert.equal(run.state,'waiting');
+ assert.ok(run.approvalId);
+ assert.equal(run.question,'Delete the record?');
+ assert.equal(run.risk,'high');
+ assert.equal(run.thread.status,'waiting');
+ assert.equal(run.thread.evidence.length,0);
+});
+
+test('the preview agent refuses a confirmation that is not exact',async t=>{
+ const muse=open(t,APPROVAL_PLAN);
+ const run=await muse.goal(SCOPE,'Delete the record');
+ await assert.rejects(
+  ()=>muse.approve(SCOPE,run.threadId,{approvalId:run.approvalId,confirmation:'yes'}),
+  /INVALID_CONFIRMATION/
+ );
+ await assert.rejects(
+  ()=>muse.approve(SCOPE,run.threadId,{approvalId:run.approvalId,confirmation:'APPROVE wrong-id'}),
+  /INVALID_CONFIRMATION/
+ );
+ // The thread is still waiting: nothing was decided.
+ assert.equal(muse.thread(SCOPE,run.threadId).status,'waiting');
+});
+
+test('the preview agent completes a thread once the exact confirmation is given',async t=>{
+ const muse=open(t,APPROVAL_PLAN);
+ const run=await muse.goal(SCOPE,'Delete the record');
+ const done=await muse.approve(SCOPE,run.threadId,{approvalId:run.approvalId,confirmation:'APPROVE '+run.approvalId});
+ assert.equal(done.state,'done');
+ assert.equal(done.thread.status,'done');
+});
+
+test('the preview agent refuses a thread that is not waiting',async t=>{
+ const muse=open(t,SUM_PLAN);
+ const run=await muse.goal(SCOPE,'Add 12 and 25');
+ await assert.rejects(
+  ()=>muse.approve(SCOPE,run.threadId,{approvalId:'abc',confirmation:'APPROVE abc'}),
+  /THREAD_NOT_WAITING/
+ );
+});
+
+test('the preview agent refuses a confirmation that belongs to another approval',async t=>{
+ const muse=open(t,APPROVAL_PLAN);
+ const run=await muse.goal(SCOPE,'Delete the record');
+ await assert.rejects(
+  ()=>muse.approve(SCOPE,run.threadId,{approvalId:'deadbeef',confirmation:'APPROVE deadbeef'}),
+  /APPROVAL_MISMATCH/
+ );
+});
+
+test('the preview agent keeps threads scoped to the account',async t=>{
+ const muse=open(t,SUM_PLAN);
+ await muse.goal(SCOPE,'Add 12 and 25');
+ assert.equal(muse.list(SCOPE).length,1);
+ assert.equal(muse.list(OTHER).length,0);
+ assert.equal(muse.thread(OTHER,muse.list(SCOPE)[0].threadId),null);
+});
+
+test('the preview agent records what it did in its own memory',async t=>{
+ const muse=open(t,SUM_PLAN);
+ const run=await muse.goal(SCOPE,'Add 12 and 25');
+ assert.equal(run.memoryRecorded,true);
+});
+
+test('the preview agent is off when it has no thread store',async t=>{
+ const muse=open(t,SUM_PLAN,{threads:false});
+ assert.equal(muse.enabled,false);
+ await assert.rejects(()=>muse.goal(SCOPE,'Add 12 and 25'),/MUSE_DISABLED/);
+});
+
+test('the preview agent refuses an empty objective',async t=>{
+ const muse=open(t,SUM_PLAN);
+ await assert.rejects(()=>muse.goal(SCOPE,'  '),/INVALID_MUSE_OBJECTIVE/);
+});

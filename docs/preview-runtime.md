@@ -156,6 +156,26 @@ executes on its own, and the caller still has to approve it like any other
 mission. The task graph is re-validated on the way back in, so a tampered row
 fails closed rather than replaying something that was never planned.
 
+### The agent in the preview
+
+The preview also carries the Muse agent: a goal goes in, and the agent plans
+it, runs the local tools it has, and asks before anything else. The routes are
+`POST /api/muse/goal`, `POST /api/muse/approve`, `POST /api/muse/deny`,
+`GET /api/muse/threads` and `GET /api/muse/thread?id=<threadId>`, and they
+need a signed-in account like the rest of the workspace.
+
+The agent is off unless the runtime is given somewhere to keep its threads
+(`museThreadsPath`) and somewhere to keep what it remembers
+(`museMemoryPath`), and it needs the local model to plan with. With no thread
+store the session reports `museEnabled: false` and the routes answer
+`MUSE_DISABLED`; with no model they answer `MUSE_PLANNER_DISABLED`. Neither is
+silently answered from somewhere else.
+
+The confirmation is the same typed one the library uses — `APPROVE <approvalId>`
+or `DENY <approvalId>` — and it is checked against the plan digest by the
+orchestrator, so the preview cannot grant an approval the loop would not
+accept. See [the preview agent document](muse-preview.md).
+
 ### Starting from zero
 
 The first panel on the page is a short "Start here" guide: describe an outcome,

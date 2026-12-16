@@ -1,7 +1,7 @@
 const $=id=>document.getElementById(id);
 const MICRO=1000000;
 const show=(id,v)=>{const node=$(id);if(node)node.textContent=typeof v==='string'?v:JSON.stringify(v,null,2);};
-let session=null,pending=null,busy=false,chatTurns=[],sessionToken=readStoredToken();
+let session=null,pending=null,busy=false,chatTurns=[],sessionToken=readStoredToken(),agentThread=null;
 
 function readStoredToken(){try{return sessionStorage.getItem('eternyx-preview-session');}catch{return null;}}
 function storeToken(token){sessionToken=token;try{if(token)sessionStorage.setItem('eternyx-preview-session',token);else sessionStorage.removeItem('eternyx-preview-session');}catch{}}
@@ -64,6 +64,14 @@ function refresh(){
  $('confirmation').disabled=!pending||busy;
  $('execute').disabled=!pending||busy||!$('confirmation').checked;
  $('cancel').disabled=!pending||busy;
+ // The agent surface is only live when the runtime has both a place to keep
+ // its threads and a model to plan with. Otherwise the buttons stay off and
+ // the state says why.
+ const agentOn=!!session?.museEnabled&&!!session?.musePlannerEnabled;
+ $('agent-run').disabled=!signedIn||busy||!agentOn;
+ $('agent-goal').disabled=busy||!signedIn;
+ $('agent-approve').disabled=busy||!agentThread;
+ $('agent-deny').disabled=busy||!agentThread;
 }
 function drawChat(role,text){
  const p=document.createElement('p');
@@ -151,6 +159,10 @@ function signedOutView(){
  $('sign-out').hidden=true;
  $('account-state').textContent='Not signed in';
  clearReview();
+ agentThread=null;
+ $('agent-approval').hidden=true;
+ $('agent-steps').replaceChildren();
+ show('agent-status','Sign in to give the agent a goal.');
 }
 function showForm(id){
  $('sign-in-form').hidden=id!=='sign-in';
@@ -357,6 +369,92 @@ $('cancel').addEventListener('click',async()=>{
  }catch(error){show('status','Cancellation not confirmed: '+error.message);}
  finally{busy=false;clearReview();}
 });
+// The agent panel. It renders what the agent actually did: the plan it ran,
+// the evidence each step produced, and the question it is waiting on.
+function renderAgent(result){
+ agentThread=null;
+ const list=$('agent-steps');
+ list.replaceChildren();
+ const thread=result.thread||null;
+ const plan=thread?.plan;
+ if(plan&&Array.isArray(plan.steps)){
+  for(const step of plan.steps){
+   const item=document.createElement('div');
+   item.className='summary-item';
+   const heading=document.createElement('strong');
+   heading.textContent=step.kind==='tool'?(step.tool+' · '+step.title):(step.kind==='respond'?('Answer · '+step.title):('Approval · '+step.title));
+   const detail=document.createElement('p');
+   detail.textContent=step.kind==='tool'?JSON.stringify(step.input):(step.kind==='respond'?step.text:step.question);
+   item.append(heading,detail);
+   list.append(item);
+  }
+ }
+ const evidence=Array.isArray(result.evidence)?result.evidence:[];
+ for(const receipt of evidence){
+  const item=document.createElement('div');
+  item.className='summary-item'+(receipt.status==='verified'?' verified':'');
+  const heading=document.createElement('strong');
+  heading.textContent=receipt.tool+' · '+receipt.status;
+  const detail=document.createElement('p');
+  // The verified output is what answers the question; the hash is what lets
+  // it be re-checked.
+  const output=receipt.output===null||receipt.output===undefined?'':JSON.stringify(receipt.output);
+  detail.textContent=output+(receipt.outputHash?' · evidence '+String(receipt.outputHash).slice(0,16):'');
+  item.append(heading,detail);
+  list.append(item);
+ }
+ if(result.state==='waiting'){
+  agentThread={threadId:result.threadId,approvalId:result.approvalId};
+  $('agent-approval').hidden=false;
+  show('agent-status','The agent needs your decision before it continues: '+String(result.question||''));
+  show('agent-state','Needs approval');
+ }else if(result.state==='done'){
+  $('agent-approval').hidden=true;
+  show('agent-state','Done');
+  show('agent-status',String(result.text||''));
+ }else{
+  $('agent-approval').hidden=true;
+  show('agent-state','Stopped');
+  show('agent-status','The agent stopped: '+(result.code||'the run did not complete')+'. Nothing was claimed as done.');
+ }
+ refresh();
+}
+$('agent-form').addEventListener('submit',async e=>{
+ e.preventDefault();
+ if(busy||!session?.museEnabled||!session?.musePlannerEnabled)return;
+ const goal=$('agent-goal').value.trim();
+ if(!goal)return;
+ busy=true;refresh();
+ show('agent-status','Planning the goal. No action outside the local tools is authorized.');
+ try{
+  const result=await request('/api/muse/goal',{objective:goal});
+  if(result.modelQuota){session.modelQuota=result.modelQuota;renderBudget(session);}
+  if(!['done','waiting','failed'].includes(result.state))throw Error('INVALID_AGENT_RESPONSE');
+  renderAgent(result);
+ }catch(error){show('agent-status','The agent could not run: '+error.message);}
+ finally{busy=false;refresh();}
+});
+$('agent-approve').addEventListener('click',async()=>{
+ if(busy||!agentThread)return;
+ const thread=agentThread;
+ busy=true;refresh();
+ try{
+  const result=await request('/api/muse/approve',{threadId:thread.threadId,approvalId:thread.approvalId,confirmation:'APPROVE '+thread.approvalId});
+  renderAgent(result);
+ }catch(error){show('agent-status','The approval was not accepted: '+error.message);}
+ finally{busy=false;refresh();}
+});
+$('agent-deny').addEventListener('click',async()=>{
+ if(busy||!agentThread)return;
+ const thread=agentThread;
+ busy=true;refresh();
+ try{
+  const result=await request('/api/muse/deny',{threadId:thread.threadId,approvalId:thread.approvalId,confirmation:'DENY '+thread.approvalId});
+  renderAgent(result);
+ }catch(error){show('agent-status','The refusal was not accepted: '+error.message);}
+ finally{busy=false;refresh();}
+});
+
 async function loadMemory(){
  if(!session?.memoryEnabled)return;
  try{
@@ -495,7 +593,8 @@ $('memory-load').addEventListener('click',()=>{if(!busy)loadMemory();});
  try{
   session=await readSession();
   show('chat-state',session.chatEnabled?(session.chatLocality==='remote'?'Hosted model':'Local model'):'Disabled');
-  show('planner-state',session.planningEnabled?'Local model':'Disabled');
+   show('planner-state',session.planningEnabled?'Local model':'Disabled');
+   show('agent-state',session.museEnabled?(session.musePlannerEnabled?'On':'No model'):'Off');
   show('memory-state',session.memoryEnabled?'Enabled':'Disabled');
   show('history-state',session.historyEnabled?'On':'Disabled');
   const hosted=session.chatLocality==='remote';
@@ -511,7 +610,8 @@ $('memory-load').addEventListener('click',()=>{if(!busy)loadMemory();});
   setBanner('limited','The preview runtime is unavailable. Start the local preview server and reload.');
   show('account-status','The preview runtime is unavailable.');
   show('chat-state','Offline');
-  show('planner-state','Offline');
+   show('planner-state','Offline');
+   show('agent-state','Offline');
   show('memory-state','Offline');
   show('history-state','Offline');
  }

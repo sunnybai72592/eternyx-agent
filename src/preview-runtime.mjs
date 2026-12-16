@@ -9,6 +9,7 @@ import {rankMemory,relatedMemory} from './memory-retrieval.mjs';
 import {openMemoryStore} from './memory.mjs';
 import {openPreviewAccounts} from './preview-accounts.mjs';
 import {openPreviewMissionHistory} from './preview-mission-history.mjs';
+import {openPreviewMuse} from './preview-muse.mjs';
 
 const deny=code=>{throw Error(code);};
 const exact=(v,keys)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===keys.length&&keys.every(k=>Object.hasOwn(v,k));
@@ -65,6 +66,8 @@ export async function startPreviewRuntime({
   accountsPath,
   memoryPath=null,
   historyPath=null,
+  museThreadsPath=null,
+  museMemoryPath=null,
   modelRouter=null,
   modelName=null,
   chatRouter=null,
@@ -77,8 +80,10 @@ export async function startPreviewRuntime({
  if(typeof accountsPath!=='string'||!accountsPath.trim())deny('INVALID_ACCOUNTS_PATH');
  if(typeof allowRegistration!=='boolean')deny('INVALID_REGISTRATION_CONFIG');
  if(!Number.isInteger(maxModelCallsPerHour)||maxModelCallsPerHour<1||maxModelCallsPerHour>10000)deny('INVALID_MODEL_QUOTA');
- if(memoryPath!==null&&(typeof memoryPath!=='string'||!memoryPath.trim()))deny('INVALID_MEMORY_PATH');
- if(historyPath!==null&&(typeof historyPath!=='string'||!historyPath.trim()))deny('INVALID_HISTORY_PATH');
+  if(memoryPath!==null&&(typeof memoryPath!=='string'||!memoryPath.trim()))deny('INVALID_MEMORY_PATH');
+  if(historyPath!==null&&(typeof historyPath!=='string'||!historyPath.trim()))deny('INVALID_HISTORY_PATH');
+  if(museThreadsPath!==null&&(typeof museThreadsPath!=='string'||!museThreadsPath.trim()))deny('INVALID_MUSE_THREADS_PATH');
+  if(museMemoryPath!==null&&(typeof museMemoryPath!=='string'||!museMemoryPath.trim()))deny('INVALID_MUSE_MEMORY_PATH');
  if(modelRouter!==null&&typeof modelRouter.adapter!=='function')deny('INVALID_MODEL_CONFIG');
  if(chatRouter!==null&&typeof chatRouter.adapter!=='function')deny('INVALID_MODEL_CONFIG');
  if(chatLocality!=='local'&&chatLocality!=='remote')deny('INVALID_INFERENCE_LOCALITY');
@@ -99,8 +104,18 @@ export async function startPreviewRuntime({
   if(router===null)return null;
   try{return router.adapter(name);}catch{return null;}
  }
- const planner=(()=>{const adapter=purpose('planning');return adapter===null?null:createPlanner(adapter);})();
- const conversation=(()=>{const adapter=purpose('chat');return adapter===null?null:createConversation(adapter,{locality:chatLocality});})();
+  const planner=(()=>{const adapter=purpose('planning');return adapter===null?null:createPlanner(adapter);})();
+  const conversation=(()=>{const adapter=purpose('chat');return adapter===null?null:createConversation(adapter,{locality:chatLocality});})();
+  // The agent. It is a separate surface from the planner above: the planner
+  // proposes a mission for review, the agent takes a goal, plans it, runs the
+  // steps it can and asks before anything else. The agent is off unless a
+  // place to keep its threads is named, and it needs a model to plan with.
+  const muse=openPreviewMuse({
+   threadsPath:museThreadsPath,
+   memoryPath:museMemoryPath,
+   plannerAdapter:purpose('planning'),
+   clock
+  });
  const content=new Map([...assets].map(([route,[file,type]])=>[route,{type,body:readFileSync(new URL('../web/'+file,import.meta.url))}]));
  const sessions=new Map();
  const limits=new Map();
@@ -208,13 +223,29 @@ export async function startPreviewRuntime({
     const route=(req.url||'/').split('?')[0];
     if(route==='/api/session'){
      const session=sessionFor(req);
-      return json(200,{mode:'preview-rehearsal',banner:'Preview rehearsal. Local sandbox runtime, not a production deployment.',authenticated:!!session,account:session?session.account:null,planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,historyEnabled:!!history,model:modelName,chatModel:chatModelName,chatLocality,tools:catalog,registrationEnabled:allowRegistration,...(session?{modelQuota:quotaStatus(session.account.id)}:{})});
+      return json(200,{mode:'preview-rehearsal',banner:'Preview rehearsal. Local sandbox runtime, not a production deployment.',authenticated:!!session,account:session?session.account:null,planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,historyEnabled:!!history,museEnabled:muse.enabled,musePlannerEnabled:muse.plannerEnabled,model:modelName,chatModel:chatModelName,chatLocality,tools:catalog,registrationEnabled:allowRegistration,...(session?{modelQuota:quotaStatus(session.account.id)}:{})});
     }
     if(route==='/api/missions'){
      const session=sessionFor(req);
      if(!session)return json(401,{error:'SIGN_IN_REQUIRED'});
      if(!history)return json(503,{error:'LOCAL_HISTORY_DISABLED'});
      return json(200,{missions:history.list(scope(session),20),summary:history.summary(scope(session))});
+    }
+    if(route==='/api/muse/threads'){
+     const session=sessionFor(req);
+     if(!session)return json(401,{error:'SIGN_IN_REQUIRED'});
+     if(!muse.enabled)return json(503,{error:'MUSE_DISABLED'});
+     return json(200,{threads:muse.list(scope(session))});
+    }
+    if(route==='/api/muse/thread'){
+     const session=sessionFor(req);
+     if(!session)return json(401,{error:'SIGN_IN_REQUIRED'});
+     if(!muse.enabled)return json(503,{error:'MUSE_DISABLED'});
+     const id=new URL(req.url||'/', 'http://127.0.0.1').searchParams.get('id')??'';
+     if(!/^[A-Za-z0-9_-]{1,64}$/.test(id))return json(400,{error:'INVALID_THREAD_ID'});
+     const thread=muse.thread(scope(session),id);
+     if(!thread)return json(404,{error:'THREAD_NOT_FOUND'});
+     return json(200,{thread});
     }
     const asset=content.get(route);
     if(!asset)return json(404,{error:'NOT_FOUND'});
@@ -315,7 +346,7 @@ export async function startPreviewRuntime({
    if(url.startsWith('/api/account/'))return json(404,{error:'NOT_FOUND'});
    // The route set is closed. An unknown route is refused before the session
    // check, so a caller learns that the route does not exist at all.
-   const workspaceRoutes=['/api/chat','/api/plan','/api/review','/api/execute','/api/cancel','/api/missions/replay','/api/memory/list','/api/memory/search','/api/memory/rank','/api/memory/related','/api/memory/save','/api/memory/remove'];
+    const workspaceRoutes=['/api/chat','/api/plan','/api/review','/api/execute','/api/cancel','/api/missions/replay','/api/memory/list','/api/memory/search','/api/memory/rank','/api/memory/related','/api/memory/save','/api/memory/remove','/api/muse/goal','/api/muse/approve','/api/muse/deny'];
    if(!workspaceRoutes.includes(url))return json(404,{error:'NOT_FOUND'});
    // Everything below this line is the workspace, and the workspace needs a
    // signed-in account: a shared preview must not run missions anonymously.
@@ -404,7 +435,46 @@ export async function startPreviewRuntime({
     if(url==='/api/memory/remove'&&exact(body,['id','revision']))return json(200,{removed:store.remove(body.id,body.revision)});
     return json(400,{error:'INVALID_MEMORY_REQUEST'});
    }
-   return json(404,{error:'NOT_FOUND'});
+    if(url.startsWith('/api/muse/')){
+     if(!muse.enabled)return json(503,{error:'MUSE_DISABLED'});
+     try{
+      if(url==='/api/muse/goal'){
+       if(!exact(body,['objective']))return json(400,{error:'INVALID_MUSE_OBJECTIVE'});
+       if(typeof body.objective!=='string'||!body.objective.trim()||body.objective.length>2000||!body.objective.isWellFormed())return json(400,{error:'INVALID_MUSE_OBJECTIVE'});
+       if(!muse.plannerEnabled)return json(503,{error:'MUSE_PLANNER_DISABLED'});
+       if(!modelQuota(session.account.id))return json(429,{error:'MODEL_QUOTA_EXCEEDED'});
+       if(planning)return json(409,{error:'PREVIEW_BUSY'});
+       planning=true;
+       try{
+        const run=await muse.goal(scope(session),body.objective);
+        const quota=quotaStatus(session.account.id);
+        if(run.state==='done')return json(200,{state:'done',threadId:run.threadId,text:run.text,evidence:run.thread?.evidence??[],thread:run.thread,modelQuota:quota});
+        if(run.state==='waiting')return json(200,{state:'waiting',threadId:run.threadId,approvalId:run.approvalId,question:run.question,risk:run.risk,thread:run.thread,modelQuota:quota});
+        return json(200,{state:'failed',threadId:run.threadId,code:run.code,thread:run.thread,modelQuota:quota});
+       }finally{planning=false;}
+      }
+      if(url==='/api/muse/approve'||url==='/api/muse/deny'){
+       if(!exact(body,['threadId','approvalId','confirmation']))return json(400,{error:'INVALID_MUSE_INPUT'});
+       const run=url==='/api/muse/approve'
+        ?await muse.approve(scope(session),body.threadId,{approvalId:body.approvalId,confirmation:body.confirmation})
+        :await muse.refuse(scope(session),body.threadId,{approvalId:body.approvalId,confirmation:body.confirmation});
+       if(run.state==='done')return json(200,{state:'done',threadId:run.threadId,text:run.text,evidence:run.thread?.evidence??[],thread:run.thread});
+       if(run.state==='waiting')return json(200,{state:'waiting',threadId:run.threadId,approvalId:run.approvalId,question:run.question,risk:run.risk,thread:run.thread});
+       return json(200,{state:'failed',threadId:run.threadId,code:run.code,thread:run.thread});
+      }
+     }catch(error){
+      // The agent refuses with a named code. The refusal is what the caller
+      // learns; nothing was executed in any of these cases.
+      const code=error&&typeof error.message==='string'?error.message:'MUSE_FAILED';
+      if(code==='THREAD_NOT_FOUND')return json(404,{error:code});
+      if(code==='THREAD_NOT_WAITING'||code==='THREAD_NOT_OPEN'||code==='APPROVAL_MISMATCH'||code==='APPROVAL_NOT_FOUND'||code==='PLAN_TAMPERED')return json(409,{error:code});
+      if(code==='INVALID_CONFIRMATION'||code==='APPROVAL_REQUIRED')return json(403,{error:code});
+      if(code==='MUSE_DISABLED'||code==='MUSE_PLANNER_DISABLED')return json(503,{error:code});
+      return json(400,{error:code});
+     }
+     return json(400,{error:'INVALID_MUSE_REQUEST'});
+    }
+    return json(404,{error:'NOT_FOUND'});
   }catch(error){
    const safe=['INVALID_OBJECTIVE','INVALID_CHAT_REQUEST','INVALID_CHAT_HISTORY','INVALID_CHAT_HISTORY_CONSENT_REQUIRED','INVALID_MEMORY_REQUEST','MEMORY_CAPACITY','MEMORY_NOT_FOUND','MEMORY_CONFLICT','INVALID_MISSION','INVALID_TASK','TOOL_DENIED','INVALID_INPUT','CONTEXT_CONSENT_REQUIRED','CONTEXT_SELECTION_INVALID','INVALID_SELECTED_MEMORY','ACCOUNT_EXISTS','ACCOUNT_CAPACITY','INVALID_EMAIL','INVALID_PASSWORD','INVALID_DISPLAY_NAME','INVALID_CREDENTIALS','ACCOUNT_UNKNOWN','INVALID_SETTINGS'];
    return json(400,{error:safe.includes(error?.message)?error.message:'INVALID_REQUEST'});
@@ -421,8 +491,9 @@ export async function startPreviewRuntime({
   origin:'http://127.0.0.1:'+address.port,
   close:async()=>{
    await new Promise((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();});
-   accounts.close();
-   memory?.close();
+    accounts.close();
+    memory?.close();
+    muse.close();
   }
  };
 }

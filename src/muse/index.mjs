@@ -6,6 +6,7 @@ export { createLocalToolExecutor, createNullExecutor } from './executor.mjs';
 export { defineConnector, createConnectorRegistry, verifyConnectorReceipt, SIDE_EFFECTS, MAX_CONNECTORS, MAX_CAPABILITIES } from './connectors.mjs';
 export { openMuseMemory, MAX_PROFILE, MAX_EPISODES } from './memory.mjs';
 export { defineTrigger, openTriggerEngine, TRIGGER_KINDS, TRIGGER_MODES, MAX_TRIGGERS, MAX_FIRED } from './triggers.mjs';
+export { createMusePlanner } from './model-planner.mjs';
 export { createLocalPlanner } from './local-planner.mjs';
 export { openMuseConsole } from './console.mjs';
 export { createMuse, expectationFor } from './orchestrator.mjs';

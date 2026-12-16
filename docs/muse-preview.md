@@ -1,0 +1,102 @@
+# Muse in the live preview
+
+Status: **the agent is reachable from the product.** The Muse loop is not only
+a library and a CLI any more: the live preview at `http://127.0.0.1:4000/`
+has an agent surface, and the same loop that runs in `npm run muse` runs behind
+the preview's HTTP routes.
+
+## What it does
+
+`src/preview-muse.mjs` exports `openPreviewMuse`. It opens the durable Muse
+stores for the preview (one SQLite file for threads, one for memory), turns the
+preview's *local* model into a plan author through
+`src/muse/model-planner.mjs`, and exposes four operations:
+
+| Operation | What it does |
+| --- | --- |
+| `goal(scope, objective)` | Opens a thread, plans the goal, runs the steps it can, and stops on the first decision it needs. |
+| `approve(scope, threadId, input)` | Grants one pending approval with the exact confirmation, and continues the run. |
+| `refuse(scope, threadId, input)` | Refuses one pending approval with the exact confirmation, and ends the run. |
+| `list(scope)` / `thread(scope, threadId)` | Reads the threads this account owns. |
+
+The preview exposes them over HTTP:
+
+```
+POST /api/muse/goal      { objective }
+POST /api/muse/approve   { threadId, approvalId, confirmation }
+POST /api/muse/deny      { threadId, approvalId, confirmation }
+GET  /api/muse/threads
+GET  /api/muse/thread?id=<threadId>
+```
+
+Every one of them needs a signed-in account, the same preview header, the same
+origin rule and the same body limit as the rest of the workspace.
+
+## The rules
+
+1. **The agent is off until it is asked for.** `openPreviewMuse` only opens a
+   thread store when `threadsPath` is named, so an operator who did not pass one
+   gets `museEnabled: false` in the session and `MUSE_DISABLED` on every route.
+2. **The plan author is the preview's local model.** With no model the agent
+   reports `MUSE_PLANNER_DISABLED` instead of answering from anything else.
+3. **The confirmation is exact.** `APPROVE <approvalId>` and `DENY
+   <approvalId>`, checked against the plan digest by the orchestrator. A
+   wrong confirmation is `INVALID_CONFIRMATION` and the thread stays waiting.
+4. **A run is only done when the receipts verify.** The evidence the panel
+   shows is the receipt list the executor produced, not a claim the model made.
+5. **The model budget still applies.** A goal spends one call from the
+   account's hourly budget, and the refusal is the same `MODEL_QUOTA_EXCEEDED`
+   the chat surface returns.
+
+## The plan the model writes
+
+`src/muse/model-planner.mjs` asks the model for the closed plan shape and
+normalises the answer:
+
+- a code fence around the JSON is stripped;
+- a step that names a tool this agent does not have is **dropped**, not
+  repaired into something the model did not ask for;
+- a reply is only valid as the last step, so the model's *last* reply is kept
+  and moved to the end; a plan that ends in no reply at all gets one that
+  points at the verified outputs;
+- repeated step ids are renumbered.
+
+The normalised plan is validated against the closed schema *before* it leaves
+the planner, and the gateway validates it again. Normalisation is not
+authority: it cannot add a capability, widen a tool's input or turn an
+approval into something else.
+
+The evidence the panel shows is the *output* of each verified receipt, not
+only its hash: the person asked a question and the number that answers it is
+the point. The hash is shown beside it so the output can be re-checked.
+
+## Run it
+
+```sh
+npm test -- test/muse-model-planner.test.mjs test/preview-muse.test.mjs test/preview-runtime.test.mjs
+npm run preview
+```
+
+## What this does not close
+
+- **The preview agent runs the five local tools only.** No connector is
+  registered for the preview, so an integration step ends in `waiting` and says
+  so. There is no mail, no calendar and no external write here.
+- **The plan author is the local model.** It is the operator's Ollama model on
+  loopback, and the preview says so in the session. Nothing about the agent
+  works without one.
+- **The reply can be the agent's, not the model's.** A small local model often
+  writes no reply step at all; the planner then adds one that points at the
+  verified outputs, so the answer is the receipt rather than the model's
+  wording. A model that writes a reply keeps its own words.
+- **Memory is not a live context yet.** The agent records what it did and
+  recalls it, but the recalled episodes are not yet folded into the prompt the
+  planner writes.
+- **One thread store, no recovery.** The threads and the memories are two local
+  SQLite files with no backup and no replication, and deleting an account does
+  not delete what the agent remembered about it.
+- **The preview is a rehearsal.** The agent surface is the same loop as the
+  library, but the preview itself is a sandboxed runtime, not a deployment.
+- **No proactive re-engagement in the preview.** The trigger engine exists in
+  the library, but nothing schedules it here, so the agent only runs when
+  someone asks it to.
