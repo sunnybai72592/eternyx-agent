@@ -5,8 +5,9 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { parseArgs } from 'node:util';
 import { openThreadStore } from './muse/thread-store.mjs';
-import { createModelGateway, scriptedGateway } from './muse/model-gateway.mjs';
+import { createModelGateway } from './muse/model-gateway.mjs';
 import { createLocalToolExecutor } from './muse/executor.mjs';
+import { createLocalPlanner } from './muse/local-planner.mjs';
 import { createMuse } from './muse/orchestrator.mjs';
 
 // Operator entry point for the Muse-class platform core.
@@ -41,22 +42,8 @@ if (!/^[A-Za-z0-9_-]{1,64}$/.test(values.thread)) {
 const ownDir = values.db ? null : mkdtempSync(join(tmpdir(), 'eternyx-muse-'));
 const dbPath = values.db ?? join(ownDir, 'muse.sqlite');
 
-function buildPlan({ objective }) {
-  const steps = [];
-  const quoted = /"([^"]{1,20000})"/.exec(objective);
-  if (quoted) {
-    steps.push({ id: 'step-1', kind: 'tool', title: 'Measure the quoted text', tool: 'text.stats', input: { text: quoted[1] } });
-  }
-  if (values.integration) {
-    steps.push({ id: `step-${steps.length + 1}`, kind: 'integration', title: 'Reach an external app', capability: values.integration, input: { objective } });
-  } else {
-    steps.push({ id: `step-${steps.length + 1}`, kind: 'respond', title: 'Report the outcome', text: 'Completed the goal with the evidence recorded in this thread.' });
-  }
-  return { objective, steps };
-}
-
 const store = openThreadStore(dbPath);
-const gateway = createModelGateway({ adapter: scriptedGateway([buildPlan({ objective })]) });
+const gateway = createModelGateway({ adapter: createLocalPlanner({ integration: values.integration ?? null }) });
 const muse = createMuse({ store, gateway, executor: createLocalToolExecutor() });
 const scope = { actor: 'local-operator', tenant: 'local' };
 

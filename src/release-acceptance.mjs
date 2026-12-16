@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {request as httpRequest} from 'node:http';
 import {mkdtempSync,rmSync,readdirSync,readFileSync,mkdirSync,writeFileSync,existsSync,symlinkSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
@@ -52,6 +53,9 @@ import {openThreadStore} from './muse/thread-store.mjs';
 import {scriptedGateway,createModelGateway,functionGateway} from './muse/model-gateway.mjs';
 import {createLocalToolExecutor} from './muse/executor.mjs';
 import {defineConnector,createConnectorRegistry,verifyConnectorReceipt} from './muse/connectors.mjs';
+import {defineTrigger,openTriggerEngine} from './muse/triggers.mjs';
+import {openMuseConsole} from './muse/console.mjs';
+import {createHttpGatewayAdapter} from './muse/gateway-adapter.mjs';
 import {openMuseMemory} from './muse/memory.mjs';
 import {createMuse} from './muse/orchestrator.mjs';
 import {runHostedSuite} from './hosted-suite-drill.mjs';
@@ -4016,13 +4020,16 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      // registered connectors run read capabilities and record a structurally
      // verifiable receipt, refuse a write that is not immediately after its
      // granted approval, run that write once approved, and still leave an
-     // unregistered capability in `waiting`.
+     // unregistered capability in `waiting`. A proactive trigger re-engages the
+     // same loop, and an unattended run may not cause a side effect: a write
+     // trigger without a registered mandate opens no thread, and with one the
+     // write still fails before the handler runs.
      //
      // It is honest that the planner here is a pinned script, not a model, that
-     // connector handlers in this slice perform no network call, and that no
-     // provider adapter exists yet. The model adapter, network transport,
-     // proactive triggers and console are the next slices, and the gate does
-     // not claim them.
+     // connector handlers in this slice perform no network call, that the
+     // trigger engine has no scheduler, and that no provider adapter exists
+     // yet. The model adapter, network transport and console are the next
+     // slices, and the gate does not claim them.
      {
       let t=start();
       const museDoc=readFileSync(join(root,'docs','muse-architecture.md'),'utf8');
@@ -4094,12 +4101,16 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
         // same write without the adjacent granted approval is refused before
         // the handler runs; the approved write runs; an unregistered capability
         // still ends in the honest `waiting` state.
+        let createCalls=0;
         const connectors=createConnectorRegistry({connectors:[defineConnector({
          id:'calendar',title:'Calendar',capabilities:[
           {name:'calendar.list',sideEffect:'read',description:'List events.',scopes:['calendar:read']},
           {name:'calendar.create',sideEffect:'write',description:'Create an event.',scopes:['calendar:write']}
          ],
-         handler:(_scope,{capability,input})=>capability==='calendar.list'?{events:1,echo:input}:{created:true,at:input.at}
+         handler:(_scope,{capability,input})=>{
+          if(capability==='calendar.create')createCalls+=1;
+          return capability==='calendar.list'?{events:1,echo:input}:{created:true,at:input.at};
+         }
         })]});
         const connectorExecutor=createLocalToolExecutor({connectors});
         const readPlan={objective:'list events',steps:[
@@ -4141,8 +4152,139 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
         const unregistered=await connectorMuse.startAndRun(scope,{threadId:'gate-conn-unregistered',title:'Mail',objective:'send mail'});
         assert.equal(unregistered.status,'waiting');
         assert.equal(unregistered.capability,'mail.send');
-      }finally{store.close();rmSync(museDir,{recursive:true,force:true});}
+        // A proactive trigger re-engages the same loop, and an unattended run
+        // may not cause a side effect: a write trigger without a registered
+        // mandate opens no thread at all, and with one the plan still fails
+        // before the connector handler runs, because no human granted the
+        // approval a write needs.
+        // The connector handler has already run once for the approved write
+        // above, so the trigger is checked against the count it starts from:
+        // an unattended run must not add a call.
+        const createCallsBeforeTrigger=createCalls;
+        const triggerMuse=createMuse({store,gateway:createModelGateway({adapter:scriptedGateway([writeNoApprovalPlan])}),executor:connectorExecutor});
+        const engine=openTriggerEngine({
+         triggers:[defineTrigger({id:'gate-trigger',kind:'schedule',everyMs:60000,title:'Digest',objective:'create event',mode:'write'})],
+         muse:triggerMuse,store,scope,clock:()=>1000
+        });
+        const blocked=await engine.fire(1000);
+        assert.equal(blocked[0].status,'skipped');
+        assert.equal(blocked[0].reason,'MANDATE_REQUIRED');
+        assert.equal(store.thread(scope,'gate-trigger-0'),null);
+        engine.registerMandate({triggerId:'gate-trigger',id:'gate-mandate',grantedBy:'release-gate',grantedAt:0,expiresAt:600000});
+        const engaged=await engine.fire(1000);
+        assert.equal(engaged[0].status,'engaged');
+        assert.equal(engaged[0].code,'WRITE_REQUIRES_APPROVAL');
+        assert.equal(createCalls,createCallsBeforeTrigger);
+        assert.equal(store.turns(scope,'gate-trigger-0').some(turn=>turn.kind==='notice'&&turn.body.reason==='TRIGGER_ENGAGED'),true);
+        assert.equal(store.verify(scope,'gate-trigger-0').ok,true);
+        // The console is a local view of the same store: it binds to loopback,
+        // refuses a foreign Host, an Origin and forwarding headers, escapes
+        // what it renders, and needs the per-process token for a state change.
+        const consoleHttp=(port,{method='GET',path='/',headers={},body=null})=>new Promise((resolve,reject)=>{
+         const req=httpRequest({host:'127.0.0.1',port,method,path,headers},res=>{
+          const chunks=[];
+          res.on('data',chunk=>chunks.push(chunk));
+          res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body:Buffer.concat(chunks).toString('utf8')}));
+         });
+         req.on('error',reject);
+         if(body!==null)req.write(body);
+         req.end();
+        });
+        const consoleMuse=createMuse({store,gateway:createModelGateway({adapter:scriptedGateway([approvalPlan])}),executor:createLocalToolExecutor()});
+        const console_=await openMuseConsole({store,muse:consoleMuse,scope});
+        try{
+         const index=await consoleHttp(console_.port,{path:'/'});
+         assert.equal(index.status,200);
+         assert.equal(index.headers['x-frame-options'],'DENY');
+         assert.equal(index.headers['access-control-allow-origin'],undefined);
+         assert.match(index.body,/Muse threads/);
+         assert.match(index.body,/gate-done/);
+         const foreign=await consoleHttp(console_.port,{path:'/',headers:{Host:'evil.example'}});
+         assert.equal(foreign.status,403);
+         const origin=await consoleHttp(console_.port,{path:'/',headers:{Origin:'http://evil.example'}});
+         assert.equal(origin.status,403);
+         const forwarded=await consoleHttp(console_.port,{path:'/',headers:{'X-Forwarded-For':'127.0.0.1'}});
+         assert.equal(forwarded.status,403);
+         const api=await consoleHttp(console_.port,{path:'/api/threads/gate-done'});
+         assert.equal(api.status,200);
+         assert.equal(JSON.parse(api.body).chain.ok,true);
+         const waiting=await consoleMuse.startAndRun(scope,{threadId:'gate-console-approval',title:'Measure',objective:'measure "red blue"'});
+         assert.equal(waiting.status,'waiting');
+         const noToken=await consoleHttp(console_.port,{method:'POST',path:'/api/threads/gate-console-approval/approve',headers:{'Content-Type':'application/json'},body:JSON.stringify({approvalId:waiting.approvalId,confirmation:'APPROVE '+waiting.approvalId})});
+         assert.equal(noToken.status,403);
+         assert.equal(JSON.parse(noToken.body).error,'CONSOLE_TOKEN_REQUIRED');
+         const approved=await consoleHttp(console_.port,{method:'POST',path:'/api/threads/gate-console-approval/approve',headers:{'Content-Type':'application/json','x-console-token':console_.token},body:JSON.stringify({approvalId:waiting.approvalId,confirmation:'APPROVE '+waiting.approvalId})});
+         assert.equal(approved.status,200);
+         assert.equal(JSON.parse(approved.body).status,'done');
+         assert.equal(store.thread(scope,'gate-console-approval').status,'done');
+         assert.equal(store.verify(scope,'gate-console-approval').ok,true);
+        }finally{await console_.close();}
+       }finally{store.close();rmSync(museDir,{recursive:true,force:true});}
       pass('a-muse-class-goal-runs-to-a-verified-outcome-or-an-honest-wait',t);
+     }
+     // The provider-neutral model adapter.
+     //
+     // The gateway seam exists so a provider can be plugged in without the
+     // loop changing. This leg proves the adapter's own properties with an
+     // injected transport, so the gate itself makes no network call and holds
+     // no credential: the endpoint and the credential are the operator's, the
+     // adapter refuses a plaintext endpoint outside loopback, the credential
+     // is resolved at call time and never reaches a plan, the provider's text
+     // is re-validated as a plan, and the gateway's byte budget stops an
+     // unbounded response.
+     {
+      let t=start();
+      const adapterDoc=readFileSync(join(root,'docs','muse-model-adapter.md'),'utf8');
+      assert.match(adapterDoc,/What this does not close/);
+      const plan={objective:'measure "red blue"',steps:[
+       {id:'step-1',kind:'tool',title:'Measure the text',tool:'text.stats',input:{text:'red blue'}},
+       {id:'step-2',kind:'respond',title:'Report',text:'Measured the text.'}
+      ]};
+      const streamOf=chunks=>{
+       const encoder=new TextEncoder();
+       let index=0;
+       return{getReader(){return{async read(){if(index>=chunks.length)return{done:true,value:undefined};return{done:false,value:encoder.encode(chunks[index++])}},async cancel(){}}}};
+      };
+      const calls=[];
+      const makeAdapter=(overrides={})=>createHttpGatewayAdapter({
+       endpoint:'https://models.example/v1/plan',
+       credential:'gate-secret',
+       buildRequest:request=>({body:{objective:request.objective}}),
+       parsePlan:()=>plan,
+       fetchImpl:async(url,init)=>{calls.push({url,init});return{status:200,body:streamOf(['{"plan":', 'true}'])}},
+       ...overrides
+      });
+      // The endpoint and the credential are the operator's, and the adapter
+      // names neither.
+      assert.throws(()=>makeAdapter({endpoint:'http://models.example/v1/plan'}),/GATEWAY_ENDPOINT_DENIED/);
+      const adapter=makeAdapter();
+      const deltas=[];
+      const gateway=createModelGateway({adapter,onDelta:delta=>deltas.push(delta)});
+      const proposed=await gateway.propose({objective:'measure "red blue"'});
+      assert.equal(proposed.steps.length,2);
+      assert.equal(calls[0].url,'https://models.example/v1/plan');
+      assert.equal(calls[0].init.headers.authorization,'Bearer gate-secret');
+      assert.deepEqual(deltas,['{"plan":','true}']);
+      assert.ok(gateway.bytes()>0);
+      assert.equal(JSON.stringify(proposed).includes('gate-secret'),false);
+      // The provider's answer is untrusted: a plan that breaks the closed
+      // schema is refused before it can run.
+      const badPlan=makeAdapter({parsePlan:()=>({objective:'x',steps:[{id:'s1',kind:'tool',title:'T',tool:'fs.read',input:{}}]}),fetchImpl:async()=>({status:200,body:streamOf(['{"plan":true}'])})});
+      await assert.rejects(()=>createModelGateway({adapter:badPlan}).propose({objective:'x'}),/INVALID_PLAN_TERMINAL/);
+      // The byte budget stops the response before the whole of it is read.
+      const big=makeAdapter({fetchImpl:async()=>({status:200,body:streamOf(['x'.repeat(2000)])}),parsePlan:()=>plan});
+      await assert.rejects(()=>createModelGateway({adapter:big,maxBytes:1024}).propose({objective:'x'}),/MODEL_GATEWAY_BYTES_EXHAUSTED/);
+      // The adapter's own limit refuses a single oversized answer.
+      const oversized=makeAdapter({fetchImpl:async()=>({status:200,body:streamOf(['x'.repeat(4096)])}),parsePlan:()=>plan,maxBytes:1024});
+      await assert.rejects(()=>createModelGateway({adapter:oversized}).propose({objective:'x'}),/GATEWAY_RESPONSE_TOO_LARGE/);
+      // A credential that cannot be resolved is not sent, and a provider error
+      // is not mistaken for a plan.
+      const noCredential=makeAdapter({credential:()=>''});
+      await assert.rejects(()=>createModelGateway({adapter:noCredential}).propose({objective:'x'}),/GATEWAY_CREDENTIAL_UNAVAILABLE/);
+      const failing=makeAdapter({fetchImpl:async()=>({status:500,body:streamOf([])}),parsePlan:()=>plan});
+      await assert.rejects(()=>createModelGateway({adapter:failing}).propose({objective:'x'}),/GATEWAY_PROVIDER_ERROR/);
+      assert.equal(calls.length,1);
+      pass('a-muse-model-adapter-is-provider-neutral-and-budgeted',t);
      }
      // The hosted suite.
      //

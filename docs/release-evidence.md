@@ -2014,14 +2014,48 @@ recorded and whose output re-hashes with `verifyConnectorReceipt`; the same
 `calendar.create` write without the adjacent approval fails with
 `WRITE_REQUIRES_APPROVAL` before the handler runs and records no tool turn; the
 write runs once its approval is granted and the chain still verifies; and an
-unregistered `mail.send` capability ends in `waiting`. `modelCalls: 0`,
-`networkCalls: 0`, `networkConnectors: 0`.
+unregistered `mail.send` capability ends in `waiting`. A proactive trigger
+re-engages the same loop: a `mode: 'write'` schedule trigger without a
+registered mandate is skipped with `MANDATE_REQUIRED` and opens no thread, and
+with a mandate the triggered run still fails with `WRITE_REQUIRES_APPROVAL`
+before the connector handler is called, with the engagement recorded in the
+thread as a `TRIGGER_ENGAGED` notice and the chain still verifying. The operator
+console serves the same store: it binds to loopback and refuses a foreign
+`Host`, an `Origin` and forwarding headers; it renders the thread list, the
+plan card and the chain status with every value escaped; a state change without
+the per-process token is refused with `CONSOLE_TOKEN_REQUIRED`; and with the
+token the console approves a waiting thread to `done`, and the chain still
+verifies.
+
+The release gate records the provider-neutral model adapter as
+`a-muse-model-adapter-is-provider-neutral-and-budgeted`. Evidence: the adapter
+refuses a plaintext endpoint outside loopback with `GATEWAY_ENDPOINT_DENIED`;
+the operator's endpoint receives the operator's credential in one header; the
+provider's streamed deltas reach the gateway's listener and the bytes are
+metered; the credential appears in no plan; a provider answer that breaks the
+closed plan schema is refused with `INVALID_PLAN_TERMINAL` before it can run;
+a response past the gateway's byte budget is refused with
+`MODEL_GATEWAY_BYTES_EXHAUSTED`; a single oversized answer is refused with
+`GATEWAY_RESPONSE_TOO_LARGE`; a credential that cannot be resolved is refused
+with `GATEWAY_CREDENTIAL_UNAVAILABLE`; and a provider error is refused with
+`GATEWAY_PROVIDER_ERROR`. The leg uses an injected transport, so the gate
+itself makes no network call and holds no credential.
+`modelCalls: 0`, `networkCalls: 0`, `networkConnectors: 0`.
 
 What this does not close: the planner is a pinned script and not a model; no
 connector handler reaches the network and no credential or scope is requested —
 `scopes` are recorded metadata for a future transport, and a handler is trusted
-operator code this process cannot sandbox; approvals are an in-process API with
-no separate approver identity or delivery channel; memory recall is lexical and
+operator code this process cannot sandbox; the trigger engine has no scheduler
+and no durable state, so its mandates are in-memory and a schedule is a plain
+interval rather than a cron expression or a timezone, and nothing notifies a
+person that a run happened; approvals are an in-process API with
+no separate approver identity or delivery channel, and the console is a local
+view, not a front door: no TLS, no accounts or roles, a five-second poll rather
+than a live push, and no intake form; the model adapter is transport, not a
+client — it names no provider, no endpoint and no key, has no retry, no
+backoff, no provider-specific error mapping and no prompt template, and the
+mapping from a provider's answer to a plan is operator work this slice does
+not ship; memory recall is lexical and
 deterministic, profile facts are edited in place and not hash-chained, and
 episodes are bounded rather than pruned; the thread and memory stores are
 plaintext SQLite files on loopback; and the expectation contract is generic, not

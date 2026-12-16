@@ -1,13 +1,15 @@
 # Muse-class agent platform: architecture
 
-Status: **milestones 1–4 of 7.** The platform loop, the plan contract, the
+Status: **milestones 1–7 of 7.** The platform loop, the plan contract, the
 durable thread store, the executor seam, human-in-the-loop approvals with a
-typed one-use resume, scoped profile plus episodic memory, and an
-operator-registered connector registry are implemented, tested and covered by a
-release gate. The model gateway, proactive triggers and console are named seams
-with a sequence; the gateway has deterministic adapters but no provider call,
-and no connector handler reaches the network. There is no credential and no
-HTTP egress in this layer.
+typed one-use resume, scoped profile plus episodic memory, an operator-
+registered connector registry, proactive triggers, the local operator console
+and the provider-neutral gateway adapter are implemented, tested and covered by
+a release gate. The gateway adapter is provider-neutral and credential-neutral:
+it names no provider, no URL and no key. No connector handler reaches the
+network, and nothing in this repository calls a provider: the adapter performs
+an HTTP request only when an operator supplies an endpoint and a credential,
+and no credential ships here.
 
 Muse is Meta's agentic assistant: a user states a goal in a conversation, the
 assistant plans and executes it across tools and apps, reports progress, asks
@@ -32,11 +34,12 @@ limit or credential that the operator did not already register.
 ## The loop
 
 ```
-user goal
+user goal  /  trigger (schedule, stale thread, event)
    |
    v
 intake ................................. thread-store.openThread + orchestrator.start
    |                                     writes a `goal` turn
+   |                                     a trigger also writes a `TRIGGER_ENGAGED` notice
    v
 expectation contract ................... deterministic, written *before* the plan
    |                                     attempt / done / ask / boundaries
@@ -108,6 +111,124 @@ given:
    *unregistered* integration keeps the milestone-1 behaviour: it ends in the
    honest `waiting` state and names the capability.
 
+## The console
+
+A run nobody watched is a black box, so the platform has an operator surface:
+`src/muse/console.mjs`, served by `npm run muse:console`.
+
+It shows the scope's threads, and for one thread the plan card (the plan and
+every turn in order), the progress of the run, the approval that is waiting
+with the exact confirmation it needs, the outcome, and the evidence (the
+receipt hashes and the state of the thread's hash chain). The page polls every
+five seconds, so a run in progress is visible without a refresh key.
+
+The surface keeps the same rules as the rest of the repository's local servers:
+
+- it binds to loopback only, and any other bind address is refused;
+- the `Host` header must be exactly `127.0.0.1:<port>`, so a name that
+  resolves to the machine cannot borrow the page;
+- a request carrying an `Origin` header is refused, and no CORS header is ever
+  set;
+- forwarding headers are refused, so a proxy cannot make it look local;
+- a state change needs the per-process console token, which only the operator
+  page carries — a page on another origin cannot read it and therefore cannot
+  forge an approval;
+- every value that reaches the page is escaped: a goal, a plan title or a tool
+  output is data, never markup.
+
+The console reads the same scope-bound store the library reads and calls the
+same orchestrator methods, so it can do nothing the library does not already
+allow. It exposes no signing key, no credential and no model configuration.
+
+## Proactive triggers
+
+A Muse-class agent re-engages on its own: a schedule is due, a thread has been
+waiting too long, an event arrived. That is the most dangerous thing in the
+platform, because a run nobody asked for can act.
+
+`src/muse/triggers.mjs` owns three trigger kinds — `schedule` (an interval),
+`stale` (a thread that has sat in a non-terminal status for too long) and
+`event` (a named event the host emits) — and one rule:
+
+> **An unattended run may never cause a side effect.**
+
+It holds in two independent layers.
+
+**Trigger level.** A trigger declares `mode: 'read'` or `mode: 'write'`. A
+write trigger may not even open a thread unless an operator registered a
+reviewed mandate for it: `registerMandate({ triggerId, id, grantedBy,
+grantedAt, expiresAt })`. Without one the trigger is skipped with
+`MANDATE_REQUIRED` and no thread is created; a mandate that is not yet valid
+or has expired is skipped too, and the bucket is *not* consumed, so the
+trigger fires as soon as a valid mandate exists. A trigger is operator
+configuration: a plan cannot create one, change its mode or widen its
+mandate.
+
+**Step level.** The mandate is not what stops the side effect — the approval
+gate is. A write capability still has to sit immediately after an approval that
+a human granted with the typed confirmation `APPROVE <approvalId>`. An
+unattended run holds no such grant, so a plan that writes without asking
+fails with `WRITE_REQUIRES_APPROVAL` before the handler runs, and a plan that
+asks first pauses the thread at the approval and waits for an operator to
+resume it. Either way, nothing happens without a person.
+
+The mandate here is a **local reviewer record, not the spine's signed grant**:
+it is unsigned, in-process and lost on restart. Losing it is the safe
+direction — a write trigger simply stops firing until an operator registers it
+again.
+
+Triggers are deterministic. A schedule trigger's thread id carries the time
+bucket, an event trigger's carries the event and that trigger's own event
+sequence, and a stale trigger's carries the stale thread id, so a trigger
+cannot open the same thread twice, and a restart inside the same bucket does
+not fork the history. Every engagement is written into the thread's own hash
+chain as a `TRIGGER_ENGAGED` notice, so "who started this?" is evidence
+rather than a log line.
+
+## The model adapter
+
+The gateway seam (`src/muse/model-gateway.mjs`) is provider-neutral: planning
+is a request to a gateway, and the gateway is the only thing that talks to a
+model. Milestone 7 adds the HTTP adapter that plugs into it
+(`src/muse/gateway-adapter.mjs`).
+
+The adapter knows how to make an HTTP request, read a streamed response, meter
+it and hand the text back. It does not know any provider. The operator
+supplies the endpoint, the credential and two pure functions:
+
+```
+buildRequest(request) -> { body, headers }   how this provider wants the
+                                               planner request encoded
+parsePlan(text) -> plan                       how this provider's streamed
+                                               text becomes a plan
+```
+
+Four rules keep this from becoming a hardcoded integration:
+
+1. **The endpoint is operator-supplied.** It must be `https:`; a plaintext
+   endpoint is refused unless it is a loopback address, which is the rehearsal
+   case. No provider name, URL or path is baked in.
+2. **The credential is the operator's.** It is resolved at call time — it may
+   be a function that reads a keyring — and is sent only to that endpoint. It
+   never appears in a plan, a thread, a receipt or an error message.
+3. **Everything the provider sends is untrusted.** The text goes through the
+   operator's parser and the result is re-validated by the gateway against the
+   closed plan schema, so a provider cannot smuggle in a step kind, a tool or
+   an input.
+4. **The response is metered.** Every chunk is counted against the gateway's
+   byte budget and every decoded delta is streamed to the gateway's listener,
+   so a run shows progress and is stopped before an unbounded response is
+   read.
+
+The gateway holds both budgets at once: a hard call budget (`maxCalls`) and a
+byte budget (`maxBytes`). An attempt is counted even when the adapter throws,
+and a byte overrun is refused with `MODEL_GATEWAY_BYTES_EXHAUSTED` before the
+rest of the stream is read. The adapter also has its own response limit, so a
+single oversized answer is refused even inside a generous budget.
+
+The refusals and the adapter's own limits are listed in
+[the model adapter document](muse-model-adapter.md).
+
 ## Approvals
 
 An `approval` step pauses the thread before the next sensitive step runs. The
@@ -159,14 +280,19 @@ would be lying about what it knew.
 | Layer | Module | Responsibility |
 | --- | --- | --- |
 | Plan contract | `src/muse/plan.mjs` | Validate the closed plan schema (tool, respond, integration, approval), reject unreachable or non-terminal plans, digest the validated plan. |
-| Model seam | `src/muse/model-gateway.mjs` | Provider-neutral `propose(request)` contract, call budget, deterministic scripted and function adapters. No provider, no HTTP, no credential. |
+| Model seam | `src/muse/model-gateway.mjs` | Provider-neutral `propose(request)` contract, call budget, byte budget, streaming listener, deterministic scripted and function adapters. No provider, no HTTP, no credential. |
+| Model adapter | `src/muse/gateway-adapter.mjs` | Operator-supplied HTTP adapter: HTTPS-only endpoint, credential resolved at call time, streamed response metered against the gateway budgets, provider text re-validated as a plan. |
 | Conversation | `src/muse/thread-store.mjs` | Durable SQLite threads and turns, scope-bound to actor and tenant, contiguous sequence, compare-and-set status, hash chain with `verify()`. |
 | Effect seam | `src/muse/executor.mjs` | Run validated tool steps through the governed local registry and registered integration steps through a connector registry; return a verified receipt; refuse anything unregistered. |
 | Connectors | `src/muse/connectors.mjs` | Operator manifests (capability, side-effect class, scopes, handler), a registry that refuses duplicate ids and capabilities, and structurally verifiable receipts. No network, no credential. |
+| Proactive | `src/muse/triggers.mjs` | Schedule, stale-thread and event triggers; an operator-registered mandate gate for write triggers; deterministic thread ids; the engagement recorded in the thread's chain. |
 | Memory | `src/muse/memory.mjs` | Scope-bound profile facts and hash-chained episodes; deterministic lexical recall; episodes recorded after a terminal run. |
 | Loop | `src/muse/orchestrator.mjs` | Intake, expectation contract, recall, plan, execute, approval pause/resume/reject, outcome, episode; dependency-injected so each seam can be replaced. |
 | Facade | `src/muse/index.mjs` | Re-export the public surface. |
 | Operator CLI | `src/muse-cli.mjs` | `npm run muse` runs one goal end to end and prints the thread. |
+| Operator console | `src/muse/console.mjs` | Loopback-only HTTP surface: thread index, plan card, progress, pending approval, outcome and evidence; token-gated mutations; HTML escaping. |
+| Local planner | `src/muse/local-planner.mjs` | Deterministic offline planner used by both CLIs; no provider call. |
+| Console CLI | `src/muse-console-cli.mjs` | `npm run muse:console` serves the console on a loopback port with a per-process token. |
 
 The layer reuses, rather than duplicates, `src/core.mjs` (deterministic tool
 registry, receipt verification) and the governance modules behind it. The
@@ -207,46 +333,103 @@ gateway slice adds a provider adapter; that does not change the loop either.
    widen or reclassify one. A `write` capability runs only when the step
    immediately before it is the approval that was just granted; every other
    placement fails before the handler is called.
+9. **An unattended run cannot act.** A trigger that declares `mode: 'write'`
+   needs an operator-registered mandate before it may open a thread, and the
+   write capability inside it still needs a human's typed approval. A trigger
+   is configuration: a plan cannot create one or widen it.
+10. **The console is a local view, not an authority.** It binds to loopback,
+    refuses a foreign `Host`, an `Origin` and forwarding headers, and requires
+    a per-process token for every state change. It calls the same orchestrator
+    methods the library calls, so it can do nothing the library does not
+    already allow, and every value it renders is escaped data.
+11. **A provider is reached only through the operator's own endpoint and
+    credential.** The adapter names no provider, no URL and no key; it refuses
+    a plaintext endpoint outside loopback, resolves the credential at call
+    time, and never writes it into a plan, a thread or an error. What the
+    provider returns is untrusted text and is re-validated against the closed
+    plan schema before a step can run. The gateway's call and byte budgets
+    bound the cost of a provider answer before the whole of it is read.
 
 ## Seams for the next slices
 
-| Milestone | Seam | What it adds | What it must not do |
-| --- | --- | --- | --- |
-| 5 | proactive | Triggers (schedule, stale thread, event) that open a thread and re-engage. | Start an unattended side-effecting action without a reviewed mandate. |
-| 6 | console | A local web surface for threads, plan cards, live progress, approvals, outcomes and evidence. | Become a public endpoint or expose a signing key. |
-| 7 | gateway adapters | A provider-neutral HTTP adapter with streaming, a credential held by the operator, and the existing call/byte budgets. | Hardcode a provider, a URL or a key in the plan or the thread. |
+| Seam | What it adds | What it must not do |
+| --- | --- | --- |
+| Connector transport | A handler that performs the reviewed call under the operator's credential and the existing egress rules, attached to the connector registry rather than duplicated. | Carry a credential, widen a scope or reclassify a side effect. |
+| Scheduler and delivery | Something that decides when to call the trigger engine, and a channel that tells a person a run happened while they were away. | Start an unattended run that causes a side effect. |
+| Provider operations | Choosing a provider, holding its credential and mapping its answer onto the plan schema. | Put a provider name, a URL or a key in the plan or the thread. |
 
 Milestone 4 (connectors) is built as a registry and receipt seam. The remaining
 connector work is a transport: a handler that performs the reviewed call under
 the operator's credential and the existing egress rules. The registry does not
 need to change to add it.
 
+Milestone 5 (proactive triggers) is built as a trigger engine. What it does
+not have is a scheduler: the engine is called by the host, so something else
+has to decide when to call it. That, the delivery channel for "your agent ran
+while you were away", and the operator's view of a mandate are still open; the
+console shows threads, not triggers or mandates.
+
+Milestone 7 (the model adapter) is built as a provider-neutral adapter. What it
+does not have is a provider: choosing one, holding its credential and mapping
+its answer onto the plan schema is operator work, and the adapter names none
+of them.
+
 ## What this does not close
 
-- **No model is called.** The planner is a pinned script in the CLI and the
-  tests. The gateway is a contract and deterministic adapters; it is not a
-  provider integration, and it does not stream.
+- **No model is called.** The gateway adapter is the seam a provider plugs
+  into, not a provider integration: it names no provider, no endpoint and no
+  credential, and nothing in this repository calls one. The operator supplies
+  the endpoint, the credential and the two functions that map their provider's
+  request and answer; the mapping from a provider's streamed answer to a plan
+  is theirs to write, and this slice ships no such mapping.
 - **No real connector and no external effect.** An `integration` runs only a
   handler the operator supplied at construction. This slice ships no handler
   that reaches the network, holds no credential and requests no scope; the
   `scopes` in a manifest are metadata for a future transport. An unregistered
   capability stops at `waiting`. There is no calendar, mail, file, browser or
   payment action and no network egress at all.
+- **The adapter is transport, not a client.** It can make one HTTP request to
+  an operator-supplied HTTPS endpoint with one operator-supplied credential. It
+  has no retry, no backoff, no circuit breaker, no provider-specific error
+  mapping and no prompt template — the request body is whatever
+  `buildRequest` returns. The credential is sent as one header with one
+  scheme; a provider that wants a different scheme, a body-signed request or
+  a rotating token needs a different adapter, not a change here.
 - **Connector handlers are trusted operator code.** The registry bounds the
   input, output, side-effect class and placement, but it cannot sandbox a
   handler: an operator who registers one is running their own function in this
-  process. Isolation is a transport/runtime concern for the next slice.
+  process. Isolation is a transport/runtime concern for the next slice. The
+  repository's declarative rehearsal connector (`src/connector-sdk.mjs`) and
+  its loopback transport (`src/connector-transport.mjs`) are the two existing
+  implementations a transport slice should attach here rather than duplicate.
+- **The trigger engine has no scheduler and no durable state.** Nothing in this
+  layer wakes it: the host calls `fire()` or `emit()`. Mandates live in memory
+  and are lost on restart, so a write trigger stops firing until an operator
+  registers one again — the safe direction, but it is not persistence. A
+  schedule is a plain interval, not a cron expression or a timezone, and there
+  is no catch-up run after downtime. The engine does not notify anybody that a
+  run happened: the thread is the record, and a person has to look at it.
 - **Approvals are an in-process API, not an operator channel.** There is no
   notification, no separate approver identity and no out-of-band delivery. The
-  typed confirmation is checked in the same process that holds the store; a
-  console and a delivery channel are later slices.
+  typed confirmation is checked in the same process that holds the store. The
+  console offers a place to type it; it is not a delivery channel.
+- **The console is a local loopback view.** It binds to `127.0.0.1` only, has
+  no TLS, and its per-process token is a local convenience, not authentication:
+  anything that can read the process's memory or the page's source holds it.
+  There are no user accounts, no roles and no multi-tenant access control
+  beyond the scope key already in the store. Progress is a five-second poll,
+  not a live push (no SSE, no websocket), and the console holds no state of
+  its own — it reads the store and calls the orchestrator, so it shows only
+  what is already durable.
 - **Memory is local, lexical and editable.** Recall is stem overlap, not an
   embedding or a model judgement, so a relevant episode worded with no shared
   stems ranks low. Episodes are hash-chained; profile facts are current values
   edited in place and are not chained, so a changed fact leaves no history.
   There is no consent screen, deletion workflow or retention policy.
-- **No proactive trigger and no console.** The thread is durable and readable
-  through the library and the CLI, not through a product surface.
+- **The console is not the front door of the product.** It shows the threads in
+  one scope. It does not list triggers, show a mandate, deliver a "your agent
+  ran while you were away" notice, or let a user state a new goal — there is
+  no intake form; a run is started from the library or the CLI.
 - **One process, one local file.** The thread store is plaintext SQLite on
   loopback. It is not a hosted, replicated or encrypted conversation store, and
   tenant separation is a record key inside one file.
@@ -260,12 +443,18 @@ need to change to add it.
 npm run muse
 npm run muse -- --goal 'Measure the text "red blue"' --thread demo-1
 npm run muse -- --goal 'book a slot tomorrow' --integration calendar.create --thread book-1
-npm test -- test/muse-plan.test.mjs test/muse-gateway.test.mjs test/muse-thread-store.test.mjs test/muse-connectors.test.mjs test/muse-memory.test.mjs test/muse-orchestrator.test.mjs
+npm run muse:console -- --db ./.muse/console.db --actor local --tenant local
+npm test -- test/muse-plan.test.mjs test/muse-gateway.test.mjs test/muse-gateway-adapter.test.mjs test/muse-thread-store.test.mjs test/muse-connectors.test.mjs test/muse-memory.test.mjs test/muse-triggers.test.mjs test/muse-console.test.mjs test/muse-local-planner.test.mjs test/muse-orchestrator.test.mjs
 ```
 
 The first two runs end `done` with a verified receipt; the third ends `waiting`
 and names `calendar.create`, which is the honest state until a connector is
-registered. The approval pause, resume and deny paths, the scoped profile and
-episodic recall, the memory-write-is-a-notice rule, and the connector rules
-(unregistered waits, write needs the adjacent approval, terminal registered
-integration needs a response) are exercised by the tests and the release gate.
+registered. The console command prints a loopback URL and a token; opening the
+URL shows the threads and their plan cards, and the same token authorises an
+approve, a deny or a run. The approval pause, resume and deny paths, the scoped
+profile and episodic recall, the memory-write-is-a-notice rule, the connector
+rules (unregistered waits, write needs the adjacent approval, terminal
+registered integration needs a response), the trigger rules (a write trigger
+needs a mandate, an unattended run cannot cause a side effect) and the console
+rules (loopback only, token-gated mutations, escaped output) are exercised by
+the tests and the release gate.

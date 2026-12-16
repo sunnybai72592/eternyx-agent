@@ -30,6 +30,7 @@
     "plan": "node src/plan-cli.mjs",
     "agent": "node src/agent-cli.mjs",
     "muse": "node src/muse-cli.mjs",
+    "muse:console": "node src/muse-console-cli.mjs",
     "policy:agent": "node src/agent-policy-cli.mjs",
     "journal:agent": "node src/agent-run-journal-cli.mjs",
     "autonomy:agent": "node src/agent-autonomy-status-cli.mjs status",

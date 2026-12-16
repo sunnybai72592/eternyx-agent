@@ -1,7 +1,11 @@
 export { validatePlan, planDigest, MAX_PLAN_STEPS, STEP_KINDS, TERMINAL_KINDS, APPROVAL_RISKS } from './plan.mjs';
-export { createModelGateway, scriptedGateway, functionGateway } from './model-gateway.mjs';
+export { createModelGateway, scriptedGateway, functionGateway, MAX_GATEWAY_BYTES } from './model-gateway.mjs';
+export { createHttpGatewayAdapter, MAX_ADAPTER_BYTES, MAX_ADAPTER_TIMEOUT_MS } from './gateway-adapter.mjs';
 export { openThreadStore, THREAD_STATUS, TURN_ROLES, TURN_KINDS } from './thread-store.mjs';
 export { createLocalToolExecutor, createNullExecutor } from './executor.mjs';
 export { defineConnector, createConnectorRegistry, verifyConnectorReceipt, SIDE_EFFECTS, MAX_CONNECTORS, MAX_CAPABILITIES } from './connectors.mjs';
 export { openMuseMemory, MAX_PROFILE, MAX_EPISODES } from './memory.mjs';
+export { defineTrigger, openTriggerEngine, TRIGGER_KINDS, TRIGGER_MODES, MAX_TRIGGERS, MAX_FIRED } from './triggers.mjs';
+export { createLocalPlanner } from './local-planner.mjs';
+export { openMuseConsole } from './console.mjs';
 export { createMuse, expectationFor } from './orchestrator.mjs';
