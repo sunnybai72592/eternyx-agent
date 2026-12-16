@@ -21,14 +21,14 @@ body.muse{
  --muse-bg:#f6f4f2;
  --muse-panel:#ffffff;
  --muse-rail:#ede9e5;
- --muse-thread:#eeecea;
- --muse-line:#e2ddd8;
- --muse-line-strong:#d3ccc5;
- --muse-text:#1f1c1a;
- --muse-muted:#79716a;
- --muse-user:#f4d3bb;
- --muse-user-text:#3a2a1e;
- --muse-agent:#ffffff;
+  --muse-thread:#fbfbfb;
+  --muse-line:#e2ddd8;
+  --muse-line-strong:#d3ccc5;
+  --muse-text:#1f1c1a;
+  --muse-muted:#79716a;
+  --muse-user:#f4d3bb;
+  --muse-user-text:#3a2a1e;
+  --muse-agent:#ececed;
  --muse-shadow:0 1px 2px rgba(31,28,26,.05),0 18px 40px -30px rgba(31,28,26,.35);
  --muse-radius:22px;
  background:var(--muse-bg);
@@ -226,7 +226,7 @@ body.muse .bubble{
   font-size:.92rem;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;
   border:1px solid var(--muse-line);
 }
-body.muse .turn.agent .bubble{padding-top:30px;box-shadow:var(--muse-shadow)}
+body.muse .turn.agent .bubble{padding-top:30px;box-shadow:var(--muse-shadow);border-color:transparent}
 body.muse .turn.user .bubble{background:var(--muse-user);color:var(--muse-user-text);border-color:transparent;border-bottom-right-radius:8px}
 body.muse .turn.agent .bubble{border-bottom-left-radius:8px}
 body.muse .turn .bubble p{margin:0 0 8px;color:inherit}

@@ -94,9 +94,10 @@ The conversation column is drawn after the assistant it is modelled on:
 - it **opens empty** — there is no onboarding card, no numbered steps and no
   example chips; the first thing a person sees is the composer;
 - the **agent wears a portrait** (`web/agent-avatar.png`) that overlaps the top
-  edge of its white bubble, with its name in a white pill on that edge;
+  edge of its bubble, with its name in a pill on that edge;
 - the **person's turn is a warm peach bubble** on the right, and the agent's
-  reply is a white bubble on the left;
+  reply is a soft grey bubble on the left whose plan and evidence cards are
+  white inside it;
 - the composer is a white pill with `+` on the left, the placeholder in the
   middle and a **disabled** microphone on the right — it is disabled because
   this preview has no microphone, and a button that cannot do anything is a
