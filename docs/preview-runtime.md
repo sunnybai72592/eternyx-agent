@@ -184,6 +184,46 @@ example objectives that fill the planner for someone who does not yet know what
 to type. The examples are fixed strings the visitor can edit — nothing is sent
 until they press plan, and the guide makes no claim about what a model can do.
 
+## The conversation surface
+
+The preview is laid out as a conversation first, the way an assistant is
+supposed to feel. A narrow rail on the left carries four sections — Chats,
+Missions, Memory and Profile — and only one is on screen at a time, so a
+person reads one thing at a time.
+
+- **Chats** is the conversation. The agent's turns are on the left with its
+  mark above them, the person's turns are on the right in the warm tone, and
+  the plan and the evidence of each run are inline cards inside the turn they
+  belong to rather than a panel somewhere else.
+- **The composer** is a pill at the bottom. It carries an **Agent** mode, which
+  gives the agent a goal and shows the plan, the evidence and the approval
+  buttons, and an **Ask** mode, which asks the local model a question and shows
+  only its words. Nothing else in the composer sends anything.
+- **The thread drawer**, behind the `≡ Chats` pill, lists the agent's own
+  threads read back from the server. Opening one shows it again; it does not
+  run anything.
+- **The attach menu** offers the two things this preview really has: a saved
+  note of the account's own, and an example goal.
+- **Missions** holds the reviewed mission path — the manual mission, the plan
+  and its exact manifest, the approval, the receipts and the durable ledger of
+  every mission the account has executed.
+- **Export** writes the conversation as it stands to a JSON file in the
+  browser. Nothing leaves the browser.
+
+Some controls a similar product shows are deliberately absent. There is no
+**Call** and no **Invite** here: this preview has no calls and no invitations,
+so a button that opened nothing would be a lie. The microphone is present but
+disabled, and says so on hover, because there is no microphone in this
+preview. The whole surface is served from `web/preview.html`, `web/preview.css`
+and `web/preview.js`; the runtime reads them once at startup, so a change to
+them needs a restart of the preview server before it appears.
+
+The page marks itself ready once its handlers are attached
+(`document.documentElement.dataset.previewReady`). A browser that drives the
+preview waits for that marker instead of clicking a button that would do
+nothing yet, and a page that never sets it is a page that failed to load
+rather than a page that is still busy.
+
 ## What this does not close
 
 This is a preview rehearsal, not a production deployment. The account store is

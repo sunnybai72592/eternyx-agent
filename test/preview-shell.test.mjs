@@ -1,0 +1,74 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync,readFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {startPreviewRuntime} from '../src/preview-runtime.mjs';
+
+const root=new URL('..',import.meta.url).pathname;
+const html=readFileSync(join(root,'web','preview.html'),'utf8');
+const css=readFileSync(join(root,'web','preview.css'),'utf8');
+const js=readFileSync(join(root,'web','preview.js'),'utf8');
+
+// The preview is laid out as a conversation first. These are the parts a
+// person actually uses, and the assertions name the behaviour they expect
+// rather than the shape of a tag.
+test('the preview is a conversation with a rail of sections',()=>{
+ for(const marker of ['id="rail-chats"','id="rail-missions"','id="rail-memory"','id="rail-profile"','id="stage-chats"','id="stage-missions"','id="stage-memory"','id="stage-profile"']){
+  assert.ok(html.includes(marker),'the shell is missing '+marker);
+ }
+ // The four example goals a first-time visitor can start from.
+ assert.equal((html.match(/class="chip"/g)||[]).length,4);
+ assert.ok(html.includes('data-objective="Compute the sum of 480 and 512."'));
+});
+
+test('the conversation has a thread, a drawer of past threads and a composer',()=>{
+ for(const marker of ['id="chat-log"','id="chats-toggle"','id="thread-drawer"','id="thread-list"','id="chat-form"','id="objective"','id="chat-send"','id="mode-agent"','id="mode-ask"','id="attach-menu"','id="attach-button"']){
+  assert.ok(html.includes(marker),'the conversation is missing '+marker);
+ }
+ // The composer is the only place a goal is typed, and it is a pill.
+ assert.match(css,/\.composer\b/);
+ assert.match(css,/\.rail-button\b/);
+ // A turn is the person on one side and the agent on the other.
+ assert.match(css,/\.turn\.user \.bubble/);
+ assert.match(css,/\.turn\.agent \.bubble/);
+});
+
+test('every button on the preview does something this preview can do',()=>{
+ // A "Call" or "Invite" control would open nothing. The preview offers the
+ // controls it can honour instead, so neither appears.
+ assert.doesNotMatch(html,/>\s*(Call|Invite)\s*</);
+ assert.doesNotMatch(html,/id="(call|invite)"/);
+ // The voice button is disabled on purpose: there is no microphone here.
+ assert.match(html,/id="chat-mic"[^>]*disabled/);
+ assert.match(html,/id="chat-mic"[^>]*Voice input is not available/);
+});
+
+test('the shell and the script agree on every element they touch',()=>{
+ const ids=new Set([...html.matchAll(/id="([^"]+)"/g)].map(match=>match[1]));
+ assert.equal(ids.size,(html.match(/id="/g)||[]).length,'an id is used twice');
+ const used=new Set([...js.matchAll(/\$\('([^']+)'\)/g)].map(match=>match[1]));
+ for(const id of used){
+  assert.ok(ids.has(id),'the script uses #'+id+' and the page has no such element');
+ }
+});
+
+test('the live preview serves the conversation shell',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'eternyx-preview-shell-'));
+ t.after(()=>rmSync(dir,{recursive:true,force:true}));
+ const runtime=await startPreviewRuntime({port:0,host:'127.0.0.1',accountsPath:join(dir,'accounts.sqlite'),memoryPath:join(dir,'memory.sqlite'),historyPath:join(dir,'missions.sqlite')});
+ t.after(()=>runtime.close());
+ const page=await (await fetch(runtime.origin+'/')).text();
+ assert.ok(page.includes('id="chat-form"'));
+ assert.ok(page.includes('id="rail-chats"'));
+ assert.ok(page.includes('id="chats-toggle"'));
+ assert.ok(page.includes('id="objective"'));
+ assert.ok(page.includes('id="mode-agent"'));
+ const script=await (await fetch(runtime.origin+'/preview.js')).text();
+ assert.match(script,/function showStage\(/);
+ assert.match(script,/function runAgentGoal\(/);
+ assert.match(script,/function renderApproval\(/);
+ // The page says when its handlers are attached, so a browser driver waits
+ // for that instead of clicking a button that would do nothing yet.
+ assert.match(script,/dataset\.previewReady='1'/);
+});

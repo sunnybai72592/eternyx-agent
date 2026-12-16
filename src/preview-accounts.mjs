@@ -72,7 +72,10 @@ export function openPreviewAccounts({path,clock=Date.now}={}){
   if(count.get().n>=MAX_ACCOUNTS)deny('ACCOUNT_CAPACITY');
   const {salt,hash}=hashPassword(secret);
   const id=randomUUID();
-  insert.run(id,mail.toLowerCase(),salt,hash,displayName,'dark','violet',now);
+  // A new account opens in the light theme. The preview is a conversation
+  // product and this is how it is meant to be seen first; the profile panel
+  // can move it to midnight, graphite or the system setting.
+  insert.run(id,mail.toLowerCase(),salt,hash,displayName,'light','violet',now);
   return publicAccount(byId.get(id));
  }
  function authenticate({email:mail,password:secret}={}){

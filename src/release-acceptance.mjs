@@ -3780,6 +3780,42 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      }finally{await asking.close();approvalStub.close();}
      pass('the-live-preview-runs-the-muse-agent',t);
     }
+    // The shape of the live preview.
+    //
+    // The preview is laid out as a conversation first: a rail of sections, a
+    // thread of turns, and a composer that gives the agent a goal. This leg
+    // checks that the shell is really there and, just as important, that the
+    // buttons on it are the ones this preview can honour. A control that
+    // cannot do anything is not a button, it is a lie, so there are none.
+    {
+     let t=start();
+     const shellHtml=readFileSync(join(root,'web','preview.html'),'utf8');
+     const shellCss=readFileSync(join(root,'web','preview.css'),'utf8');
+     const shellJs=readFileSync(join(root,'web','preview.js'),'utf8');
+     // The rail, the thread, the composer and the modes.
+     for(const marker of ['id="rail-chats"','id="rail-missions"','id="rail-memory"','id="rail-profile"','id="stage-chats"','id="stage-missions"','id="stage-memory"','id="stage-profile"','id="chats-toggle"','id="thread-drawer"','id="thread-list"','id="chat-log"','id="chat-form"','id="objective"','id="chat-send"','id="mode-agent"','id="mode-ask"','id="attach-menu"','id="start"','id="example-chips"']){
+      assert.ok(shellHtml.includes(marker),'the preview shell is missing '+marker);
+     }
+     // The four example goals a first-time visitor can start from.
+     assert.equal((shellHtml.match(/class="chip"/g)||[]).length,4);
+     // Every control on the shell is one this preview can honour. A "Call"
+     // or "Invite" button would open nothing, so neither is offered.
+     assert.doesNotMatch(shellHtml,/>\s*(Call|Invite)\s*</);
+     assert.doesNotMatch(shellHtml,/id="(call|invite)"/);
+     // The conversation is drawn, not described.
+     assert.match(shellCss,/--muse-user/);
+     assert.match(shellCss,/\.turn\.user \.bubble/);
+     assert.match(shellCss,/\.composer\b/);
+     assert.match(shellCss,/\.rail-button\b/);
+     assert.match(shellJs,/function showStage\(/);
+     assert.match(shellJs,/function runAgentGoal\(/);
+     assert.match(shellJs,/function renderApproval\(/);
+     assert.match(shellJs,/function loadThreads\(/);
+     // The voice button is disabled on purpose, so it does not promise a
+     // microphone that is not there.
+     assert.match(shellHtml,/id="chat-mic"[^>]*disabled/);
+     pass('the-live-preview-has-the-muse-shell',t);
+    }
     // The hosted provider path.
     //
     // This leg proves the transport is narrow and that its refusals are

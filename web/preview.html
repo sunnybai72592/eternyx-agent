@@ -1,10 +1,11 @@
 <!doctype html>
-<html lang="en" data-theme="dark" data-accent="violet">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="dark light"><title>ETERNYX — Live Preview</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/preview.css"><script type="module" src="/preview.js"></script></head>
-<body>
+<html lang="en" data-theme="light" data-accent="violet">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover"><meta name="color-scheme" content="light dark"><title>ETERNYX — Live Preview</title><link rel="stylesheet" href="/style.css"><link rel="stylesheet" href="/preview.css"><script type="module" src="/preview.js"></script></head>
+<body class="muse">
 <a class="skip" href="#main">Skip to workspace</a>
-<header class="topbar">
- <a class="brand" href="#main"><span class="mark" aria-hidden="true">E</span><span><strong>ETERNYX</strong><small>LIVE PREVIEW</small></span></a>
+
+<header class="muse-topbar">
+ <a class="brand" href="#main"><span class="mark" aria-hidden="true">E</span><span class="brand-text"><strong>ETERNYX</strong><small>LIVE PREVIEW</small></span></a>
  <div class="top-controls">
   <span class="local-label preview-label"><span class="dot"></span> Preview rehearsal</span>
   <span class="tag" id="account-state">Checking account</span>
@@ -13,170 +14,219 @@
 </header>
 <div class="preview-banner" role="status" id="banner">Checking the preview runtime.</div>
 
-<main id="main" tabindex="-1">
- <section class="panel account-gate" id="account-gate" aria-labelledby="account-gate-title">
-  <p class="eyebrow">ACCOUNT</p>
-  <h2 id="account-gate-title">Create an account to use the workspace</h2>
-  <p id="gate-intro">Sign up with an email address and a password of at least 12 characters. Your account, saved notes and sessions stay in this local preview sandbox. Once you are in, describe an outcome, review the exact plan, then approve it to run — every task returns a verified receipt.</p>
-  <div class="actions">
-   <button type="button" id="show-sign-in">Sign in</button>
-   <button type="button" id="show-sign-up" class="secondary">Create account</button>
-  </div>
-  <form id="sign-in-form" hidden>
-   <h3>Sign in</h3>
-   <label for="sign-in-email">Email</label>
-   <input id="sign-in-email" type="email" autocomplete="username" required maxlength="254">
-   <label for="sign-in-password">Password</label>
-   <input id="sign-in-password" type="password" autocomplete="current-password" required maxlength="1024">
-   <button type="submit" id="sign-in-submit">Sign in</button>
-  </form>
-  <form id="sign-up-form" hidden>
-   <h3>Create account</h3>
-   <label for="sign-up-email">Email</label>
-   <input id="sign-up-email" type="email" autocomplete="username" required maxlength="254">
-   <label for="sign-up-name">Display name</label>
-   <input id="sign-up-name" maxlength="64" autocomplete="nickname">
-   <label for="sign-up-password">Password</label>
-   <input id="sign-up-password" type="password" autocomplete="new-password" required minlength="12" maxlength="1024">
-   <button type="submit" id="sign-up-submit">Create account</button>
-  </form>
-  <p id="account-status" role="status">Checking the preview runtime.</p>
- </section>
+<div class="muse-body">
+ <nav class="rail" aria-label="Sections">
+  <button type="button" class="rail-button is-active" id="rail-chats" data-stage="chats" aria-current="page" title="Chats" aria-label="Chats"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M21 11.5a8.4 8.4 0 0 1-9 8.4 9 9 0 0 1-3.6-.8L3 21l1.9-4.6A8.3 8.3 0 0 1 4 11.5a8.4 8.4 0 0 1 8.5-8.4A8.4 8.4 0 0 1 21 11.5Z"/></svg><span class="rail-label">Chats</span></button>
+  <button type="button" class="rail-button" id="rail-missions" data-stage="missions" title="Missions" aria-label="Missions"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="3.5" y="4.5" width="17" height="16" rx="3"/><path d="M8 3v3M16 3v3M3.5 9.5h17"/><path d="m9 14 2 2 4-4"/></svg><span class="rail-label">Missions</span></button>
+  <button type="button" class="rail-button" id="rail-memory" data-stage="memory" title="Memory" aria-label="Memory"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4a3 3 0 0 0-3 3v9a3 3 0 0 0 6 0V7a3 3 0 0 0-3-3Z"/><path d="M9 7H7.5A2.5 2.5 0 0 0 5 9.5v1A2.5 2.5 0 0 0 7.5 13H9"/><path d="M15 7h1.5A2.5 2.5 0 0 1 19 9.5v1A2.5 2.5 0 0 1 16.5 13H15"/></svg><span class="rail-label">Memory</span></button>
+  <button type="button" class="rail-button" id="rail-profile" data-stage="profile" title="Profile" aria-label="Profile"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8" r="3.5"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/></svg><span class="rail-label">Profile</span></button>
+  <div class="rail-bottom"><span class="rail-dot" aria-hidden="true" title="Local sandbox runtime"></span></div>
+ </nav>
 
- <div class="workspace" id="workspace" hidden>
-  <section class="panel start-panel" id="start" aria-labelledby="start-title">
-   <div class="panel-heading"><div><p class="eyebrow">START HERE</p><h2 id="start-title">Turn an objective into a verified result</h2></div><span class="tag">3 steps</span></div>
-   <p class="start-lead">ETERNYX plans the work, you review it, then it runs and returns a verified receipt. Nothing runs without your approval, and the model never executes anything on its own.</p>
-   <ol class="start-steps">
-    <li><span class="step-num" aria-hidden="true">1</span><div><strong>Describe an outcome</strong><p>Type a goal in plain language, or pick an example below.</p></div></li>
-    <li><span class="step-num" aria-hidden="true">2</span><div><strong>Review the plan</strong><p>See exactly which tasks and inputs will run, then tick the approval box.</p></div></li>
-    <li><span class="step-num" aria-hidden="true">3</span><div><strong>Approve &amp; run</strong><p>Get a receipt proving every task was verified. It is saved in Recent missions.</p></div></li>
-   </ol>
-   <p class="start-examples-label">Try an example:</p>
-   <div class="example-chips" id="example-chips">
-    <button type="button" class="chip" data-objective="Compute the sum of 480 and 512.">Add two numbers</button>
-    <button type="button" class="chip" data-objective="Report the count, sum, minimum and maximum of these integers: 4, 8, 15, 16, 23, 42.">Summarize a list</button>
-    <button type="button" class="chip" data-objective="Count characters, words and lines in the text: hello world.">Measure text</button>
-    <button type="button" class="chip" data-objective="Total each column of [[1,2],[3,4],[5,6]].">Add table columns</button>
+ <main id="main" tabindex="-1">
+  <section class="account-gate" id="account-gate" aria-labelledby="account-gate-title">
+   <p class="eyebrow">ACCOUNT</p>
+   <h2 id="account-gate-title">Create an account to use the workspace</h2>
+   <p id="gate-intro">Sign up with an email address and a password of at least 12 characters. Your account, saved notes and sessions stay in this local preview sandbox. Once you are in, describe an outcome, review the exact plan, then approve it to run — every task returns a verified receipt.</p>
+   <div class="actions">
+    <button type="button" id="show-sign-in">Sign in</button>
+    <button type="button" id="show-sign-up" class="secondary">Create account</button>
    </div>
+   <form id="sign-in-form" hidden>
+    <h3>Sign in</h3>
+    <label for="sign-in-email">Email</label>
+    <input id="sign-in-email" type="email" autocomplete="username" required maxlength="254">
+    <label for="sign-in-password">Password</label>
+    <input id="sign-in-password" type="password" autocomplete="current-password" required maxlength="1024">
+    <button type="submit" id="sign-in-submit">Sign in</button>
+   </form>
+   <form id="sign-up-form" hidden>
+    <h3>Create account</h3>
+    <label for="sign-up-email">Email</label>
+    <input id="sign-up-email" type="email" autocomplete="username" required maxlength="254">
+    <label for="sign-up-name">Display name</label>
+    <input id="sign-up-name" maxlength="64" autocomplete="nickname">
+    <label for="sign-up-password">Password</label>
+    <input id="sign-up-password" type="password" autocomplete="new-password" required minlength="12" maxlength="1024">
+    <button type="submit" id="sign-up-submit">Create account</button>
+   </form>
+   <p id="account-status" role="status">Checking the preview runtime.</p>
   </section>
-  <div class="compose-column">
-   <section class="panel conversation" id="chat" aria-labelledby="chat-title">
-    <div class="panel-heading"><div><p class="eyebrow">INTELLIGENCE</p><h2 id="chat-title">Talk to ETERNYX</h2></div><span class="tag" id="chat-state">Checking</span></div>
-     <p id="chat-note">The local model answers as text. It has no web, file, account or payment access and never executes anything.</p>
-    <div id="chat-log" class="conversation-log" role="log" aria-label="Conversation" aria-live="polite"></div>
-    <form id="chat-form">
-     <label for="chat-message">Message</label>
-     <textarea id="chat-message" rows="3" maxlength="2000" required placeholder="Explain a concept or help me draft a message"></textarea>
-     <div class="actions"><button type="submit" id="chat-send" disabled>Send message</button><button type="button" id="chat-clear" class="secondary">Clear chat</button></div>
-    </form>
-    <p id="chat-status" role="status">Temporary chat. Nothing is stored in your account.</p>
-    <p id="budget-state" role="status" hidden></p>
-   </section>
 
-   <section class="panel" id="planner" aria-labelledby="planner-title">
-    <div class="panel-heading"><div><p class="eyebrow">PLANNER</p><h2 id="planner-title">Propose a mission</h2></div><span class="tag" id="planner-state">Checking</span></div>
-    <p>Describe the outcome. The local model proposes tasks that still require your review before anything runs.</p>
-    <form id="plan-form">
-     <label for="objective">Objective</label>
-     <textarea id="objective" rows="3" maxlength="2000" required placeholder="Calculate the total of 12, 25 and 8"></textarea>
-     <div class="actions"><button type="submit" id="plan-button" disabled>Propose mission</button></div>
-    </form>
-    <p id="plan-status" role="status"></p>
-   </section>
-
-    <section class="panel" id="agent" aria-labelledby="agent-title">
-     <div class="panel-heading"><div><p class="eyebrow">AGENT</p><h2 id="agent-title">Give the agent a goal</h2></div><span class="tag" id="agent-state">Checking</span></div>
-     <p>State a goal in plain language. The agent plans it, runs the local tools it actually has, and asks you before anything else. The answer comes with the evidence for every step.</p>
-     <form id="agent-form">
-      <label for="agent-goal">Goal</label>
-      <textarea id="agent-goal" rows="3" maxlength="2000" required placeholder="Compute the total of 480 and 512"></textarea>
-      <div class="actions"><button type="submit" id="agent-run" disabled>Run goal</button></div>
-     </form>
-     <p id="agent-status" role="status"></p>
-     <div id="agent-steps" class="item-list"></div>
-     <div id="agent-approval" class="actions" hidden>
-      <button type="button" id="agent-approve">Approve</button>
-      <button type="button" id="agent-deny" class="secondary">Refuse</button>
+  <div class="workspace" id="workspace" hidden>
+   <section class="stage" id="stage-chats" data-stage="chats" aria-labelledby="stage-chats-title">
+    <div class="stage-head">
+     <button type="button" class="pill" id="chats-toggle" aria-expanded="false" aria-controls="thread-drawer"><span aria-hidden="true">≡</span> Chats</button>
+     <div class="stage-head-right">
+      <span class="tag" id="chat-state">Checking</span>
+      <span class="tag" id="agent-state">Checking</span>
+      <button type="button" class="pill" id="new-thread">New thread</button>
+      <button type="button" class="pill" id="export-thread">Export</button>
      </div>
-    </section>
-
-    <section class="panel" id="manual" aria-labelledby="manual-title">
-    <div class="panel-heading"><div><p class="eyebrow">MANUAL</p><h2 id="manual-title">Manual mission</h2></div><span class="tag">No model required</span></div>
-    <form id="manual-form">
-     <label for="tool">Computation tool</label>
-     <select id="tool"><option value="math.sum">Sum integers</option><option value="text.stats">Analyze text</option><option value="math.summary">Integer summary</option><option value="text.find">Find literal occurrences</option><option value="data.columnTotals">Table column totals</option></select>
-     <label for="payload" id="payload-label">Comma-separated integers</label>
-     <textarea id="payload" rows="3" maxlength="20000" required>12, 25, 8</textarea>
-     <button type="submit" id="review-button" disabled>Review mission</button>
-    </form>
-    <p id="manual-status" role="status"></p>
-   </section>
-
-   <section class="panel" id="memory" aria-labelledby="memory-heading">
-    <div class="panel-heading"><div><p class="eyebrow">MEMORY</p><h2 id="memory-heading">Saved knowledge</h2></div><span class="tag" id="memory-state">Checking</span></div>
-    <p>Save notes and preferences in this preview's local store. Notes stay scoped to your account.</p>
-    <form id="memory-form">
-     <label for="memory-kind">Type</label>
-     <select id="memory-kind"><option value="note">Note</option><option value="preference">Preference</option><option value="knowledge">Knowledge</option><option value="procedure">Procedure</option><option value="project">Project</option></select>
-     <label for="memory-title">Title</label>
-     <input id="memory-title" maxlength="160" required>
-     <label for="memory-body">Content</label>
-     <textarea id="memory-body" rows="3" maxlength="4096" required></textarea>
-     <div class="actions"><button type="submit" id="memory-save" disabled>Save note</button><button type="button" id="memory-load" class="secondary" disabled>Refresh notes</button></div>
-    </form>
-    <p id="memory-status" role="status"></p>
-    <div id="memory-list" class="item-list"></div>
-   </section>
-
-
-
-  </div>
-
-  <div class="governance-column">
-   <section class="panel" id="review" aria-labelledby="review-title">
-    <div class="panel-heading"><div><p class="eyebrow">SENTINEL</p><h2 id="review-title">Review &amp; authorization</h2></div><span class="tag" id="review-state">No review</span></div>
-    <p>Inspect every input before approving. Reviews expire after five minutes and nothing runs without your confirmation.</p>
-    <div id="review-summary" class="item-list"></div>
-    <details open><summary>Exact mission manifest</summary><pre id="preview" tabindex="0">Nothing to review yet. Pick an example above, describe an objective, or use the manual mission form — the plan will appear here for your approval.</pre></details>
-    <label class="check"><input id="confirmation" type="checkbox" disabled> I reviewed the exact task and authorize local execution.</label>
-    <div class="actions"><button type="button" id="execute" disabled>Approve &amp; execute</button><button type="button" id="cancel" class="secondary" disabled>Cancel review</button></div>
-   </section>
-
-   <section class="panel" id="results" aria-labelledby="results-title">
-    <div class="panel-heading"><div><p class="eyebrow">VERITAS</p><h2 id="results-title">Execution receipts</h2></div></div>
-    <p id="status" role="status" aria-live="polite">No results yet. Approve a reviewed mission and its verified receipts will appear here.</p>
-    <div id="receipt-summary" class="item-list"></div>
-    <details open><summary>Exact execution record</summary><pre id="output" tabindex="0">Results will appear here.</pre></details>
-   </section>
-
-   <section class="panel" id="settings" aria-labelledby="settings-title">
-    <div class="panel-heading"><div><p class="eyebrow">PROFILE</p><h2 id="settings-title">Profile &amp; settings</h2></div></div>
-    <form id="profile-form">
-     <label for="display-name">Display name</label>
-     <input id="display-name" maxlength="64" required>
-     <label for="theme">Theme</label>
-     <select id="theme"><option value="dark">Midnight</option><option value="light">Daylight</option><option value="graphite">Graphite</option><option value="system">System</option></select>
-     <label for="accent">Accent color</label>
-     <select id="accent"><option value="violet">Amethyst</option><option value="blue">Azure</option><option value="teal">Jade</option><option value="amber">Amber</option><option value="rose">Rose</option></select>
-     <button type="submit" id="profile-save">Save profile</button>
-    </form>
-    <p id="profile-status" role="status"></p>
-    <div class="actions">
-     <button type="button" id="sign-out-everywhere" class="secondary">Sign out everywhere</button>
-     <button type="button" id="delete-account" class="secondary">Delete account</button>
     </div>
-    <p class="shell-hint">Deleting the account removes its saved notes and ends every session it owns.</p>
-   </section>
+    <h1 class="visually-hidden" id="stage-chats-title">Chats</h1>
+    <div class="chat-body">
+     <div class="thread-drawer" id="thread-drawer" hidden>
+      <p class="eyebrow">RECENT THREADS</p>
+      <div id="thread-list" class="thread-list"></div>
+      <p id="thread-status" role="status"></p>
      </div>
+     <div class="chat-main">
+     <div class="thread-scroll">
+      <div class="thread" id="chat-log" role="log" aria-label="Conversation" aria-live="polite"></div>
+      <section class="start-card" id="start" aria-labelledby="start-title">
+       <h2 id="start-title">Give the agent a goal</h2>
+       <p class="start-lead">ETERNYX plans the work, you review it, then it runs and returns a verified receipt. Nothing runs without your approval, and the model never executes anything on its own.</p>
+       <ol class="start-steps">
+        <li><span class="step-num" aria-hidden="true">1</span><div><strong>Describe an outcome</strong><p>Type a goal in plain language, or pick an example below.</p></div></li>
+        <li><span class="step-num" aria-hidden="true">2</span><div><strong>Review the plan</strong><p>See exactly which tasks and inputs will run, then approve them.</p></div></li>
+        <li><span class="step-num" aria-hidden="true">3</span><div><strong>Approve &amp; run</strong><p>Get a receipt proving every task was verified. It is saved in Missions.</p></div></li>
+       </ol>
+       <p class="start-examples-label">Try an example:</p>
+       <div class="example-chips" id="example-chips">
+        <button type="button" class="chip" data-objective="Compute the sum of 480 and 512.">Add two numbers</button>
+        <button type="button" class="chip" data-objective="Report the count, sum, minimum and maximum of these integers: 4, 8, 15, 16, 23, 42.">Summarize a list</button>
+        <button type="button" class="chip" data-objective="Count characters, words and lines in the text: hello world.">Measure text</button>
+        <button type="button" class="chip" data-objective="Total each column of [[1,2],[3,4],[5,6]].">Add table columns</button>
+       </div>
+      </section>
+     </div>
+     <div class="composer-dock">
+      <div class="composer-modes" role="group" aria-label="What the message is for">
+       <button type="button" class="mode is-active" id="mode-agent" aria-pressed="true">Agent</button>
+       <button type="button" class="mode" id="mode-ask" aria-pressed="false">Ask</button>
+      </div>
+      <form class="composer" id="chat-form">
+       <div class="composer-attach">
+        <button type="button" id="attach-button" aria-expanded="false" aria-controls="attach-menu" title="Attach" aria-label="Attach">+</button>
+        <div class="attach-menu" id="attach-menu" hidden>
+         <p class="eyebrow">ATTACH</p>
+         <button type="button" id="attach-note">A saved note</button>
+         <button type="button" id="attach-example">An example goal</button>
+         <p class="fine-print" id="attach-status"></p>
+        </div>
+       </div>
+        <label class="visually-hidden" for="objective">Message</label>
+        <textarea id="objective" rows="1" maxlength="2000" placeholder="Message" required></textarea>
+       <button type="button" id="chat-mic" class="icon-button" disabled title="Voice input is not available in this preview" aria-label="Voice input is not available in this preview"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg></button>
+       <button type="submit" id="chat-send" class="send-button" aria-label="Send message"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12 20 4l-4 16-4.5-6.5L4 12Z"/></svg></button>
+      </form>
+      <div class="composer-foot">
+       <button type="button" class="link-button" id="chat-clear">Clear thread</button>
+       <p id="chat-status" role="status">Temporary chat. Nothing is stored in your account.</p>
+      </div>
+      <p id="budget-state" role="status" hidden></p>
+      <p class="fine-print" id="chat-note">The local model answers as text. It has no web, file, account or payment access and never executes anything.</p>
+     </div>
+     </div>
+    </div>
+   </section>
 
-  <section class="panel ledger-panel" id="history" aria-labelledby="history-title">
-   <div class="panel-heading"><div><p class="eyebrow">LEDGER</p><h2 id="history-title">Recent missions</h2></div><span class="tag" id="history-state">Checking</span></div>
-   <p>Every mission this account has executed, newest first. This is a durable record of what actually ran, kept across sessions and restarts. A mission appears only after it executed.</p>
-   <div class="ledger-bar"><button type="button" id="history-load" class="secondary" disabled>Refresh history</button><p id="history-summary" role="status"></p></div>
-   <div id="history-list" class="item-list"></div>
-  </section>
- </div>
-</main>
+   <section class="stage" id="stage-missions" data-stage="missions" aria-labelledby="stage-missions-title" hidden>
+    <div class="stage-head">
+     <h1 class="stage-title" id="stage-missions-title">Missions</h1>
+     <div class="stage-head-right"><span class="tag" id="history-state">Checking</span><button type="button" class="pill" id="history-load">Refresh</button></div>
+    </div>
+    <div class="stage-scroll">
+     <section class="card" id="planner" aria-labelledby="planner-title">
+      <div class="card-head"><h2 id="planner-title">Propose a mission</h2><span class="tag" id="planner-state">Checking</span></div>
+      <p class="card-lead">Describe the outcome. The local model proposes tasks that still require your review before anything runs.</p>
+      <form id="plan-form">
+        <label for="plan-objective">Objective</label>
+        <textarea id="plan-objective" rows="3" maxlength="2000" required placeholder="Calculate the total of 12, 25 and 8"></textarea>
+       <div class="actions"><button type="submit" id="plan-button">Propose mission</button></div>
+      </form>
+      <p id="plan-status" role="status"></p>
+     </section>
+
+     <section class="card" id="manual" aria-labelledby="manual-title">
+      <div class="card-head"><h2 id="manual-title">Manual mission</h2><span class="tag">No model required</span></div>
+      <form id="manual-form">
+       <label for="tool">Computation tool</label>
+       <select id="tool"><option value="math.sum">Sum integers</option><option value="text.stats">Analyze text</option><option value="math.summary">Integer summary</option><option value="text.find">Find literal occurrences</option><option value="data.columnTotals">Table column totals</option></select>
+       <label for="payload" id="payload-label">Comma-separated integers</label>
+       <textarea id="payload" rows="3" maxlength="20000" required>12, 25, 8</textarea>
+       <button type="submit" id="review-button">Review mission</button>
+      </form>
+      <p id="manual-status" role="status"></p>
+     </section>
+
+     <section class="card" id="review" aria-labelledby="review-title">
+      <div class="card-head"><h2 id="review-title">Review &amp; authorization</h2><span class="tag" id="review-state">No review</span></div>
+      <p class="card-lead">Inspect every input before approving. Reviews expire after five minutes and nothing runs without your confirmation.</p>
+      <div id="review-summary" class="item-list"></div>
+      <details open><summary>Exact mission manifest</summary><pre id="preview" tabindex="0">Nothing to review yet. Pick an example above, describe an objective, or use the manual mission form — the plan will appear here for your approval.</pre></details>
+      <label class="check"><input id="confirmation" type="checkbox" disabled> I reviewed the exact task and authorize local execution.</label>
+      <div class="actions"><button type="button" id="execute" disabled>Approve &amp; execute</button><button type="button" id="cancel" class="secondary" disabled>Cancel review</button></div>
+     </section>
+
+     <section class="card" id="results" aria-labelledby="results-title">
+      <div class="card-head"><h2 id="results-title">Execution receipts</h2></div>
+      <p id="status" role="status" aria-live="polite">No results yet. Approve a reviewed mission and its verified receipts will appear here.</p>
+      <div id="receipt-summary" class="item-list"></div>
+      <details open><summary>Exact execution record</summary><pre id="output" tabindex="0">Results will appear here.</pre></details>
+     </section>
+
+     <section class="card" id="history" aria-labelledby="history-title">
+      <div class="card-head"><h2 id="history-title">Recent missions</h2><span class="tag" id="history-state-panel">Ledger</span></div>
+      <p class="card-lead">Every mission this account has executed, newest first. This is a durable record of what actually ran, kept across sessions and restarts. A mission appears only after it executed.</p>
+      <p id="history-summary" role="status"></p>
+      <div id="history-list" class="item-list"></div>
+     </section>
+    </div>
+   </section>
+
+   <section class="stage" id="stage-memory" data-stage="memory" aria-labelledby="stage-memory-title" hidden>
+    <div class="stage-head">
+     <h1 class="stage-title" id="stage-memory-title">Memory</h1>
+     <div class="stage-head-right"><span class="tag" id="memory-state">Checking</span></div>
+    </div>
+    <div class="stage-scroll">
+     <section class="card" id="memory" aria-labelledby="memory-heading">
+      <div class="card-head"><h2 id="memory-heading">Saved knowledge</h2></div>
+      <p class="card-lead">Save notes and preferences in this preview's local store. Notes stay scoped to your account.</p>
+      <form id="memory-form">
+       <label for="memory-kind">Type</label>
+       <select id="memory-kind"><option value="note">Note</option><option value="preference">Preference</option><option value="knowledge">Knowledge</option><option value="procedure">Procedure</option><option value="project">Project</option></select>
+       <label for="memory-title">Title</label>
+       <input id="memory-title" maxlength="160" required>
+       <label for="memory-body">Content</label>
+       <textarea id="memory-body" rows="3" maxlength="4096" required></textarea>
+       <div class="actions"><button type="submit" id="memory-save">Save note</button><button type="button" id="memory-load" class="secondary">Refresh notes</button></div>
+      </form>
+      <p id="memory-status" role="status"></p>
+      <div id="memory-list" class="item-list"></div>
+     </section>
+    </div>
+   </section>
+
+   <section class="stage" id="stage-profile" data-stage="profile" aria-labelledby="stage-profile-title" hidden>
+    <div class="stage-head">
+     <h1 class="stage-title" id="stage-profile-title">Profile</h1>
+    </div>
+    <div class="stage-scroll">
+     <section class="card" id="settings" aria-labelledby="settings-title">
+      <div class="card-head"><h2 id="settings-title">Profile &amp; settings</h2></div>
+      <form id="profile-form">
+       <label for="display-name">Display name</label>
+       <input id="display-name" maxlength="64" required>
+       <label for="theme">Theme</label>
+       <select id="theme"><option value="light">Daylight</option><option value="dark">Midnight</option><option value="graphite">Graphite</option><option value="system">System</option></select>
+       <label for="accent">Accent color</label>
+       <select id="accent"><option value="violet">Amethyst</option><option value="blue">Azure</option><option value="teal">Jade</option><option value="amber">Amber</option><option value="rose">Rose</option></select>
+       <button type="submit" id="profile-save">Save profile</button>
+      </form>
+      <p id="profile-status" role="status"></p>
+      <div class="actions">
+       <button type="button" id="sign-out-everywhere" class="secondary">Sign out everywhere</button>
+       <button type="button" id="delete-account" class="secondary">Delete account</button>
+      </div>
+      <p class="fine-print">Deleting the account removes its saved notes and ends every session it owns.</p>
+     </section>
+    </div>
+   </section>
+  </div>
+ </main>
+</div>
 <footer>ETERNYX · PREVIEW REHEARSAL · Local sandbox runtime, not a production deployment</footer>
 </body></html>

@@ -74,8 +74,21 @@ the point. The hash is shown beside it so the output can be re-checked.
 
 ```sh
 npm test -- test/muse-model-planner.test.mjs test/preview-muse.test.mjs test/preview-runtime.test.mjs
-npm run preview
+npm run preview:live
 ```
+
+## Where it lives in the preview
+
+The agent runs inside the conversation column of the Chats section, not on a
+panel of its own. A goal typed in the composer is shown as the person's turn,
+and the agent's answer comes back as its own turn with the plan, the evidence
+and — when a step needs a decision — an **Approve**/**Refuse** pair inside the
+turn that asked. The confirmation is still the typed `APPROVE <approvalId>` or
+`DENY <approvalId>` phrase, sent to `/api/muse/approve` and `/api/muse/deny`;
+the buttons in the page only send that phrase for the approval shown in them.
+
+Earlier threads live in the drawer behind the `≡ Chats` pill, and **Export**
+writes the conversation as it stands to a JSON file in the browser.
 
 ## What this does not close
 

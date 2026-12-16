@@ -1,188 +1,362 @@
-.preview-banner{border-bottom:1px solid var(--edge);background:var(--field);color:var(--muted);padding:10px clamp(16px,3vw,36px);font-size:.86rem}
-.preview-banner[data-state=ready]{color:var(--text)}
-.preview-banner[data-state=limited]{color:var(--text);border-bottom-color:var(--accent)}
-.preview-label{border-color:var(--accent);color:var(--text)}
-.account-gate{max-width:640px;margin:clamp(18px,4vw,40px) auto}
-.account-gate h2{margin:0 0 10px}
-.account-gate form{display:grid;gap:8px;margin-top:16px;padding-top:16px;border-top:1px solid var(--edge)}
-.account-gate form h3{margin:0}
-.account-gate form input,.account-gate form select{min-height:44px}
-.account-gate button{min-height:44px}
-#workspace{margin:clamp(16px,3vw,30px) auto;max-width:1440px}
-#settings form{display:grid;gap:8px;margin-top:12px}
-#settings form input,#settings form select{min-height:44px}
-#settings button{min-height:44px;justify-self:start}
-@media(max-width:760px){
- .account-gate{margin:16px}
- #workspace{margin:0}
+/* ==========================================================================
+   The preview, dressed as a chat product.
+
+   The shared layer (web/style.css) still supplies the tokens, the focus ring
+   and the reduced-motion behaviour. This file is the product surface: a narrow
+   icon rail on the left, one conversation column in the middle, and a pill
+   composer at the bottom — the shape a person recognises from any modern
+   chat product.
+
+   What this does not close: this is a browser rehearsal of the preview
+   runtime, not a hosted product. The rail is navigation between four real
+   sections of the same page; nothing behind a control is a mock, and every
+   button here either does something the runtime supports or says it is not
+   available.
+   ========================================================================== */
+
+/* The Muse surface tokens. The shared tokens above still drive anything that
+   is not part of this shell, so a page that never loads this file is
+   unaffected. */
+body.muse{
+  --muse-bg:#f6f4f2;
+  --muse-panel:#ffffff;
+  --muse-rail:#ede9e5;
+  --muse-line:#e2ddd8;
+  --muse-line-strong:#d3ccc5;
+  --muse-text:#1f1c1a;
+  --muse-muted:#79716a;
+  --muse-user:#f2d8c2;
+  --muse-user-text:#3a2a1e;
+  --muse-agent:#eae7e3;
+  --muse-shadow:0 1px 2px rgba(31,28,26,.05),0 18px 40px -30px rgba(31,28,26,.35);
+  --muse-radius:22px;
+  background:var(--muse-bg);
+  color:var(--muse-text);
+  min-height:100vh;
+  display:flex;
+  flex-direction:column;
+}
+html[data-theme=dark] body.muse{
+  --muse-bg:#0e0f12;
+  --muse-panel:#16181c;
+  --muse-rail:#121418;
+  --muse-line:#262a31;
+  --muse-line-strong:#343a43;
+  --muse-text:#f1f0ee;
+  --muse-muted:#96908a;
+  --muse-user:#5b4433;
+  --muse-user-text:#f6ece2;
+  --muse-agent:#1d2026;
+  --muse-shadow:0 1px 2px rgba(0,0,0,.4),0 22px 48px -34px rgba(0,0,0,.9);
+}
+html[data-theme=graphite] body.muse{
+  --muse-bg:#151515;
+  --muse-panel:#1e1e1e;
+  --muse-rail:#191919;
+  --muse-line:#2e2e2e;
+  --muse-line-strong:#3d3d3d;
+  --muse-text:#f5f5f5;
+  --muse-muted:#a5a5a5;
+  --muse-user:#4e443c;
+  --muse-user-text:#f4ece4;
+  --muse-agent:#232323;
 }
 
-/* A guided start panel so a first-time visitor knows what to do next. */
-.workspace > .start-panel{grid-column:1/-1}
-.start-lead{max-width:720px}
-.start-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;list-style:none;padding:0;margin:16px 0}
-.start-steps li{display:flex;gap:12px;align-items:flex-start;padding:14px;background:var(--field);border:1px solid var(--edge);border-radius:12px;min-width:0}
-.start-steps li strong{display:block;font-size:.92rem}
-.start-steps li p{margin:4px 0 0;font-size:.82rem}
-.step-num{flex:none;display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--accent);color:var(--button-text);font-weight:800;font-size:.9rem}
-.start-examples-label{margin:14px 0 8px;font-weight:650;color:var(--text)}
-.example-chips{display:flex;flex-wrap:wrap;gap:8px}
-.chip{min-height:44px;padding:9px 14px;border-radius:999px;border:1px solid var(--edge);background:var(--field);color:var(--text);font-weight:650;font-size:.85rem;cursor:pointer;width:auto}
-.chip:hover{border-color:var(--accent)}
-button.chip:disabled{opacity:.55;cursor:not-allowed}
-@media(max-width:760px){.start-steps{grid-template-columns:minmax(0,1fr)}}
+/* The shared layer paints an ambient field behind every page. This shell is a
+   flat, quiet canvas instead, so the conversation is the only thing with
+   depth on it. */
+body.muse::before{display:none}
+body.muse::after{display:none}
+body.muse footer{margin-top:0;padding:14px 22px 22px;text-align:center;background:var(--muse-rail);border-top:1px solid var(--muse-line)}
+body.muse .skip{background:var(--muse-panel);color:var(--muse-text);border-radius:10px}
 
-/* Recent missions read as a scannable record when collapsed and as the exact
-   stored task graph when opened. */
-.history-item{background:var(--field);border:1px solid var(--edge);border-radius:12px;padding:0}
-.history-item>summary{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:12px 14px;cursor:pointer;min-height:44px}
-.history-item>summary strong{flex:1 1 260px;min-width:0;overflow-wrap:anywhere}
-.history-item.verified>summary strong::before{content:"✓ ";color:var(--success)}
-.history-when{font-size:.78rem;color:var(--muted);white-space:nowrap}
-.history-meta{margin:0 14px 12px;font-size:.82rem;color:var(--muted)}
-.history-tasks{list-style:none;padding:0 14px;margin:0 0 12px;display:grid;gap:8px}
-.history-tasks li{display:grid;gap:4px;padding:10px;background:var(--surface);border:1px solid var(--edge);border-radius:10px;min-width:0}
-.history-tasks li strong{font-size:.85rem}
-.history-tasks li code{font-size:.78rem;color:var(--muted);overflow-wrap:anywhere;white-space:pre-wrap}
-/* A closed disclosure must hide everything but its summary. Setting a display
-   on the children would otherwise beat the browser's own rule, so it is stated
-   here explicitly. */
-.history-item:not([open])>:not(summary){display:none}
-.history-item>button{margin:0 14px 14px}
+/* The top bar: brand on the left, account on the right, hairline between. */
+body.muse .muse-topbar{
+  display:flex;justify-content:space-between;align-items:center;gap:16px;
+  padding:12px clamp(14px,2.4vw,26px);
+  background:var(--muse-panel);
+  border-bottom:1px solid var(--muse-line);
+}
+body.muse .brand{display:flex;align-items:center;gap:10px;text-decoration:none}
+body.muse .brand .mark{
+  width:34px;height:34px;border-radius:11px;border:0;
+  background:linear-gradient(150deg,color-mix(in srgb,var(--accent) 92%,#fff),color-mix(in srgb,var(--accent) 58%,#141414));
+  color:#fff;font-size:17px;font-weight:800;display:grid;place-items:center;
+  box-shadow:0 6px 16px -8px color-mix(in srgb,var(--accent) 80%,transparent);
+}
+body.muse .brand-text{display:flex;flex-direction:column;line-height:1.15}
+body.muse .brand strong{letter-spacing:.16em;font-size:.86rem}
+body.muse .brand small{letter-spacing:.14em;font-size:.62rem}
+body.muse .top-controls{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+body.muse .local-label,body.muse .tag{
+  background:var(--muse-panel);border:1px solid var(--muse-line);color:var(--muse-muted);
+  border-radius:999px;padding:4px 11px;font-size:.74rem;letter-spacing:.01em;
+}
+body.muse .local-label .dot{background:var(--accent);margin-right:6px}
+body.muse button{
+  border-radius:12px;min-height:40px;
+  background:color-mix(in srgb,var(--accent) 12%,var(--muse-panel));
+  border:1px solid var(--muse-line-strong);color:var(--muse-text);
+  box-shadow:none;font-weight:650;
+}
+body.muse button:not(.secondary):hover{filter:brightness(1.03)}
+body.muse button.secondary{background:var(--muse-panel);border-color:var(--muse-line)}
+body.muse button:disabled{opacity:.5}
+body.muse input:not([type=checkbox]),body.muse textarea,body.muse select{
+  background:var(--muse-panel);border:1px solid var(--muse-line);border-radius:12px;color:var(--muse-text);
+}
+body.muse input:not([type=checkbox]):focus,body.muse textarea:focus,body.muse select:focus{
+  border-color:color-mix(in srgb,var(--accent) 60%,var(--muse-line-strong));
+  box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 14%,transparent);
+}
+body.muse pre{background:var(--muse-rail);border:1px solid var(--muse-line);border-radius:14px;color:var(--muse-text)}
+body.muse .eyebrow{color:var(--muse-muted);letter-spacing:.1em;font-size:.68rem}
+body.muse .fine-print{font-size:.78rem;color:var(--muse-muted);line-height:1.5}
+.visually-hidden{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
+
+/* The banner is one quiet line, not a strip of colour. */
+body.muse .preview-banner{
+  background:var(--muse-panel);border-bottom:1px solid var(--muse-line);
+  padding:9px clamp(14px,2.4vw,26px);font-size:.8rem;color:var(--muse-muted);
+}
+body.muse .preview-banner::before{display:none}
+body.muse .preview-banner[data-state=limited]{color:var(--muse-text)}
+
+/* The account gate: one centred decision. */
+body.muse .account-gate{
+  max-width:560px;margin:clamp(24px,6vw,64px) auto;padding:clamp(22px,3.4vw,34px);
+  background:var(--muse-panel);border:1px solid var(--muse-line);border-radius:24px;
+  box-shadow:var(--muse-shadow);
+}
+body.muse .account-gate h2{letter-spacing:-.03em}
+body.muse .account-gate form{border-top:1px solid var(--muse-line);margin-top:18px;padding-top:18px}
+body.muse .account-gate form input,body.muse .account-gate form select{min-height:44px}
+
+/* The shell: rail on the left, stage on the right. */
+body.muse .muse-body{display:flex;flex:1;min-height:0}
+body.muse .rail{
+  flex:none;width:78px;display:flex;flex-direction:column;align-items:center;gap:8px;
+  padding:14px 0 18px;background:var(--muse-rail);border-right:1px solid var(--muse-line);
+}
+body.muse .rail-button{
+  width:46px;height:46px;border-radius:14px;display:grid;place-items:center;
+  background:transparent;border:1px solid transparent;color:var(--muse-muted);cursor:pointer;
+}
+body.muse .rail-button svg{width:21px;height:21px}
+body.muse .rail-button:hover{background:var(--muse-panel);color:var(--muse-text)}
+body.muse .rail-button.is-active{
+  background:var(--muse-panel);border-color:var(--muse-line);color:var(--muse-text);
+  box-shadow:var(--muse-shadow);
+}
+body.muse .rail-label{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0)}
+body.muse .rail-bottom{margin-top:auto}
+body.muse .rail-dot{width:9px;height:9px;border-radius:50%;background:var(--accent);display:block}
+body.muse #main{flex:1;min-width:0;padding:0;max-width:none;margin:0;overflow:hidden;display:flex}
+body.muse .workspace{display:flex;flex:1;min-width:0;min-height:0}
+body.muse .stage{display:none;flex:1;min-width:0;flex-direction:column}
+body.muse .stage.is-active{display:flex}
+
+/* The stage header: a pill on the left, quiet tools on the right. */
+body.muse .stage-head{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:14px clamp(14px,2.4vw,26px);border-bottom:1px solid var(--muse-line);background:var(--muse-panel);
+}
+body.muse .stage-title{font-size:1.05rem;margin:0;letter-spacing:-.02em}
+body.muse .stage-head-right{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+body.muse .pill{
+  min-height:38px;padding:6px 15px;border-radius:999px;font-size:.82rem;font-weight:650;
+  background:var(--muse-panel);border:1px solid var(--muse-line);color:var(--muse-text);
+}
+body.muse .pill:hover{border-color:var(--muse-line-strong)}
+body.muse .stage-scroll{flex:1;min-height:0;overflow:auto;padding:clamp(16px,2.6vw,30px)}
+body.muse .stage-scroll>.card{
+  max-width:760px;margin:0 auto 18px;background:var(--muse-panel);
+  border:1px solid var(--muse-line);border-radius:20px;padding:clamp(16px,2.2vw,24px);
+  box-shadow:var(--muse-shadow);
+}
+body.muse .card-head{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+body.muse .card-head h2{font-size:1rem;margin:0;letter-spacing:-.02em}
+body.muse .card-lead{font-size:.86rem;color:var(--muse-muted);line-height:1.55}
+body.muse .item-list{display:grid;gap:10px;margin:12px 0}
+body.muse .item-list:empty{display:none}
+body.muse .summary-item{
+  background:var(--muse-rail);border:1px solid var(--muse-line);border-radius:14px;padding:12px 14px;
+}
+body.muse .summary-item.verified{border-color:color-mix(in srgb,var(--success) 40%,var(--muse-line))}
+body.muse .summary-item.verified strong{color:var(--success)}
+body.muse .summary-item strong{font-size:.86rem}
+body.muse .summary-item p{font-size:.79rem;color:var(--muse-muted);margin:5px 0 0;white-space:pre-wrap}
 
 /* ==========================================================================
-   The preview, dressed.
-   The shared layer gives every page glass and depth; this file adds the parts
-   that are specific to the workspace: a hero for the first step, cards that
-   lift, and a banner that reads as an instrument rather than a strip.
+   The conversation column.
    ========================================================================== */
-.preview-banner{
-  position:relative;
-  background:linear-gradient(180deg,var(--glass-hi),transparent),var(--glass-bg-strong);
-  -webkit-backdrop-filter:blur(18px) saturate(140%);
-  backdrop-filter:blur(18px) saturate(140%);
-  border-bottom:1px solid var(--glass-hair);
-  padding:12px clamp(16px,3vw,36px);
-  font-size:.86rem;letter-spacing:.005em;
-}
-.preview-banner::before{
-  content:"";position:absolute;left:0;top:0;bottom:0;width:3px;
-  background:linear-gradient(180deg,var(--accent),transparent);
-}
-.preview-banner[data-state=ready]::before{background:linear-gradient(180deg,var(--success),transparent)}
-.preview-banner[data-state=limited]::before{background:linear-gradient(180deg,#f0b25e,transparent)}
-.preview-label{border-color:color-mix(in srgb,var(--accent) 45%,transparent);color:var(--text);background:color-mix(in srgb,var(--accent) 10%,var(--glass-field))}
-.preview-label .dot{box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 18%,transparent)}
-@media(prefers-reduced-motion:no-preference){
- .preview-label .dot{animation:pulse-dot 3.4s var(--ease) infinite}
- @keyframes pulse-dot{0%,100%{box-shadow:0 0 0 3px color-mix(in srgb,var(--accent) 16%,transparent)}50%{box-shadow:0 0 0 7px color-mix(in srgb,var(--accent) 5%,transparent)}}
-}
+body.muse #stage-chats{position:relative}
+body.muse .thread-scroll{flex:1;min-height:0;overflow:auto;padding:20px clamp(12px,3vw,26px) 8px}
+body.muse .thread{max-width:760px;margin:0 auto;display:flex;flex-direction:column;gap:14px}
+body.muse .thread:empty{display:none}
 
-/* The account gate is the first thing anyone sees, so it is centred, generous
-   and quiet — one decision, no clutter. */
-.account-gate{
-  max-width:620px;margin:clamp(24px,6vw,72px) auto;
-  padding:clamp(24px,4vw,40px);
-  border-radius:var(--radius-xl);
-  box-shadow:var(--lift-3),0 1px 0 var(--glass-hi) inset;
+/* A turn is a block: the agent's mark and name above its bubble on the
+   left, the person's bubble on the right in the warm tone. */
+body.muse .turn{display:flex;flex-direction:column;gap:6px;align-items:flex-start;max-width:88%}
+body.muse .turn.user{margin-left:auto;align-items:flex-end}
+body.muse .turn-head{display:flex;align-items:center;gap:8px}
+body.muse .turn-name{font-size:.72rem;font-weight:700;letter-spacing:.14em;color:var(--muse-muted)}
+body.muse .avatar{
+  flex:none;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;
+  background:var(--muse-panel);border:1px solid var(--muse-line);color:var(--muse-text);
+  font-weight:800;font-size:.8rem;overflow:hidden;
 }
-.account-gate h2{font-size:clamp(1.5rem,2.6vw,2rem);letter-spacing:-.03em;margin:0 0 12px}
-.account-gate form{border-top:1px solid var(--glass-hair);margin-top:20px;padding-top:20px;gap:10px}
-.account-gate .actions{margin-top:18px}
-#account-status{margin-top:16px;font-size:.88rem}
+body.muse .avatar svg{width:17px;height:17px}
+body.muse .bubble{
+  padding:12px 17px;border-radius:var(--muse-radius);background:var(--muse-agent);color:var(--muse-text);
+  font-size:.92rem;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;min-width:0;
+}
+body.muse .turn.user .bubble{background:var(--muse-user);color:var(--muse-user-text);border-bottom-right-radius:8px}
+body.muse .turn.agent .bubble{border-bottom-left-radius:8px}
+body.muse .turn .bubble p{margin:0 0 8px;color:inherit}
+body.muse .turn .bubble p:last-child{margin-bottom:0}
+body.muse .turn .bubble strong{color:inherit}
 
-/* The hero: the one panel that explains the product. It gets a wider radius,
-   a warmer wash and a larger heading than any other surface. */
-.start-panel{
-  padding:clamp(24px,3.6vw,40px);
-  border-radius:var(--radius-xl);
-  background:
-    radial-gradient(120% 140% at 0% 0%,color-mix(in srgb,var(--accent) 14%,transparent),transparent 55%),
-    linear-gradient(168deg,var(--glass-hi),transparent 40%),
-    var(--glass-bg);
-  box-shadow:var(--lift-3),0 1px 0 var(--glass-hi) inset;
+/* Inline cards inside a turn: a plan, a piece of evidence, an approval. */
+body.muse .inline-card{
+  width:100%;min-width:min(340px,72vw);white-space:normal;
+  background:var(--muse-panel);border:1px solid var(--muse-line);border-radius:16px;
+  padding:12px 14px;box-shadow:var(--muse-shadow);margin-top:10px;
 }
-.start-panel::before{opacity:1;height:1px;background:linear-gradient(90deg,transparent,color-mix(in srgb,var(--accent) 70%,transparent),transparent)}
-.start-panel h2{font-size:clamp(1.45rem,2.8vw,2.15rem);letter-spacing:-.035em;margin:0}
-.start-panel .tag{background:color-mix(in srgb,var(--accent) 12%,var(--glass-field));border-color:color-mix(in srgb,var(--accent) 35%,transparent)}
-.start-lead{max-width:64ch;font-size:1rem;line-height:1.6}
+body.muse .inline-card h3{margin:0 0 6px;font-size:.8rem;letter-spacing:.02em;color:var(--muse-muted);text-transform:uppercase}
+body.muse .inline-card ul{margin:0;padding-left:18px;font-size:.85rem;line-height:1.5}
+body.muse .inline-card .card-meta{font-size:.74rem;color:var(--muse-muted);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-wrap:anywhere}
+body.muse .inline-card .card-row{display:grid;gap:3px;padding:8px 0;border-top:1px solid var(--muse-line)}
+body.muse .inline-card .card-row:first-of-type{border-top:0}
+body.muse .inline-card .card-row strong{font-size:.83rem}
+body.muse .inline-card .card-row span{font-size:.76rem;color:var(--muse-muted);overflow-wrap:anywhere}
+body.muse .inline-card.verified{border-color:color-mix(in srgb,var(--success) 40%,var(--muse-line))}
+body.muse .inline-card.verified h3{color:var(--success)}
+body.muse .inline-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
 
-/* Steps as three lit cards that lift on hover, with the number as a gradient
-   disc. The arrow between them is drawn with a pseudo-element so the markup
-   stays a plain ordered list. */
-.start-steps{gap:14px;margin:22px 0 8px}
-.start-steps li{
-  position:relative;
-  background:linear-gradient(180deg,var(--glass-hi),transparent 55%),var(--glass-field);
-  border:1px solid var(--glass-hair);
-  border-radius:var(--radius);
-  padding:18px;
-  transition:transform .25s var(--ease),border-color .25s var(--ease),box-shadow .25s var(--ease);
+/* The empty state: a short card of what the product does, and four
+   examples that fill the composer. */
+body.muse .start-card{
+  max-width:760px;margin:8px auto 20px;background:var(--muse-panel);
+  border:1px solid var(--muse-line);border-radius:24px;padding:clamp(18px,2.6vw,28px);
+  box-shadow:var(--muse-shadow);
 }
-.start-steps li:hover{
-  transform:translateY(-3px);
-  border-color:color-mix(in srgb,var(--accent) 32%,var(--glass-hair));
-  box-shadow:0 22px 44px -28px color-mix(in srgb,var(--accent) 60%,transparent);
+body.muse .start-card h2{font-size:clamp(1.25rem,2.2vw,1.6rem);letter-spacing:-.03em;margin:0 0 8px}
+body.muse .start-lead{font-size:.9rem;color:var(--muse-muted);line-height:1.6;max-width:62ch}
+body.muse .start-steps{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;list-style:none;padding:0;margin:18px 0 6px}
+body.muse .start-steps li{display:flex;gap:11px;align-items:flex-start;min-width:0}
+body.muse .start-steps li strong{display:block;font-size:.86rem}
+body.muse .start-steps li p{margin:3px 0 0;font-size:.79rem;color:var(--muse-muted);line-height:1.45}
+body.muse .step-num{
+  flex:none;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;
+  background:color-mix(in srgb,var(--accent) 18%,var(--muse-panel));color:var(--muse-text);
+  font-size:.78rem;font-weight:800;
 }
-.start-steps li strong{font-size:.95rem;letter-spacing:-.01em}
-.start-steps li p{margin:6px 0 0;font-size:.83rem;line-height:1.5}
-.step-num{
-  width:34px;height:34px;font-size:.92rem;
-  background:linear-gradient(150deg,color-mix(in srgb,var(--accent) 96%,#fff),color-mix(in srgb,var(--accent) 58%,#0b0d15));
-  color:#fff;
-  box-shadow:0 8px 18px -10px color-mix(in srgb,var(--accent) 90%,transparent),0 1px 0 rgba(255,255,255,.4) inset;
+body.muse .start-examples-label{margin:16px 0 8px;font-size:.74rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muse-muted);font-weight:700}
+body.muse .example-chips{display:flex;flex-wrap:wrap;gap:8px}
+body.muse .chip{
+  width:auto;min-height:38px;padding:7px 14px;border-radius:999px;font-size:.82rem;font-weight:600;
+  background:var(--muse-rail);border:1px solid var(--muse-line);color:var(--muse-text);
 }
-.start-examples-label{margin:20px 0 10px;font-weight:700;font-size:.8rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+body.muse .chip:hover{border-color:var(--muse-line-strong);background:var(--muse-panel)}
 
-/* Example chips: glass pills that light up on hover and press on click. */
-/* A chip is a quiet control, not a primary action. It is written as
-   `button.chip` so it beats the lit primary-button rule in the shared layer. */
-button.chip{
-  border-radius:999px;font-weight:650;color:var(--text);
-  background:linear-gradient(180deg,var(--glass-hi),transparent),var(--glass-field);
-  border:1px solid var(--glass-hair);
-  box-shadow:0 1px 0 var(--glass-hi) inset;
-  transition:transform .18s var(--ease),border-color .18s var(--ease),box-shadow .18s var(--ease),background-color .18s var(--ease);
+/* The composer: a rounded pill with a plus on the left and a send on the
+   right, sitting at the bottom of the column. */
+body.muse .composer-dock{
+  flex:none;padding:8px clamp(12px,3vw,26px) 18px;background:var(--muse-bg);
 }
-button.chip:hover{
-  transform:translateY(-2px);
-  border-color:color-mix(in srgb,var(--accent) 55%,transparent);
-  box-shadow:0 14px 30px -18px color-mix(in srgb,var(--accent) 75%,transparent);
-  background:color-mix(in srgb,var(--accent) 10%,var(--glass-field));
+body.muse .composer-modes{display:flex;gap:6px;max-width:760px;margin:0 auto 8px}
+body.muse .mode{
+  min-height:30px;padding:3px 12px;border-radius:999px;font-size:.74rem;font-weight:650;
+  background:transparent;border:1px solid var(--muse-line);color:var(--muse-muted);
 }
-button.chip:active{transform:translateY(0) scale(.985)}
+body.muse .mode.is-active{background:var(--muse-panel);border-color:var(--muse-line-strong);color:var(--muse-text)}
+body.muse .composer{
+  max-width:760px;margin:0 auto;display:flex;align-items:center;gap:8px;
+  background:var(--muse-panel);border:1px solid var(--muse-line);border-radius:999px;
+  padding:7px 8px 7px 10px;box-shadow:var(--muse-shadow);
+}
+body.muse .composer textarea{
+  flex:1;min-width:0;background:transparent;border:0;border-radius:0;padding:6px 4px;resize:none;
+  max-height:150px;min-height:28px;line-height:1.5;
+}
+body.muse .composer textarea:focus{box-shadow:none}
+body.muse .composer-attach{position:relative;flex:none}
+body.muse .composer-attach>button{
+  width:34px;height:34px;min-height:34px;border-radius:50%;padding:0;border:0;background:transparent;
+  color:var(--muse-muted);font-size:1.15rem;display:grid;place-items:center;cursor:pointer;
+}
+body.muse .composer-attach>button:hover{background:var(--muse-rail);color:var(--muse-text)}
+body.muse .attach-menu{
+  position:absolute;bottom:44px;left:0;z-index:6;width:250px;padding:10px;
+  background:var(--muse-panel);border:1px solid var(--muse-line);border-radius:16px;
+  box-shadow:0 22px 50px -28px rgba(0,0,0,.5);display:grid;gap:6px;
+}
+body.muse .attach-menu button{width:100%;justify-content:flex-start;text-align:left;background:var(--muse-rail);border-color:var(--muse-line)}
+body.muse .icon-button{
+  width:34px;height:34px;min-height:34px;border-radius:50%;padding:0;display:grid;place-items:center;
+  background:transparent;border:0;color:var(--muse-muted);
+}
+body.muse .icon-button svg{width:19px;height:19px}
+body.muse .icon-button:disabled{opacity:.42}
+body.muse .send-button{
+  width:36px;height:36px;min-height:36px;border-radius:50%;padding:0;display:grid;place-items:center;
+  background:var(--muse-text);border:0;color:var(--muse-bg);
+}
+body.muse .send-button svg{width:18px;height:18px}
+body.muse .composer-foot{max-width:760px;margin:8px auto 0;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+body.muse .composer-foot p{margin:0;font-size:.76rem;color:var(--muse-muted)}
+body.muse .link-button{
+  min-height:0;padding:0;background:transparent;border:0;color:var(--muse-muted);
+  font-size:.76rem;text-decoration:underline;text-underline-offset:3px;
+}
+body.muse .link-button:hover{color:var(--muse-text)}
+body.muse #budget-state{max-width:760px;margin:6px auto 0;font-size:.76rem;color:var(--muse-muted)}
+body.muse #chat-note{max-width:760px;margin:6px auto 0}
 
-/* The ledger: each mission is a card that opens. The summary line is a grid so
-   the objective, the time and the status never collide on a narrow screen. */
-.history-item{
-  background:linear-gradient(180deg,var(--glass-hi),transparent 50%),var(--glass-field);
-  border:1px solid var(--glass-hair);
-  border-radius:var(--radius);
-  transition:border-color .22s var(--ease),box-shadow .22s var(--ease);
+/* The thread drawer: the recent agent threads behind the "Chats" pill. */
+/* The thread drawer: the recent agent threads behind the "Chats" pill. It
+   takes its own column rather than covering the conversation, so reading the
+   thread list and reading the thread can happen at the same time. */
+body.muse .chat-body{flex:1;min-height:0;display:flex;align-items:stretch}
+body.muse .chat-main{flex:1;min-width:0;min-height:0;display:flex;flex-direction:column}
+body.muse .thread-drawer{
+  flex:none;width:min(300px,80vw);overflow:auto;
+  background:var(--muse-panel);border-right:1px solid var(--muse-line);
+  padding:18px 16px;
 }
-.history-item:hover{border-color:color-mix(in srgb,var(--accent) 26%,var(--glass-hair))}
-.history-item[open]{border-color:color-mix(in srgb,var(--accent) 38%,var(--glass-hair));box-shadow:0 22px 50px -34px color-mix(in srgb,var(--accent) 70%,transparent)}
-.history-item>summary{list-style:none;border-radius:inherit}
-.history-item>summary::-webkit-details-marker{display:none}
-.history-item>summary::after{
-  content:"›";flex:none;color:var(--muted);font-size:1.1rem;line-height:1;
-  transition:transform .22s var(--ease);transform:rotate(90deg);
+body.muse .thread-list{display:grid;gap:6px;margin:8px 0}
+body.muse .thread-list:empty{display:none}
+body.muse .thread-item{
+  width:100%;justify-content:flex-start;text-align:left;background:var(--muse-rail);
+  border:1px solid var(--muse-line);border-radius:12px;padding:9px 11px;display:grid;gap:3px;
 }
-.history-item[open]>summary::after{transform:rotate(-90deg);color:var(--accent)}
-.history-item .tag{background:transparent;font-size:.72rem}
-.history-item.verified .tag{color:var(--success);border-color:color-mix(in srgb,var(--success) 40%,transparent)}
-.history-tasks li{background:color-mix(in srgb,#000 12%,var(--glass-field));border-color:var(--glass-hair)}
-html[data-theme=light] .history-tasks li{background:color-mix(in srgb,#fff 40%,var(--glass-field))}
-.history-item>button{margin:0 14px 16px}
+body.muse .thread-item strong{font-size:.82rem;font-weight:650}
+body.muse .thread-item span{font-size:.72rem;color:var(--muse-muted)}
 
-/* Settings and profile get a little more air now that panels are taller. */
-#settings form{gap:10px}
-.shell-hint{line-height:1.5}
+/* The ledger rows are still a record: collapsed to a line, opened to the
+   exact task graph. */
+body.muse .history-item{background:var(--muse-rail);border:1px solid var(--muse-line);border-radius:14px;padding:0}
+body.muse .history-item>summary{display:flex;flex-wrap:wrap;gap:8px 12px;align-items:center;padding:12px 14px;cursor:pointer;list-style:none}
+body.muse .history-item>summary::-webkit-details-marker{display:none}
+body.muse .history-item>summary strong{flex:1 1 240px;min-width:0;overflow-wrap:anywhere;font-size:.85rem}
+body.muse .history-when{font-size:.76rem;color:var(--muse-muted);white-space:nowrap}
+body.muse .history-meta{margin:0 14px 12px;font-size:.8rem;color:var(--muse-muted)}
+body.muse .history-tasks{list-style:none;padding:0 14px;margin:0 0 12px;display:grid;gap:8px}
+body.muse .history-tasks li{display:grid;gap:4px;padding:10px;background:var(--muse-panel);border:1px solid var(--muse-line);border-radius:12px;min-width:0}
+body.muse .history-tasks li strong{font-size:.83rem}
+body.muse .history-tasks li code{font-size:.76rem;color:var(--muse-muted);overflow-wrap:anywhere;white-space:pre-wrap}
+body.muse .history-item:not([open])>:not(summary){display:none}
+body.muse .history-item>button{margin:0 14px 14px}
+body.muse .history-item.verified .tag{color:var(--success);border-color:color-mix(in srgb,var(--success) 40%,transparent)}
 
-/* The ledger is the durable record, so it spans the full width and reads as
-   one continuous timeline rather than a side note. */
-.ledger-panel{grid-column:1/-1}
-.ledger-bar{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin:14px 0 4px}
-.ledger-bar #history-summary{margin:0;font-size:.82rem;color:var(--muted);font-variant-numeric:tabular-nums}
-.ledger-panel .item-list{grid-template-columns:repeat(auto-fill,minmax(320px,1fr));align-items:start}
-@media(max-width:760px){.ledger-panel .item-list{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:860px){
+  body.muse .rail{width:60px}
+  body.muse .rail-button{width:40px;height:40px}
+  body.muse .start-steps{grid-template-columns:minmax(0,1fr)}
+  body.muse .stage-head{flex-wrap:wrap}
+}
+@media(max-width:520px){
+  body.muse .muse-topbar{flex-wrap:wrap}
+  body.muse .brand small{display:none}
+}
