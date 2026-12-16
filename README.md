@@ -124,6 +124,7 @@ Every subsystem has a design document under `docs/`. Start with:
 - [Muse model adapter](docs/muse-model-adapter.md) — the provider-neutral HTTP adapter and its budgets
 - [Muse in the live preview](docs/muse-preview.md) — the agent behind the preview's routes and its rules
 - [Live preview runtime](docs/preview-runtime.md) — the preview's routes, its accounts and its conversation surface
+- [Deployment readiness](docs/deployment-readiness.md) — the production gates, the one closed so far and the ones still open
 
 `docs/` also holds the unattended-systems notes for the cognition, autonomy and commercial tracks, the provider qualification evidence and the per-milestone release and recovery drill records.
 

@@ -3845,6 +3845,48 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      assert.match(shellHtml,/id="chat-mic"[^>]*disabled/);
      pass('the-live-preview-has-the-muse-shell',t);
     }
+    // The runtime as a service.
+    //
+    // Something in front of a deployed service asks two questions before it
+    // sends anyone to it: are you alive, and are you ready. Both are answered
+    // here by the real runtime on a real port, and every request is identified
+    // and recorded, so a report of "it broke at 14:03" can be matched to one
+    // request rather than to a guess.
+    {
+     let t=start();
+     const serviceDir=mkdtempSync(join(tmpdir(),'eternyx-release-service-'));
+     let service=null;
+     try{
+      service=await startPreviewRuntime({
+       port:0,host:'127.0.0.1',
+       accountsPath:join(serviceDir,'accounts.sqlite'),
+       museThreadsPath:join(serviceDir,'muse-threads.sqlite'),
+       museMemoryPath:join(serviceDir,'muse-memory.sqlite')
+      });
+      const health=await fetch(service.origin+'/api/health');
+      assert.equal(health.status,200);
+      assert.ok(health.headers.get('x-request-id'),'the reply carries no request id');
+      const healthBody=await health.json();
+      assert.equal(healthBody.status,'ok');
+      // The health answer is not a place to leak a key, a path or an account.
+      const healthText=JSON.stringify(healthBody);
+      for(const secret of ['apiKey','password','salt','hash','sqlite','/tmp']){
+       assert.equal(healthText.includes(secret),false,'the health answer mentions '+secret);
+      }
+      const ready=await fetch(service.origin+'/api/ready');
+      assert.equal(ready.status,200);
+      assert.equal((await ready.json()).status,'ready');
+     }finally{
+      if(service)await service.close();
+      rmSync(serviceDir,{recursive:true,force:true});
+     }
+     // The operator's entry point is configurable and logs one line per
+     // request, so a deployment can bind one interface and read a log.
+     const cliSource=readFileSync(join(root,'src','preview-runtime-cli.mjs'),'utf8');
+     assert.match(cliSource,/ETERNYX_PREVIEW_HOST/);
+     assert.match(cliSource,/logger/);
+     pass('the-live-preview-runs-as-a-service',t);
+    }
     // The hosted provider path.
     //
     // This leg proves the transport is narrow and that its refusals are

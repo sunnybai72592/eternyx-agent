@@ -81,8 +81,14 @@ export async function startPreviewRuntime({
   chatModelName=null,
   chatLocality='local',
   allowRegistration=true,
-  maxModelCallsPerHour=MAX_MODEL_CALLS_PER_HOUR
-}={}){
+  maxModelCallsPerHour=MAX_MODEL_CALLS_PER_HOUR,
+  // A service is asked two questions by whatever is in front of it: are you
+  // alive, and are you ready to take work. The logger is where the answers
+  // and the request record go; it is injected, so the runtime stays silent
+  // when nobody is listening and a deployment can put its logs somewhere.
+  logger=null,
+  serviceName='eternyx-preview'
+ }={}){
  if(!Number.isInteger(port)||port<0||port>65535)deny('INVALID_PORT');
  if(typeof accountsPath!=='string'||!accountsPath.trim())deny('INVALID_ACCOUNTS_PATH');
  if(typeof allowRegistration!=='boolean')deny('INVALID_REGISTRATION_CONFIG');
@@ -209,8 +215,23 @@ export async function startPreviewRuntime({
   if(OUTPUT_UNUSABLE.has(code))return {status:502,body:{error:'MODEL_OUTPUT_UNUSABLE',reason:code.toLowerCase().replace(/_/g,' ')+'; the plan was refused and nothing was executed'}};
   return {status:502,body:{error:generic}};
  }
- const server=createServer({requestTimeout:15000,headersTimeout:8000},async(req,res)=>{
-  res.setHeader('Cache-Control','no-store');
+  const startedAt=clock();
+  // Every request carries an id, and the id is in the reply's headers and in
+  // the log line. A person who reports "it broke at 14:03" can be answered
+  // with the one request, and two requests never share an id.
+  const newRequestId=()=>randomBytes(8).toString('hex');
+  const server=createServer({requestTimeout:15000,headersTimeout:8000},async(req,res)=>{
+   const requestId=newRequestId();
+   const requestStarted=clock();
+   res.setHeader('X-Request-Id',requestId);
+   if(logger){
+    res.on('finish',()=>logger({
+     event:'request',service:serviceName,requestId,
+     method:req.method,path:(req.url||'/').split('?')[0],
+     status:res.statusCode,durationMs:clock()-requestStarted
+    }));
+   }
+   res.setHeader('Cache-Control','no-store');
   res.setHeader('X-Content-Type-Options','nosniff');
   res.setHeader('Referrer-Policy','no-referrer');
   res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=(), payment=()');
@@ -231,6 +252,28 @@ export async function startPreviewRuntime({
     if(route==='/api/session'){
      const session=sessionFor(req);
       return json(200,{mode:'preview-rehearsal',banner:'Preview rehearsal. Local sandbox runtime, not a production deployment.',authenticated:!!session,account:session?session.account:null,planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,historyEnabled:!!history,museEnabled:muse.enabled,musePlannerEnabled:muse.plannerEnabled,model:modelName,chatModel:chatModelName,chatLocality,tools:catalog,registrationEnabled:allowRegistration,...(session?{modelQuota:quotaStatus(session.account.id)}:{})});
+    }
+    // The two questions a service is asked before anything else is.
+    //
+    // Liveness says the process is serving. Readiness says it can do the job
+    // it was started for. Neither says anything secret: no key, no path, no
+    // account, no file name.
+    if(route==='/api/health'){
+     return json(200,{
+      status:'ok',service:serviceName,mode:'preview-rehearsal',
+      uptimeMs:clock()-startedAt,
+      agent:{planner:muse.plannerEnabled?'on':'off',threads:muse.enabled,model:modelName},
+      stores:{accounts:true,memory:!!memory,history:!!history},
+      chat:{enabled:!!conversation,locality:chatLocality}
+     });
+    }
+    if(route==='/api/ready'){
+     const ready=!!muse.enabled&&!!accountsPath;
+     return json(ready?200:503,{
+      status:ready?'ready':'not-ready',service:serviceName,
+      agent:muse.plannerEnabled?'on':'off',
+      reason:ready?null:'the agent\'s thread store is not open'
+     });
     }
     if(route==='/api/missions'){
      const session=sessionFor(req);

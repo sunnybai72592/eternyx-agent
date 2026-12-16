@@ -255,6 +255,29 @@ The emblem and the lockup are cropped from the logo file the product
 supplied. The emblem is transparent, so it sits on the header's own
 background in either theme rather than on a plate of its own.
 
+## The service
+
+The runtime is a service, not only a script. `npm run preview:live` starts it
+the same way it always did, and it now answers the two questions an operator
+asks of a running process.
+
+| Route | Answers |
+| --- | --- |
+| `GET /api/health` | liveness — the process is serving, how long it has been up, which stores are open, whether the planner is on |
+| `GET /api/ready` | readiness — the agent's thread store is open, so the service can do the job it was started for; otherwise `503` with the reason |
+
+Every reply carries `X-Request-Id`, and every request is recorded once as one
+JSON object per line: the request id, the method, the path, the status and the
+duration. The record carries no body, no account and no key.
+
+Two environment variables are the operator's entry point:
+`ETERNYX_PREVIEW_HOST` says which interface to bind and `ETERNYX_PREVIEW_LOG=0`
+turns the log off. `SIGINT` and `SIGTERM` close the model routers and the
+stores before the process leaves.
+
+The wider deployment gates are tracked in
+[Making ETERNYX production ready](deployment-readiness.md).
+
 ## What this does not close
 
 This is a preview rehearsal, not a production deployment. The account store is

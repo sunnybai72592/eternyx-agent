@@ -22,6 +22,15 @@ function probeModel(port){
 }
 
 const port=Number(process.env.PORT)||4000;
+// The host is the interface the service binds to. A local rehearsal binds
+// every interface so the preview host can reach it; a deployment binds the
+// interface its proxy points at, which is one address, not every one.
+const host=process.env.ETERNYX_PREVIEW_HOST||'0.0.0.0';
+// The request log. One JSON object per line, so a log shipper can read it
+// without a parser, and it names the request, the route, the status and how
+// long it took. It carries no account, no key and no body.
+const logEnabled=process.env.ETERNYX_PREVIEW_LOG!=='0';
+const logger=logEnabled?record=>process.stdout.write(JSON.stringify(record)+'\n'):null;
 const root=process.env.ETERNYX_PREVIEW_ROOT||DEFAULT_ROOT;
 const model=process.env.ETERNYX_MODEL||DEFAULT_MODEL;
 const ollamaPort=Number(process.env.ETERNYX_OLLAMA_PORT)||11434;
@@ -75,7 +84,10 @@ const hostedRouter=hostedEnabled?createModelRouter({
 // public preview that should be read-only is one environment variable away.
 const registrationEnabled=process.env.ETERNYX_PREVIEW_REGISTRATION!=='0';
 const runtime=await startPreviewRuntime({
- port,
+  port,
+  host,
+  logger,
+  serviceName:'eternyx-preview',
   accountsPath,
   memoryPath,
   historyPath,
@@ -89,6 +101,7 @@ const runtime=await startPreviewRuntime({
  allowRegistration:registrationEnabled
 });
 console.log('ETERNYX live preview on '+runtime.origin);
+console.log('Liveness '+runtime.origin+'/api/health · readiness '+runtime.origin+'/api/ready');
 console.log(modelEnabled?'Local model '+model+' enabled for planning.':'Local model disabled: no Ollama model server answered on 127.0.0.1:'+ollamaPort+'.');
 console.log(modelEnabled?'The agent is on: it plans a goal, runs the local tools and asks before anything else.':'The agent is off: it needs the local model to plan with.');
 console.log(hostedEnabled?'Hosted chat enabled: chat runs on '+hostedModel+' at '+hostedBaseUrl+'. Messages leave this machine.':'Hosted chat disabled: chat runs on the local model.');

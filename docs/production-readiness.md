@@ -130,3 +130,8 @@ not a proof that the whole platform is correct. This does not close:
   cost, which are measured elsewhere and not gated here;
 - the fleet question: a condition proved in one process or one connection is not
   a proof about a deployed fleet.
+
+The hosted-database verdict above is one axis of readiness. The wider
+deployment gaps — identity, durable state, a real model provider, secrets and
+transport, observability, and a gate that runs the production checks — are
+tracked as gates in [Making ETERNYX production ready](deployment-readiness.md).
