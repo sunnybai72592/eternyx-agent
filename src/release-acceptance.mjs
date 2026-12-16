@@ -48,6 +48,10 @@ import {createAuditSinkTransport,createAuditSinkScreener,DEFAULT_AUDIT_SINK_ENDP
 import {openAuditExporter} from './audit-export.mjs';
 import {runNetworkPartitionDrill} from './network-partition-drill.mjs';
 import {runMandatePartitionDrill} from './mandate-partition-drill.mjs';
+import {openThreadStore} from './muse/thread-store.mjs';
+import {scriptedGateway,createModelGateway} from './muse/model-gateway.mjs';
+import {createLocalToolExecutor} from './muse/executor.mjs';
+import {createMuse} from './muse/orchestrator.mjs';
 import {runHostedSuite} from './hosted-suite-drill.mjs';
 import {runHostedPoolDrill} from './hosted-pool-drill.mjs';
 import {runHostedApiIsolationDrill} from './hosted-api-isolation-drill.mjs';
@@ -3992,8 +3996,77 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      assert.equal(report.observed.duplicateAction.duplicateRefused,true);
      assert.equal(report.observed.duplicateAction.actions,1);
      assert.ok(report.checks.every(check=>check.ok===true));
-     pass('the-mandate-arbitrates-across-two-host-processes-and-a-real-partition',t);
-    }
+      pass('the-mandate-arbitrates-across-two-host-processes-and-a-real-partition',t);
+     }
+
+     // The Muse-class platform core.
+     //
+     // A stated goal becomes a validated plan, a registered tool runs under the
+     // governed local executor, and the run ends in either a verified outcome
+     // or an honest `waiting` state naming the integration that is missing. The
+     // leg also proves the refusals that keep this from being a demo: a plan is
+     // validated before any step runs, a tool the executor does not register
+     // fails the thread rather than being skipped, and an approval step resumes
+     // only on the exact typed confirmation derived from the plan and the step.
+     // The thread is hash-chained and re-verified after the run.
+     //
+     // It is honest that the planner here is a pinned script, not a model, and
+     // that no connector or network call exists yet. The model and connector
+     // seams are the next slices, and the gate does not claim them.
+     {
+      let t=start();
+      const museDoc=readFileSync(join(root,'docs','muse-architecture.md'),'utf8');
+      assert.match(museDoc,/What this does not close/);
+      const museDir=mkdtempSync(join(tmpdir(),'eternyx-muse-gate-'));
+      const store=openThreadStore(join(museDir,'muse.sqlite'));
+      try{
+       const scope={actor:'release-gate',tenant:'local'};
+       const donePlan={objective:'measure "red blue"',steps:[
+        {id:'step-1',kind:'tool',title:'Measure the text',tool:'text.stats',input:{text:'red blue'}},
+        {id:'step-2',kind:'respond',title:'Report',text:'Measured the text.'}
+       ]};
+       const waitPlan={objective:'book a slot',steps:[
+        {id:'step-1',kind:'integration',title:'Book a slot',capability:'calendar.create',input:{at:'noon'}}
+       ]};
+       const deniedPlan={objective:'read a file',steps:[
+        {id:'step-1',kind:'tool',title:'Read',tool:'fs.read',input:{path:'/etc/passwd'}},
+        {id:'step-2',kind:'respond',title:'Report',text:'Read it.'}
+       ]};
+       const approvalPlan={objective:'measure "red blue"',steps:[
+        {id:'step-1',kind:'tool',title:'Measure the text',tool:'text.stats',input:{text:'red blue'}},
+        {id:'step-2',kind:'approval',title:'Confirm the measure',question:'Run the measure?',risk:'low'},
+        {id:'step-3',kind:'respond',title:'Report',text:'Approved and measured.'}
+       ]};
+       const muse=createMuse({store,gateway:createModelGateway({adapter:scriptedGateway([donePlan,waitPlan,deniedPlan,approvalPlan])}),executor:createLocalToolExecutor()});
+       const done=await muse.startAndRun(scope,{threadId:'gate-done',title:'Measure',objective:'measure "red blue"'});
+       assert.equal(done.status,'done');
+       assert.equal(done.evidence.length,1);
+       assert.match(done.evidence[0].outputHash,/^[0-9a-f]{64}$/);
+       const doneTurns=store.turns(scope,'gate-done');
+       assert.deepEqual(doneTurns.map(turn=>turn.kind),['goal','expectation','plan','tool','outcome']);
+       assert.ok(doneTurns.find(turn=>turn.kind==='expectation').seq<doneTurns.find(turn=>turn.kind==='plan').seq);
+       assert.equal(store.verify(scope,'gate-done').ok,true);
+       const waiting=await muse.startAndRun(scope,{threadId:'gate-wait',title:'Book',objective:'book a slot'});
+       assert.equal(waiting.status,'waiting');
+       assert.equal(waiting.capability,'calendar.create');
+       assert.equal(store.thread(scope,'gate-wait').status,'waiting');
+       const denied=await muse.startAndRun(scope,{threadId:'gate-denied',title:'Read',objective:'read a file'});
+       assert.equal(denied.status,'failed');
+       assert.equal(denied.code,'TOOL_DENIED');
+       assert.equal(store.turns(scope,'gate-denied').some(turn=>turn.kind==='tool'),false);
+       const paused=await muse.startAndRun(scope,{threadId:'gate-approval',title:'Measure',objective:'measure "red blue"'});
+       assert.equal(paused.status,'waiting');
+       assert.equal(paused.reason,'APPROVAL_REQUIRED');
+       assert.match(paused.approvalId,/^[0-9a-f]{64}$/);
+       await assert.rejects(()=>muse.resume(scope,'gate-approval',{approvalId:paused.approvalId,confirmation:'APPROVE wrong'}),/INVALID_CONFIRMATION/);
+       const approved=await muse.resume(scope,'gate-approval',{approvalId:paused.approvalId,confirmation:'APPROVE '+paused.approvalId});
+       assert.equal(approved.status,'done');
+       assert.equal(approved.evidence.length,1);
+       assert.equal(store.verify(scope,'gate-approval').ok,true);
+       await assert.rejects(()=>muse.resume(scope,'gate-approval',{approvalId:paused.approvalId,confirmation:'APPROVE '+paused.approvalId}),/THREAD_NOT_WAITING/);
+      }finally{store.close();rmSync(museDir,{recursive:true,force:true});}
+      pass('a-muse-class-goal-runs-to-a-verified-outcome-or-an-honest-wait',t);
+     }
      // The hosted suite.
      //
      // The four hosted drills were each proved by hand and nothing in the

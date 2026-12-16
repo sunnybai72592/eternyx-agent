@@ -76,6 +76,10 @@ Numerical requests support sums, summaries, column totals, and a sum or summary 
 
 For occurrence counts, the first string is the literal query and the second is the source text. Matches are case-sensitive and non-overlapping. The entire objective is limited to 2,000 UTF-16 code units. The agent checks the exact input before authorizing a tool and checks its receipt and final compact JSON answer before marking the objective verified.
 
+### Muse-class agent platform (foundation)
+
+A product-shaped loop on top of the spine: a user states a goal, the goal becomes a durable thread with an expectation contract, a validated plan runs step by step, and the thread ends in a verified outcome, an explicit `waiting` state naming a missing integration or pending approval, or a failure code. An approval step pauses the thread and resumes only on a typed, one-use confirmation bound to one step of one plan. Planning is a pluggable model gateway and execution is a pluggable executor; the planner can propose but cannot define a tool, widen scope or declare success. `npm run muse` runs the deterministic demo. See [Muse architecture](docs/muse-architecture.md). The provider adapters, connectors, memory, proactive triggers and console are the named next slices and are not claimed.
+
 ### Intelligence OS, engineering, enterprise and commerce
 
 Reviewed local dispatch across six analytical capabilities; a virtual engineering workspace with reviewed proposed edits; offline enterprise/inventory/margin review; seller settlement reconciliation; local lexical discovery with exact-quotation validation; a signed offline Universe status bridge; and a default-locked "Intelligent Operating System" kernel. None of these connect to a live external system.
@@ -112,6 +116,7 @@ Every subsystem has a design document under `docs/`. Start with:
 - [operations](docs/operations.md) — the local Mission Control workspace
 - [local web](docs/local-web.md) — the loopback web app
 - [release evidence](docs/release-evidence.md) — the release gate legs
+- [Muse architecture](docs/muse-architecture.md) — the Muse-class platform loop and its integration seams
 
 `docs/` also holds the unattended-systems notes for the cognition, autonomy and commercial tracks, the provider qualification evidence and the per-milestone release and recovery drill records.
 

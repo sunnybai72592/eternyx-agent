@@ -1984,3 +1984,29 @@ provider that returns no branch fails, and a branch left behind fails.
 What this does not close: one provider, one branch, one project; the rows the
 drill wrote and not the whole database; no measurement of restore time or cost;
 and no proof that a restore requested during an incident would succeed.
+
+## The Muse-class platform core
+
+`src/muse/` is a product-shaped loop on the existing spine: a goal becomes a
+durable, scope-bound thread; the expectation contract is written before the
+plan; the plan is validated against a closed schema and digested; the executor
+runs only registered tools and returns a receipt; an approval step pauses the
+thread until the exact `APPROVE <approvalId>` is supplied; and an unregistered
+integration ends in `waiting` rather than `done`. The thread is hash-chained and
+`verify()` recomputes it from the stored bodies. See
+`docs/muse-architecture.md`.
+
+The release gate records it as
+`a-muse-class-goal-runs-to-a-verified-outcome-or-an-honest-wait`. Evidence: the
+done thread ends `done` with one verified receipt and a valid chain; a waiting
+thread names `calendar.create`; a plan naming `fs.read` fails with `TOOL_DENIED`
+and never records a tool turn; an approval thread pauses, refuses a wrong
+confirmation with `INVALID_CONFIRMATION`, resumes to `done` on the exact
+confirmation, and refuses the replay with `THREAD_NOT_WAITING`. `modelCalls: 0`,
+`networkCalls: 0`, `connectors: 0`.
+
+What this does not close: the planner is a pinned script and not a model; no
+connector or network call exists; approvals are an in-process API with no
+separate approver identity or delivery channel; the thread store is one
+plaintext SQLite file on loopback; and the expectation contract is generic, not
+derived per goal by a planner.
