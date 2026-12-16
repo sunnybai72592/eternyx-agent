@@ -37,6 +37,18 @@ test('the agent looks like the assistant it is modelled on',()=>{
  assert.match(runtimeSource,/agent-avatar\.png/);
 });
 
+test('the agent greets an empty conversation',()=>{
+ // An empty conversation with nothing in it is a text box, not an
+ // assistant. The agent says hello in its own turn, with its portrait on
+ // the edge of the bubble, and says what it will not do.
+ assert.match(html,/id="chat-greeting"/);
+ assert.match(js,/function renderGreeting\(/);
+ assert.match(js,/I am ETERNYX/);
+ // The greeting is the agent's own turn, not the person's, and it is not
+ // part of the conversation the server stores.
+ assert.match(css,/#chat-greeting/);
+});
+
 test('the conversation has a thread, a drawer of past threads and a composer',()=>{
  for(const marker of ['id="chat-log"','id="chats-toggle"','id="thread-drawer"','id="thread-list"','id="chat-form"','id="objective"','id="chat-send"','id="mode-agent"','id="mode-ask"','id="attach-menu"','id="attach-button"','id="chat-attachments"']){
   assert.ok(html.includes(marker),'the conversation is missing '+marker);
@@ -47,6 +59,9 @@ test('the conversation has a thread, a drawer of past threads and a composer',()
  // A turn is the person on one side and the agent on the other.
  assert.match(css,/\.turn\.user \.bubble/);
  assert.match(css,/\.turn\.agent \.bubble/);
+ // The conversation column fills the window, so the composer sits at the
+ // bottom of the screen and not halfway down it.
+ assert.match(css,/\.workspace\{[^}]*align-items:stretch/);
  // A document that travels with a message is drawn as a card inside it.
  assert.match(css,/\.doc-card\b/);
  assert.match(js,/function addDocCard\(/);

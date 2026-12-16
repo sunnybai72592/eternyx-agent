@@ -234,9 +234,15 @@ await page.waitFor("document.getElementById('show-sign-up')!==null");
 
 test('a goal in the composer becomes an agent turn with its plan and evidence',{skip:chrome?false:'Chrome is not installed'},async t=>{
  const page=await startAgentPreview(t,AGENT_PLAN);
- // The conversation starts empty; there is no onboarding card to dismiss.
+ // The conversation starts empty; there is no onboarding card to dismiss,
+ // and the agent is there in its own turn saying hello.
  assert.equal(await page.evaluate("document.getElementById('start')===null"),true);
  assert.equal(await page.evaluate("document.querySelectorAll('#chat-log .turn').length"),0);
+ assert.equal(await page.evaluate("document.querySelectorAll('#chat-greeting .turn.agent').length"),1);
+ assert.equal(await page.waitFor("(()=>{const i=document.querySelector('#chat-greeting .avatar-img');return !!i&&i.naturalWidth>0;})()"),true);
+ // The composer sits at the bottom of the window, the way it does in the
+ // reference, and not halfway down an empty column.
+ assert.equal(await page.evaluate("Math.abs(Math.round(innerHeight-document.querySelector('.composer-dock').getBoundingClientRect().bottom))<80"),true);
  await page.evaluate("document.getElementById('objective').value='Compute the sum of 480 and 512.';document.getElementById('chat-form').requestSubmit();");
  assert.equal(await page.waitFor("document.querySelectorAll('#chat-log .turn.agent').length===1"),true);
  // The agent wears a portrait, the way the reference does.

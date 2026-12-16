@@ -91,8 +91,10 @@ the buttons in the page only send that phrase for the approval shown in them.
 
 The conversation column is drawn after the assistant it is modelled on:
 
-- it **opens empty** — there is no onboarding card, no numbered steps and no
-  example chips; the first thing a person sees is the composer;
+- it **opens with the agent in it** — the agent's own greeting turn, with its
+  portrait on the edge of the bubble, saying what it will do and what it will
+  not do. There is no onboarding card, no numbered steps and no example chips;
+  the first thing a person sees is the agent and the composer;
 - the **agent wears a portrait** (`web/agent-avatar.png`) that overlaps the top
   edge of its bubble, with its name in a pill on that edge;
 - the **person's turn is a warm peach bubble** on the right, and the agent's

@@ -3806,6 +3806,14 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      assert.match(shellJs,/agent-avatar\.png/);
      assert.match(shellCss,/\.avatar-img\b/);
      assert.match(readFileSync(join(root,'src','preview-runtime.mjs'),'utf8'),/agent-avatar\.png/);
+     // The agent greets an empty conversation. An empty conversation with
+     // nothing in it is a text box, not an assistant.
+     assert.match(shellHtml,/id="chat-greeting"/);
+     assert.match(shellJs,/function renderGreeting\(/);
+     assert.match(shellJs,/I am ETERNYX/);
+     // The conversation column fills the window, so the composer is at the
+     // bottom of the screen rather than halfway down an empty column.
+     assert.match(shellCss,/\.workspace\{[^}]*align-items:stretch/);
      // Every control on the shell is one this preview can honour. A "Call"
      // or "Invite" button would open nothing, so neither is offered.
      assert.doesNotMatch(shellHtml,/>\s*(Call|Invite)\s*</);

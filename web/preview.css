@@ -155,7 +155,7 @@ body.muse .rail-label{position:absolute;width:1px;height:1px;overflow:hidden;cli
 body.muse .rail-bottom{margin-top:auto}
 body.muse .rail-dot{width:9px;height:9px;border-radius:50%;background:var(--accent);display:block}
 body.muse #main{flex:1;min-width:0;padding:0;max-width:none;margin:0;overflow:hidden;display:flex}
-body.muse .workspace{display:flex;flex:1;min-width:0;min-height:0}
+body.muse .workspace{display:flex;flex:1;min-width:0;min-height:0;align-items:stretch}
 body.muse .stage{display:none;flex:1;min-width:0;flex-direction:column}
 body.muse .stage.is-active{display:flex}
 
@@ -200,6 +200,11 @@ body.muse #stage-chats .stage-head{background:var(--muse-thread)}
 body.muse .thread-scroll{flex:1;min-height:0;overflow:auto;padding:20px clamp(12px,3vw,26px) 8px;background:var(--muse-thread)}
 body.muse .thread{max-width:860px;margin:0 auto;display:flex;flex-direction:column;gap:18px}
 body.muse .thread:empty{display:none}
+body.muse #chat-log{display:flex;flex-direction:column;gap:18px}
+body.muse #chat-log:empty{display:none}
+/* The agent's opening turn: the agent's own, and not part of the
+   conversation the server stores. */
+body.muse #chat-greeting .turn{max-width:88%}
 
 /* A turn is a block: the agent's portrait and its name sit on the top edge
    of its bubble on the left, the person's bubble is on the right in the warm

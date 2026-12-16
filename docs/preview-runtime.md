@@ -194,10 +194,12 @@ person reads one thing at a time.
 - **Chats** is the conversation. The agent's turns are on the left with its
   portrait above them, the person's turns are on the right in the warm tone, and
   the plan and the evidence of each run are inline cards inside the turn they
-  belong to rather than a panel somewhere else. The conversation **opens
-  empty**: there is no onboarding card, no numbered steps and no example chips,
-  so the first thing a person sees is the composer and the agent's portrait
-  once it answers.
+  belong to rather than a panel somewhere else. The conversation **opens with
+  the agent in it**: its own greeting turn, with its portrait on the edge of
+  the bubble, saying what it will do and what it will not do. There is no
+  onboarding card, no numbered steps and no example chips, so the first thing a
+  person sees is the agent and the composer, and the composer stays at the
+  bottom of the window the whole time.
 - **The composer** is a pill at the bottom. It carries an **Agent** mode, which
   gives the agent a goal and shows the plan, the evidence and the approval
   buttons, and an **Ask** mode, which asks the local model a question and shows

@@ -153,6 +153,24 @@ function agentHead(){
  head.append(avatar(),name);
  return head;
 }
+// The agent's own opening turn.
+//
+// An empty conversation with nothing in it is not an assistant, it is a text
+// box. The agent says hello in its own turn — with its portrait on the edge
+// of the bubble, the way it looks once it has answered — and says plainly
+// what it will do and what it will not do without being asked.
+function renderGreeting(){
+ const holder=$('chat-greeting');
+ if(!holder)return;
+ const turn=document.createElement('div');
+ turn.className='turn agent';
+ turn.append(agentHead());
+ const bubble=document.createElement('div');
+ bubble.className='bubble';
+ bubble.textContent='I am ETERNYX. Give me an outcome and I will show you the exact plan, the evidence behind it and every decision it needs before anything runs. I work on this machine only: no web, no files of yours, no accounts, no payments.';
+ turn.append(bubble);
+ holder.replaceChildren(turn);
+}
 function addTurn(role,text){
  const turn=document.createElement('div');
  turn.className='turn '+role;
@@ -416,8 +434,10 @@ function signedInView(){
   $('display-name').value=session.account.displayName;
   $('theme').value=session.account.theme;
   $('accent').value=session.account.accent;
-  applyAppearance(session.account.theme,session.account.accent);
-  showStage('chats');
+ applyAppearance(session.account.theme,session.account.accent);
+ renderGreeting();
+ show('chat-status','Give the agent an outcome. It shows the plan and the evidence before anything runs.');
+ showStage('chats');
 }
 function signedOutView(){
  $('account-gate').hidden=false;
@@ -429,6 +449,7 @@ function signedOutView(){
  attachedNote=null;
  renderAttachments();
  $('chat-log').replaceChildren();
+ renderGreeting();
  show('chat-status','Sign in to give the agent a goal.');
 }
 function showForm(id){
