@@ -91,12 +91,13 @@
        </div>
       </section>
      </div>
-     <div class="composer-dock">
-      <div class="composer-modes" role="group" aria-label="What the message is for">
-       <button type="button" class="mode is-active" id="mode-agent" aria-pressed="true">Agent</button>
-       <button type="button" class="mode" id="mode-ask" aria-pressed="false">Ask</button>
-      </div>
-      <form class="composer" id="chat-form">
+      <div class="composer-dock">
+       <div class="composer-modes" role="group" aria-label="What the message is for">
+        <button type="button" class="mode is-active" id="mode-agent" aria-pressed="true">Agent</button>
+        <button type="button" class="mode" id="mode-ask" aria-pressed="false">Ask</button>
+       </div>
+       <div class="attachments" id="chat-attachments" hidden></div>
+       <form class="composer" id="chat-form">
        <div class="composer-attach">
         <button type="button" id="attach-button" aria-expanded="false" aria-controls="attach-menu" title="Attach" aria-label="Attach">+</button>
         <div class="attach-menu" id="attach-menu" hidden>

@@ -2,7 +2,7 @@ const $=id=>document.getElementById(id);
 const MICRO=1000000;
 const show=(id,v)=>{const node=$(id);if(node)node.textContent=typeof v==='string'?v:JSON.stringify(v,null,2);};
 let session=null,pending=null,busy=false,chatTurns=[],sessionToken=readStoredToken(),agentThread=null;
-let mode='agent',threads=[],turnCount=0;
+let mode='agent',threads=[],turnCount=0,attachedNote=null;
 
 function readStoredToken(){try{return sessionStorage.getItem('eternyx-preview-session');}catch{return null;}}
 function storeToken(token){sessionToken=token;try{if(token)sessionStorage.setItem('eternyx-preview-session',token);else sessionStorage.removeItem('eternyx-preview-session');}catch{}}
@@ -181,8 +181,56 @@ function addCard(turn,heading,rows){
  return card;
 }
 function scrollThread(){
-  const scroller=document.querySelector('.thread-scroll');
-  if(scroller)scroller.scrollTop=scroller.scrollHeight;
+ const scroller=document.querySelector('.thread-scroll');
+ if(scroller)scroller.scrollTop=scroller.scrollHeight;
+}
+
+// A document that travels with a message is drawn as a card inside it, and
+// it is shown in the person's own turn, the way an assistant shows what was
+// attached. The text of the note is sent with the message as well, so what
+// the person sees and what the agent receives are the same thing.
+function addDocCard(turn,note){
+ const card=document.createElement('div');
+ card.className='inline-card doc-card';
+ const title=document.createElement('h3');
+ title.textContent='Attached note';
+ const row=document.createElement('div');
+ row.className='card-row';
+ const strong=document.createElement('strong');
+ strong.textContent=note.title;
+ const span=document.createElement('span');
+ span.textContent=note.body;
+ row.append(strong,span);
+ card.append(title,row);
+ const bubble=turn.querySelector('.bubble');
+ bubble.append(card);
+ return card;
+}
+// The attachment waiting on the composer. It can be taken off again before
+// the message is sent, and nothing is sent until it is.
+function renderAttachments(){
+ const holder=$('chat-attachments');
+ if(!holder)return;
+ holder.replaceChildren();
+ holder.hidden=!attachedNote;
+ if(!attachedNote)return;
+ const card=document.createElement('div');
+ card.className='doc-card';
+ const name=document.createElement('strong');
+ name.textContent=attachedNote.title;
+ const body=document.createElement('span');
+ body.textContent=attachedNote.body;
+ const remove=document.createElement('button');
+ remove.type='button';
+ remove.className='secondary';
+ remove.textContent='Remove';
+ remove.addEventListener('click',()=>{
+  attachedNote=null;
+  renderAttachments();
+  show('attach-status','The note was taken off the message.');
+ });
+ card.append(name,body,remove);
+ holder.append(card);
 }
 
 // ==========================================================================
@@ -364,15 +412,17 @@ function signedInView(){
   showStage('chats');
 }
 function signedOutView(){
-  $('account-gate').hidden=false;
-  $('workspace').hidden=true;
-  $('sign-out').hidden=true;
-  $('account-state').textContent='Not signed in';
-  clearReview();
-  agentThread=null;
-  $('chat-log').replaceChildren();
-  syncStart();
-  show('chat-status','Sign in to give the agent a goal.');
+ $('account-gate').hidden=false;
+ $('workspace').hidden=true;
+ $('sign-out').hidden=true;
+ $('account-state').textContent='Not signed in';
+ clearReview();
+ agentThread=null;
+ attachedNote=null;
+ renderAttachments();
+ $('chat-log').replaceChildren();
+ syncStart();
+ show('chat-status','Sign in to give the agent a goal.');
 }
 function showForm(id){
   $('sign-in-form').hidden=id!=='sign-in';
@@ -492,31 +542,46 @@ $('delete-account').addEventListener('click',async()=>{
 // "Ask" asks the local model a question and shows only its words.
 // ==========================================================================
 $('chat-form').addEventListener('submit',async e=>{
-  e.preventDefault();
-  if(busy||!session?.authenticated)return;
-  const text=$('objective').value.trim();
-  if(!text)return;
-  busy=true;refresh();
-  const turn=addTurn('user',text);
-  turn.dataset.text=text;
-  $('objective').value='';
-  try{
-   if(mode==='agent'){
-    show('chat-status','The agent is planning the goal. Nothing outside the local tools is authorized.');
-    await runAgentGoal(text);
-    show('chat-status','The agent ran the goal. Each verified output is shown with its evidence.');
-   }else{
-    show('chat-status','Generating a local response. No action authorized.');
-    const result=await request('/api/chat',{message:text});
-    if(result.state!=='answered'||result.executed!==false||typeof result.reply!=='string')throw Error('INVALID_CHAT_RESPONSE');
-    addTurn('agent',result.reply);
-    chatTurns=[...chatTurns,{role:'user',text},{role:'assistant',text:result.reply}].slice(-4);
-    if(result.modelQuota){session.modelQuota=result.modelQuota;renderBudget(session);}
-    show('chat-status','Model-generated reply. No tool executed.');
-   }
-   scrollThread();
-  }catch(error){show('chat-status','The message could not be answered: '+error.message);}
-  finally{busy=false;refresh();}
+ e.preventDefault();
+ if(busy||!session?.authenticated)return;
+ const typed=$('objective').value.trim();
+ if(!typed)return;
+ // The note goes with the message: it is drawn in the person's turn and its
+ // text is sent to the model, so the agent is never asked about a document
+ // it was not given.
+ const note=attachedNote;
+ const outgoing=note?(typed+'\n\n[Attached note: '+note.title+']\n'+note.body):typed;
+ // The agent reads a goal of at most two thousand characters. A message and
+ // its note can be longer than that, and the message is refused rather than
+ // quietly cut: a shortened note is not the note the person attached.
+ if(outgoing.length>2000){
+  show('chat-status','That message and its note are '+outgoing.length+' characters. This preview reads 2,000 at most: shorten the note or the message.');
+  return;
+ }
+ busy=true;refresh();
+ const turn=addTurn('user',typed);
+ if(note)addDocCard(turn,note);
+ turn.dataset.text=typed;
+ $('objective').value='';
+ attachedNote=null;
+ renderAttachments();
+ try{
+  if(mode==='agent'){
+   show('chat-status','The agent is planning the goal. Nothing outside the local tools is authorized.');
+   await runAgentGoal(outgoing);
+   show('chat-status','The agent ran the goal. Each verified output is shown with its evidence.');
+  }else{
+   show('chat-status','Generating a local response. No action authorized.');
+   const result=await request('/api/chat',{message:outgoing});
+   if(result.state!=='answered'||result.executed!==false||typeof result.reply!=='string')throw Error('INVALID_CHAT_RESPONSE');
+   addTurn('agent',result.reply);
+   chatTurns=[...chatTurns,{role:'user',text},{role:'assistant',text:result.reply}].slice(-4);
+   if(result.modelQuota){session.modelQuota=result.modelQuota;renderBudget(session);}
+   show('chat-status','Model-generated reply. No tool executed.');
+  }
+  scrollThread();
+ }catch(error){show('chat-status','The message could not be answered: '+error.message);}
+ finally{busy=false;refresh();}
 });
 $('chat-clear').addEventListener('click',()=>{
   if(busy)return;
@@ -559,17 +624,17 @@ $('attach-example').addEventListener('click',()=>{
   $('objective').focus();
 });
 $('attach-note').addEventListener('click',async()=>{
-  $('attach-menu').hidden=true;
-  $('attach-button').setAttribute('aria-expanded','false');
-  if(!session?.memoryEnabled){show('attach-status','Memory is not available in this preview.');return;}
-  try{
-   const result=await request('/api/memory/list',{});
-   if(!result.records.length){show('attach-status','No saved note to attach yet. Save one in Memory first.');return;}
-   const record=result.records[0];
-   $('objective').value=record.title+' — '+record.body;
-   show('attach-status','Attached the note “'+record.title+'”.');
-   $('objective').focus();
-  }catch(error){show('attach-status','Could not read the notes: '+error.message);}
+ $('attach-menu').hidden=true;
+ $('attach-button').setAttribute('aria-expanded','false');
+ if(!session?.memoryEnabled){show('attach-status','Memory is not available in this preview.');return;}
+ try{
+  const result=await request('/api/memory/list',{});
+  if(!result.records.length){show('attach-status','No saved note to attach yet. Save one in Memory first.');return;}
+  const record=result.records[0];
+  attachedNote={title:record.title,body:record.body};
+  renderAttachments();
+  show('attach-status','Attached the note “'+record.title+'”. It travels with the next message.');
+ }catch(error){show('attach-status','Could not read the notes: '+error.message);}
 });
 
 // The thread drawer: the agent's own threads, read back from the server.

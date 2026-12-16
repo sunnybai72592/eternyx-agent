@@ -3793,7 +3793,7 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      const shellCss=readFileSync(join(root,'web','preview.css'),'utf8');
      const shellJs=readFileSync(join(root,'web','preview.js'),'utf8');
      // The rail, the thread, the composer and the modes.
-     for(const marker of ['id="rail-chats"','id="rail-missions"','id="rail-memory"','id="rail-profile"','id="stage-chats"','id="stage-missions"','id="stage-memory"','id="stage-profile"','id="chats-toggle"','id="thread-drawer"','id="thread-list"','id="chat-log"','id="chat-form"','id="objective"','id="chat-send"','id="mode-agent"','id="mode-ask"','id="attach-menu"','id="start"','id="example-chips"']){
+     for(const marker of ['id="rail-chats"','id="rail-missions"','id="rail-memory"','id="rail-profile"','id="stage-chats"','id="stage-missions"','id="stage-memory"','id="stage-profile"','id="chats-toggle"','id="thread-drawer"','id="thread-list"','id="chat-log"','id="chat-form"','id="objective"','id="chat-send"','id="mode-agent"','id="mode-ask"','id="attach-menu"','id="chat-attachments"','id="start"','id="example-chips"']){
       assert.ok(shellHtml.includes(marker),'the preview shell is missing '+marker);
      }
      // The four example goals a first-time visitor can start from.
@@ -3807,6 +3807,9 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      assert.match(shellCss,/\.turn\.user \.bubble/);
      assert.match(shellCss,/\.composer\b/);
      assert.match(shellCss,/\.rail-button\b/);
+     // A document that travels with a message is drawn inside the message.
+     assert.match(shellCss,/\.doc-card\b/);
+     assert.match(shellJs,/function addDocCard\(/);
      assert.match(shellJs,/function showStage\(/);
      assert.match(shellJs,/function runAgentGoal\(/);
      assert.match(shellJs,/function renderApproval\(/);

@@ -203,7 +203,13 @@ person reads one thing at a time.
   threads read back from the server. Opening one shows it again; it does not
   run anything.
 - **The attach menu** offers the two things this preview really has: a saved
-  note of the account's own, and an example goal.
+  note of the account's own, and an example goal. An attached note waits on
+  the composer as a document card, can be taken off again before the message
+  is sent, and is drawn inside the person's turn once it travels. The note's
+  text is sent to the model with the goal, so the agent is never asked about
+  a document it was not given, and a message and its note that together run
+  past the two thousand characters this preview reads are refused rather than
+  quietly shortened.
 - **Missions** holds the reviewed mission path — the manual mission, the plan
   and its exact manifest, the approval, the receipts and the durable ledger of
   every mission the account has executed.
@@ -239,5 +245,8 @@ beyond the per-account scope labels in the local store. The mission history is
 one local SQLite file with no independent trust anchor, so a writer with
 filesystem access can rewrite it; it is per account and not a distributed or
 cross-device record; and it is a record of what this preview did, not a proof
-that a hosted deployment would do the same. Nothing here proves
+that a hosted deployment would do the same. The attachment in the composer is
+a note of the account's own memory read back from the local store — there is
+no upload, no file read from the disk and no document format parsed here. The
+model that reads it is still the local one, and nothing here proves
 production readiness; the release gate still reports `productionReady: false`.

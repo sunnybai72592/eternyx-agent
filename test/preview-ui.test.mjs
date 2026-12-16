@@ -199,25 +199,31 @@ const AGENT_APPROVAL_PLAN=JSON.stringify({
   {id:'s2',kind:'respond',title:'Answer',text:'Deleted.'}
  ]
 });
-function agentRouter(reply){
- return createModelRouter({
-  mode:'local-rehearsal',
-  providers:[{id:'stub',adapter:{generate:async()=>reply},maxActive:1}],
-  routes:{planning:'stub',chat:'stub'},
-  maxCalls:16,maxActive:1,maxInputBytes:262144
- });
-}
-async function startAgentPreview(t,reply){
- const dir=mkdtempSync(join(tmpdir(),'eternyx-preview-agent-ui-'));
- t.after(()=>rmSync(dir,{recursive:true,force:true}));
- const runtime=await startPreviewRuntime({
-  port:0,
-  host:'127.0.0.1',
-  accountsPath:join(dir,'accounts.sqlite'),
-  museThreadsPath:join(dir,'muse-threads.sqlite'),
-  museMemoryPath:join(dir,'muse-memory.sqlite'),
-  modelRouter:agentRouter(reply)
- });
+function agentRouter(reply,seen){
+  return createModelRouter({
+   mode:'local-rehearsal',
+   providers:[{id:'stub',adapter:{generate:async request=>{
+    // The objective the planner was given is kept, so a test can check what
+    // actually reached the model rather than what the page displayed.
+    if(seen)seen.push(request&&typeof request.objective==='string'?request.objective:'');
+    return reply;
+   }},maxActive:1}],
+   routes:{planning:'stub',chat:'stub'},
+   maxCalls:16,maxActive:1,maxInputBytes:262144
+  });
+ }
+async function startAgentPreview(t,reply,{seen=null,memory=false}={}){
+  const dir=mkdtempSync(join(tmpdir(),'eternyx-preview-agent-ui-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const runtime=await startPreviewRuntime({
+   port:0,
+   host:'127.0.0.1',
+   accountsPath:join(dir,'accounts.sqlite'),
+   museThreadsPath:join(dir,'muse-threads.sqlite'),
+   museMemoryPath:join(dir,'muse-memory.sqlite'),
+   memoryPath:memory?join(dir,'memory.sqlite'):null,
+   modelRouter:agentRouter(reply,seen)
+  });
  t.after(()=>runtime.close());
  const page=await launch(runtime.origin+'/');
  t.after(()=>page.close());
@@ -260,5 +266,31 @@ test('a step that needs a decision asks in the conversation and resumes on appro
  await page.evaluate("document.getElementById('agent-approve').click()");
  assert.equal(await page.waitFor("document.getElementById('chat-status').textContent.includes('accepted')"),true);
  assert.equal(await page.waitFor("document.getElementById('chat-log').textContent.includes('Deleted.')"),true);
+});
+
+test('a note attached to a message is drawn in the turn and travels with it',{skip:chrome?false:'Chrome is not installed'},async t=>{
+ const seen=[];
+ const page=await startAgentPreview(t,AGENT_PLAN,{seen,memory:true});
+ // A note is saved in Memory first: the attach menu attaches a note of the
+ // account's own, not a file from somewhere else.
+ await page.evaluate("document.getElementById('rail-memory').click()");
+ await page.evaluate("document.getElementById('memory-title').value='Q3 numbers';document.getElementById('memory-body').value='Revenue was 480 and the rest was 512.';document.getElementById('memory-form').requestSubmit();");
+ assert.equal(await page.waitFor("document.getElementById('memory-list').textContent.includes('Q3 numbers')"),true,'the note is saved');
+ // It is attached from the composer and waits there until the message goes.
+ await page.evaluate("document.getElementById('rail-chats').click()");
+ await page.evaluate("document.getElementById('attach-button').click()");
+ await page.evaluate("document.getElementById('attach-note').click()");
+ assert.equal(await page.waitFor("document.getElementById('chat-attachments').textContent.includes('Q3 numbers')"),true,'the note is on the composer');
+ // The message carries the note, and the note is drawn in the person's turn.
+ await page.evaluate("document.getElementById('objective').value='Compute the sum of 480 and 512.';document.getElementById('chat-form').requestSubmit();");
+ assert.equal(await page.waitFor("document.querySelectorAll('#chat-log .turn.agent').length===1"),true);
+ assert.ok(await page.evaluate("document.querySelector('#chat-log .turn.user .doc-card').textContent.includes('Q3 numbers')"),'the turn shows the document');
+ assert.ok(await page.evaluate("document.querySelector('#chat-log .turn.user .doc-card').textContent.includes('Revenue was 480')"),'the document carries the note');
+ // The agent was given the note as well: it is never asked about a document
+ // it was not shown.
+ assert.ok(seen.some(objective=>objective.includes('Revenue was 480')),'the note travelled with the goal');
+ assert.ok(seen.some(objective=>objective.includes('Compute the sum of 480 and 512.')),'the goal travelled too');
+ // The composer is clear of the note once it has been sent.
+ assert.equal(await page.evaluate("document.getElementById('chat-attachments').hidden"),true);
 });
 

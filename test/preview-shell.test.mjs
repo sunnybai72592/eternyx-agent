@@ -23,7 +23,7 @@ test('the preview is a conversation with a rail of sections',()=>{
 });
 
 test('the conversation has a thread, a drawer of past threads and a composer',()=>{
- for(const marker of ['id="chat-log"','id="chats-toggle"','id="thread-drawer"','id="thread-list"','id="chat-form"','id="objective"','id="chat-send"','id="mode-agent"','id="mode-ask"','id="attach-menu"','id="attach-button"']){
+ for(const marker of ['id="chat-log"','id="chats-toggle"','id="thread-drawer"','id="thread-list"','id="chat-form"','id="objective"','id="chat-send"','id="mode-agent"','id="mode-ask"','id="attach-menu"','id="attach-button"','id="chat-attachments"']){
   assert.ok(html.includes(marker),'the conversation is missing '+marker);
  }
  // The composer is the only place a goal is typed, and it is a pill.
@@ -32,6 +32,10 @@ test('the conversation has a thread, a drawer of past threads and a composer',()
  // A turn is the person on one side and the agent on the other.
  assert.match(css,/\.turn\.user \.bubble/);
  assert.match(css,/\.turn\.agent \.bubble/);
+ // A document that travels with a message is drawn as a card inside it.
+ assert.match(css,/\.doc-card\b/);
+ assert.match(js,/function addDocCard\(/);
+ assert.match(js,/function renderAttachments\(/);
 });
 
 test('every button on the preview does something this preview can do',()=>{
