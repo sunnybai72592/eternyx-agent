@@ -192,9 +192,12 @@ Missions, Memory and Profile — and only one is on screen at a time, so a
 person reads one thing at a time.
 
 - **Chats** is the conversation. The agent's turns are on the left with its
-  mark above them, the person's turns are on the right in the warm tone, and
+  portrait above them, the person's turns are on the right in the warm tone, and
   the plan and the evidence of each run are inline cards inside the turn they
-  belong to rather than a panel somewhere else.
+  belong to rather than a panel somewhere else. The conversation **opens
+  empty**: there is no onboarding card, no numbered steps and no example chips,
+  so the first thing a person sees is the composer and the agent's portrait
+  once it answers.
 - **The composer** is a pill at the bottom. It carries an **Agent** mode, which
   gives the agent a goal and shows the plan, the evidence and the approval
   buttons, and an **Ask** mode, which asks the local model a question and shows
@@ -220,7 +223,10 @@ Some controls a similar product shows are deliberately absent. There is no
 **Call** and no **Invite** here: this preview has no calls and no invitations,
 so a button that opened nothing would be a lie. The microphone is present but
 disabled, and says so on hover, because there is no microphone in this
-preview. The whole surface is served from `web/preview.html`, `web/preview.css`
+preview. The agent's portrait is `web/agent-avatar.png`, served as
+`/agent-avatar.png`; if the image cannot be loaded the page falls back to the
+product's shield mark rather than showing a broken image. The whole surface is
+served from `web/preview.html`, `web/preview.css`
 and `web/preview.js`; the runtime reads them once at startup, so a change to
 them needs a restart of the preview server before it appears.
 

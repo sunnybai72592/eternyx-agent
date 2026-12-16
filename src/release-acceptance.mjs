@@ -3793,11 +3793,19 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      const shellCss=readFileSync(join(root,'web','preview.css'),'utf8');
      const shellJs=readFileSync(join(root,'web','preview.js'),'utf8');
      // The rail, the thread, the composer and the modes.
-     for(const marker of ['id="rail-chats"','id="rail-missions"','id="rail-memory"','id="rail-profile"','id="stage-chats"','id="stage-missions"','id="stage-memory"','id="stage-profile"','id="chats-toggle"','id="thread-drawer"','id="thread-list"','id="chat-log"','id="chat-form"','id="objective"','id="chat-send"','id="mode-agent"','id="mode-ask"','id="attach-menu"','id="chat-attachments"','id="start"','id="example-chips"']){
+     for(const marker of ['id="rail-chats"','id="rail-missions"','id="rail-memory"','id="rail-profile"','id="stage-chats"','id="stage-missions"','id="stage-memory"','id="stage-profile"','id="chats-toggle"','id="thread-drawer"','id="thread-list"','id="chat-log"','id="chat-form"','id="objective"','id="chat-send"','id="mode-agent"','id="mode-ask"','id="attach-menu"','id="chat-attachments"']){
       assert.ok(shellHtml.includes(marker),'the preview shell is missing '+marker);
      }
-     // The four example goals a first-time visitor can start from.
-     assert.equal((shellHtml.match(/class="chip"/g)||[]).length,4);
+     // The onboarding card is gone: the conversation opens empty, the way the
+     // assistant it is modelled on opens.
+     assert.doesNotMatch(shellHtml,/id="start"/);
+     assert.doesNotMatch(shellHtml,/id="example-chips"/);
+     assert.equal((shellHtml.match(/class="chip"/g)||[]).length,0);
+     // The agent wears a portrait, the way the reference does.
+     assert.ok(existsSync(join(root,'web','agent-avatar.png')),'the agent portrait is missing');
+     assert.match(shellJs,/agent-avatar\.png/);
+     assert.match(shellCss,/\.avatar-img\b/);
+     assert.match(readFileSync(join(root,'src','preview-runtime.mjs'),'utf8'),/agent-avatar\.png/);
      // Every control on the shell is one this preview can honour. A "Call"
      // or "Invite" button would open nothing, so neither is offered.
      assert.doesNotMatch(shellHtml,/>\s*(Call|Invite)\s*</);

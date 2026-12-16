@@ -144,13 +144,11 @@ test('a person can sign up, prepare a mission, approve it and read the receipt',
  await page.evaluate("document.getElementById('sign-up-email').value='ui@example.com';document.getElementById('sign-up-password').value='correct horse battery';document.getElementById('sign-up-form').requestSubmit();");
  assert.equal(await page.waitFor("document.getElementById('workspace').hidden===false"),true);
  assert.equal(await page.evaluate("document.getElementById('account-state').textContent.includes('ui@example.com')"),true);
- // The guided start panel is the first thing a new account sees, and an
- // example chip must fill the planner for someone who does not know what to
- // type. It only fills the field; nothing is planned until they ask.
- assert.equal(await page.evaluate("document.getElementById('start').offsetParent!==null"),true);
- assert.equal(await page.evaluate("document.querySelectorAll('#example-chips .chip').length"),4);
- await page.evaluate("document.querySelector('#example-chips .chip').click()");
- assert.equal(await page.evaluate("document.getElementById('objective').value"),'Compute the sum of 480 and 512.');
+ // The conversation opens the way the assistant it is modelled on opens:
+ // empty, with no onboarding card and no example chips to click.
+ assert.equal(await page.evaluate("document.getElementById('start')===null"),true);
+ assert.equal(await page.evaluate("document.querySelectorAll('#example-chips .chip').length"),0);
+ assert.equal(await page.evaluate("document.querySelectorAll('#chat-log .turn').length"),0);
  // The manual mission path needs no model, so the browser leg measures the
  // interface and the review path rather than the model's behaviour.
  await page.evaluate("document.getElementById('manual-form').requestSubmit()");
@@ -236,11 +234,13 @@ await page.waitFor("document.getElementById('show-sign-up')!==null");
 
 test('a goal in the composer becomes an agent turn with its plan and evidence',{skip:chrome?false:'Chrome is not installed'},async t=>{
  const page=await startAgentPreview(t,AGENT_PLAN);
- // The empty state is gone once the conversation starts.
- assert.equal(await page.evaluate("document.getElementById('start').offsetParent!==null"),true);
+ // The conversation starts empty; there is no onboarding card to dismiss.
+ assert.equal(await page.evaluate("document.getElementById('start')===null"),true);
+ assert.equal(await page.evaluate("document.querySelectorAll('#chat-log .turn').length"),0);
  await page.evaluate("document.getElementById('objective').value='Compute the sum of 480 and 512.';document.getElementById('chat-form').requestSubmit();");
  assert.equal(await page.waitFor("document.querySelectorAll('#chat-log .turn.agent').length===1"),true);
- assert.equal(await page.waitFor("document.getElementById('start').hidden"),true);
+ // The agent wears a portrait, the way the reference does.
+ assert.equal(await page.waitFor("(()=>{const i=document.querySelector('#chat-log .turn.agent .avatar-img');return !!i&&i.naturalWidth>0;})()"),true);
  // The person's turn says what they asked, in the warm tone.
  const userText=await page.evaluate("document.querySelector('#chat-log .turn.user .bubble').textContent");
  assert.equal(userText,'Compute the sum of 480 and 512.');

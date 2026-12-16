@@ -87,6 +87,27 @@ turn that asked. The confirmation is still the typed `APPROVE <approvalId>` or
 `DENY <approvalId>` phrase, sent to `/api/muse/approve` and `/api/muse/deny`;
 the buttons in the page only send that phrase for the approval shown in them.
 
+## The look it is modelled on
+
+The conversation column is drawn after the assistant it is modelled on:
+
+- it **opens empty** — there is no onboarding card, no numbered steps and no
+  example chips; the first thing a person sees is the composer;
+- the **agent wears a portrait** (`web/agent-avatar.png`) that overlaps the top
+  edge of its white bubble, with its name in a white pill on that edge;
+- the **person's turn is a warm peach bubble** on the right, and the agent's
+  reply is a white bubble on the left;
+- the composer is a white pill with `+` on the left, the placeholder in the
+  middle and a **disabled** microphone on the right — it is disabled because
+  this preview has no microphone, and a button that cannot do anything is a
+  lie;
+- the reference's **Call** and **Invite** pills are **not** offered, because
+  this preview cannot place a call or invite anyone.
+
+The portrait is a crop of the reference screenshot's own avatar; the served
+route is `/agent-avatar.png`. If it fails to load, the page falls back to the
+product's shield mark rather than showing a broken image.
+
 Earlier threads live in the drawer behind the `≡ Chats` pill, and **Export**
 writes the conversation as it stands to a JSON file in the browser.
 
