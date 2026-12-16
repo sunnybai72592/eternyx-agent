@@ -3806,6 +3806,16 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      assert.match(shellJs,/agent-avatar\.png/);
      assert.match(shellCss,/\.avatar-img\b/);
      assert.match(readFileSync(join(root,'src','preview-runtime.mjs'),'utf8'),/agent-avatar\.png/);
+     // The product wears its own logo: the orbital emblem in the header, the
+     // full lockup on the profile page, and both really served.
+     assert.match(shellHtml,/src="\/eternyx-mark\.png"/);
+     assert.match(shellHtml,/src="\/eternyx-logo\.png"/);
+     assert.match(shellHtml,/rel="icon" href="\/eternyx-icon\.png"/);
+     assert.match(shellCss,/\.brand \.mark img/);
+     for(const logo of ['eternyx-icon.png','eternyx-mark.png','eternyx-logo.png']){
+      assert.ok(existsSync(join(root,'web',logo)),logo+' is missing');
+      assert.match(readFileSync(join(root,'src','preview-runtime.mjs'),'utf8'),new RegExp(logo.replace('.','\\.')));
+     }
      // The agent greets an empty conversation. An empty conversation with
      // nothing in it is a text box, not an assistant.
      assert.match(shellHtml,/id="chat-greeting"/);

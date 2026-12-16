@@ -24,6 +24,23 @@ test('the preview is a conversation with a rail of sections',()=>{
  assert.equal((html.match(/id="example-chips"/g)||[]).length,0);
 });
 
+test('the product wears its own logo',()=>{
+ // The mark in the header is the product's orbital emblem, not a letter in a
+ // coloured square, and the full lockup is on the profile page.
+ assert.match(html,/src="\/eternyx-mark\.png"/);
+ assert.match(html,/src="\/eternyx-logo\.png"/);
+ assert.match(html,/rel="icon" href="\/eternyx-icon\.png"/);
+ assert.doesNotMatch(html,/<span class="mark" aria-hidden="true">E<\/span>/);
+ // The logo is a real asset served by the runtime, not a broken image.
+ const runtimeSource=readFileSync(join(root,'src','preview-runtime.mjs'),'utf8');
+ for(const file of ['eternyx-icon.png','eternyx-mark.png','eternyx-logo.png']){
+  assert.ok(existsSync(join(root,'web',file)),file+' is missing');
+  assert.match(runtimeSource,new RegExp(file.replace('.','\\.')));
+ }
+ assert.match(css,/\.brand \.mark img/);
+ assert.match(css,/\.brand-logo\b/);
+});
+
 test('the agent looks like the assistant it is modelled on',()=>{
  // A round portrait and a name on the top edge of the agent's bubble.
  assert.match(js,/function agentHead\(/);

@@ -36,9 +36,13 @@ const assets=new Map([
  ['/preview.css',['preview.css','text/css; charset=utf-8']],
  ['/style.css',['style.css','text/css; charset=utf-8']],
  ['/presentation.js',['presentation.js','text/javascript; charset=utf-8']],
- // The agent's mark in the conversation, cropped from the Muse reference the
- // surface is modelled on.
- ['/agent-avatar.png',['agent-avatar.png','image/png']],
+  // The agent's mark in the conversation, cropped from the Muse reference the
+  // surface is modelled on.
+  ['/agent-avatar.png',['agent-avatar.png','image/png']],
+  // The product's own logo: the orbital emblem and the full lockup.
+  ['/eternyx-icon.png',['eternyx-icon.png','image/png']],
+  ['/eternyx-mark.png',['eternyx-mark.png','image/png']],
+  ['/eternyx-logo.png',['eternyx-logo.png','image/png']],
 ]);
 
 // The live preview runtime.

@@ -238,6 +238,23 @@ preview waits for that marker instead of clicking a button that would do
 nothing yet, and a page that never sets it is a page that failed to load
 rather than a page that is still busy.
 
+## The logo
+
+The product wears its own mark. The orbital emblem from the product's logo
+sits in the header next to the wordmark, the full lockup — emblem and
+wordmark — is on the profile page, and the emblem on its dark plate is the
+page's icon.
+
+| Asset | Where it is used |
+| --- | --- |
+| `web/eternyx-mark.png` | the emblem in the header |
+| `web/eternyx-logo.png` | the full lockup on the profile page |
+| `web/eternyx-icon.png` | the page icon, and the emblem on a dark plate |
+
+The emblem and the lockup are cropped from the logo file the product
+supplied. The emblem is transparent, so it sits on the header's own
+background in either theme rather than on a plate of its own.
+
 ## What this does not close
 
 This is a preview rehearsal, not a production deployment. The account store is

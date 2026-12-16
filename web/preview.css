@@ -82,11 +82,14 @@ body.muse .muse-topbar{
 }
 body.muse .brand{display:flex;align-items:center;gap:10px;text-decoration:none}
 body.muse .brand .mark{
-  width:34px;height:34px;border-radius:11px;border:0;
-  background:linear-gradient(150deg,color-mix(in srgb,var(--accent) 92%,#fff),color-mix(in srgb,var(--accent) 58%,#141414));
-  color:#fff;font-size:17px;font-weight:800;display:grid;place-items:center;
-  box-shadow:0 6px 16px -8px color-mix(in srgb,var(--accent) 80%,transparent);
+  width:auto;height:36px;border-radius:0;border:0;background:none;box-shadow:none;
+  color:#fff;font-size:17px;font-weight:800;display:grid;place-items:center;overflow:visible;
 }
+/* The mark is the orbital emblem of the product's own logo, not a letter in
+   a coloured square. */
+body.muse .brand .mark img{height:36px;width:auto;display:block}
+/* The full logo, wordmark and all, on the profile page. */
+body.muse .brand-logo{display:block;width:min(420px,100%);margin:0 auto 18px}
 body.muse .brand-text{display:flex;flex-direction:column;line-height:1.15}
 body.muse .brand strong{letter-spacing:.16em;font-size:.86rem}
 body.muse .brand small{letter-spacing:.14em;font-size:.62rem}
