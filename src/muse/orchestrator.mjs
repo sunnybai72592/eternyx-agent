@@ -18,7 +18,10 @@ import { validatePlan, planDigest, MAX_PLAN_STEPS } from './plan.mjs';
 //   * An approval step pauses the thread. Resuming requires an exact, one-use
 //     typed confirmation derived from the plan digest and the step id, and a
 //     waiting thread can be claimed by exactly one resume.
-//   * An unregistered integration ends in `waiting`, never in `done`.
+//   * An integration step runs only when a connector registered that
+//     capability. A write connector must sit immediately after the approval
+//     that was just granted, so a plan cannot reach a side effect on its own
+//     authority. An unregistered capability ends in `waiting`, never `done`.
 //   * Every transition is appended to the hash-chained thread, so the run can
 //     be replayed and re-verified.
 
@@ -44,6 +47,11 @@ function checkExecutor(executor) {
   if (executor === null || typeof executor !== 'object' || typeof executor.execute !== 'function' || typeof executor.catalog !== 'function') deny('INVALID_MUSE_EXECUTOR');
   return executor;
 }
+function checkMemory(memory) {
+  if (memory === null) return null;
+  if (typeof memory !== 'object' || typeof memory.recall !== 'function' || typeof memory.recordEpisode !== 'function') deny('INVALID_MUSE_MEMORY');
+  return memory;
+}
 
 // The approval id binds one decision to one step of one exact plan, so an
 // approval cannot be replayed on a different step or after the plan changed.
@@ -68,15 +76,46 @@ export function expectationFor(objective) {
   });
 }
 
-export function createMuse({ store, gateway, executor, clock = Date.now, maxSteps = MAX_PLAN_STEPS } = {}) {
+export function createMuse({ store, gateway, executor, memory = null, clock = Date.now, maxSteps = MAX_PLAN_STEPS } = {}) {
   const history = checkStore(store);
   const plans = checkGateway(gateway);
   const effects = checkExecutor(executor);
+  const personal = checkMemory(memory);
   if (typeof clock !== 'function') deny('INVALID_MUSE_CONFIG');
   if (!integer(maxSteps, 1, MAX_PLAN_STEPS)) deny('INVALID_MUSE_CONFIG');
 
   function append(scope, threadId, role, kind, body) {
     return history.appendTurn(scope, threadId, { role, kind, body });
+  }
+
+  // What the executor knows about a capability, if anything. A non-connector
+  // executor has no `describeIntegration`, so every integration waits, exactly
+  // as it did before connectors existed.
+  function integrationInfo(capability) {
+    if (typeof effects.describeIntegration !== 'function') return null;
+    try {
+      const info = effects.describeIntegration(capability);
+      return info !== null && typeof info === 'object' ? info : null;
+    } catch {
+      return null;
+    }
+  }
+  function integrationCatalog() {
+    if (typeof effects.integrationCatalog !== 'function') return [];
+    try {
+      const list = effects.integrationCatalog();
+      return Array.isArray(list) ? list : [];
+    } catch {
+      return [];
+    }
+  }
+  // A registered integration is an action, so a run that executes it must still
+  // produce a response. A plan ending in a registered integration is refused
+  // before anything runs; a plan ending in an *unregistered* integration is the
+  // honest `waiting` state and is allowed.
+  function planNeedsResponse(plan) {
+    const last = plan.steps[plan.steps.length - 1];
+    return last.kind === 'integration' && integrationInfo(last.capability) !== null;
   }
 
   // Idempotent intake: the same thread id in the same scope returns the same
@@ -91,15 +130,48 @@ export function createMuse({ store, gateway, executor, clock = Date.now, maxStep
     return Object.freeze({ thread: history.thread(scope, created.threadId), turns: history.turns(scope, created.threadId) });
   }
 
-  function fail(scope, threadId, stepId, code) {
+  // Record what actually happened, from the thread, after a terminal state.
+  // Memory is context for the next plan, never authority for this one, so a
+  // memory write failure is a notice and not a change to the run's outcome.
+  async function recordEpisodeSafe(scope, threadId, { status, outcome }) {
+    if (!personal) return false;
+    try {
+      const thread = history.thread(scope, threadId);
+      const turns = history.turns(scope, threadId);
+      const planTurn = [...turns].reverse().find(turn => turn.kind === 'plan');
+      const tools = [...new Set(turns.filter(turn => turn.kind === 'tool' && typeof turn.body?.tool === 'string').map(turn => turn.body.tool))];
+      await personal.recordEpisode(scope, {
+        threadId,
+        objective: planTurn?.body?.objective ?? thread?.objective ?? 'unknown',
+        outcome: String(outcome).slice(0, 2000),
+        status,
+        tools,
+        digest: planTurn?.body?.digest ?? ''
+      });
+      return true;
+    } catch (e) {
+      try {
+        append(scope, threadId, 'system', 'notice', { reason: 'MEMORY_WRITE_FAILED', code: String(e?.message ?? 'MEMORY_WRITE_FAILED') });
+      } catch {
+        // The run result is already decided; a failing memory write cannot
+        // rewrite it and cannot be allowed to hide it.
+      }
+      return false;
+    }
+  }
+
+  async function fail(scope, threadId, stepId, code) {
     append(scope, threadId, 'system', 'failure', stepId ? { stepId, code } : { code });
     history.setStatus(scope, threadId, 'failed');
-    return Object.freeze({ status: 'failed', threadId, stepId: stepId ?? null, code, thread: history.thread(scope, threadId) });
+    const memoryRecorded = await recordEpisodeSafe(scope, threadId, { status: 'failed', outcome: code });
+    return Object.freeze({ status: 'failed', threadId, stepId: stepId ?? null, code, memoryRecorded, thread: history.thread(scope, threadId) });
   }
 
   // Execute a validated plan from an index. `run` starts at 0; `resume` starts
-  // after the approved step and carries the receipts already earned.
-  async function executeFrom(scope, threadId, plan, digest, startIndex, evidence) {
+  // after the approved step and carries the receipts already earned plus the id
+  // of the approval that was just granted. A write connector is allowed only
+  // when the step immediately before it is that granted approval.
+  async function executeFrom(scope, threadId, plan, digest, startIndex, evidence, grantedApprovalStepId = null) {
     for (let i = startIndex; i < plan.steps.length; i++) {
       const step = plan.steps[i];
       if (step.kind === 'approval') {
@@ -115,22 +187,39 @@ export function createMuse({ store, gateway, executor, clock = Date.now, maxStep
         history.setStatus(scope, threadId, 'waiting');
         return Object.freeze({ status: 'waiting', threadId, reason: 'APPROVAL_REQUIRED', approvalId, stepId: step.id, question: step.question, risk: step.risk, thread: history.thread(scope, threadId) });
       }
-      if (step.kind === 'integration') {
-        append(scope, threadId, 'agent', 'notice', {
-          stepId: step.id,
-          reason: 'INTEGRATION_REQUIRED',
-          capability: step.capability,
-          input: step.input
-        });
-        history.setStatus(scope, threadId, 'waiting');
-        return Object.freeze({ status: 'waiting', threadId, stepId: step.id, capability: step.capability, reason: 'INTEGRATION_REQUIRED', thread: history.thread(scope, threadId) });
-      }
       if (step.kind === 'respond') {
         append(scope, threadId, 'agent', 'outcome', { text: step.text, evidence, digest });
         history.setStatus(scope, threadId, 'done');
-        return Object.freeze({ status: 'done', threadId, text: step.text, evidence: Object.freeze(evidence), thread: history.thread(scope, threadId) });
+        const memoryRecorded = await recordEpisodeSafe(scope, threadId, { status: 'done', outcome: step.text });
+        return Object.freeze({ status: 'done', threadId, text: step.text, evidence: Object.freeze(evidence), memoryRecorded, thread: history.thread(scope, threadId) });
       }
-      // step.kind === 'tool' — validation has already excluded anything else.
+
+      // A tool step and a registered integration step both become an effect.
+      // An integration that no connector registered stops the run honestly.
+      let expected;
+      if (step.kind === 'integration') {
+        const info = integrationInfo(step.capability);
+        if (!info) {
+          append(scope, threadId, 'agent', 'notice', {
+            stepId: step.id,
+            reason: 'INTEGRATION_REQUIRED',
+            capability: step.capability,
+            input: step.input
+          });
+          history.setStatus(scope, threadId, 'waiting');
+          return Object.freeze({ status: 'waiting', threadId, stepId: step.id, capability: step.capability, reason: 'INTEGRATION_REQUIRED', thread: history.thread(scope, threadId) });
+        }
+        const previous = plan.steps[i - 1];
+        const approved = Boolean(previous && previous.kind === 'approval' && previous.id === grantedApprovalStepId);
+        if (info.sideEffect === 'write' && !approved) {
+          return fail(scope, threadId, step.id, 'WRITE_REQUIRES_APPROVAL');
+        }
+        expected = step.capability;
+      } else {
+        // step.kind === 'tool' — validation has already excluded anything else.
+        expected = step.tool;
+      }
+
       let result;
       try {
         result = await effects.execute(scope, step);
@@ -140,16 +229,20 @@ export function createMuse({ store, gateway, executor, clock = Date.now, maxStep
       if (!result || result.status !== 'verified' || !result.receipt) {
         return fail(scope, threadId, step.id, 'RECEIPT_UNVERIFIED');
       }
-      if (result.receipt.taskId !== step.id || result.receipt.tool !== step.tool) {
+      if (result.receipt.taskId !== step.id || result.receipt.tool !== expected) {
         return fail(scope, threadId, step.id, 'RECEIPT_MISMATCH');
       }
+      const provenance = typeof result.receipt.connector === 'string'
+        ? { connector: result.receipt.connector, sideEffect: result.receipt.sideEffect }
+        : {};
       evidence.push(Object.freeze({
         stepId: step.id,
-        tool: step.tool,
+        tool: expected,
         status: 'verified',
-        outputHash: result.receipt.outputHash
+        outputHash: result.receipt.outputHash,
+        ...provenance
       }));
-      append(scope, threadId, 'tool', 'tool', { stepId: step.id, tool: step.tool, status: 'verified', receipt: result.receipt });
+      append(scope, threadId, 'tool', 'tool', { stepId: step.id, tool: expected, status: 'verified', ...provenance, receipt: result.receipt });
     }
 
     // validatePlan guarantees a terminal last step, so this is unreachable for
@@ -170,9 +263,21 @@ export function createMuse({ store, gateway, executor, clock = Date.now, maxStep
     const expectation = expectationFor(thread.objective);
     append(scope, threadId, 'system', 'expectation', expectation);
 
+    // Memory is offered to the planner as context and nothing more. The plan
+    // it returns is still validated, and the executor still decides what runs.
+    let context = { objective: thread.objective, expectation, tools: effects.catalog(), integrations: integrationCatalog() };
+    if (personal) {
+      let recalled;
+      try {
+        recalled = await personal.recall(scope, { objective: thread.objective });
+      } catch (e) {
+        return fail(scope, threadId, null, 'MEMORY_RECALL_FAILED');
+      }
+      context = Object.freeze({ ...context, memory: recalled });
+    }
     let plan;
     try {
-      plan = await plans.propose({ objective: thread.objective, expectation, tools: effects.catalog() });
+      plan = await plans.propose(context);
     } catch (e) {
       return fail(scope, threadId, null, String(e?.message ?? 'PLAN_FAILED'));
     }
@@ -184,6 +289,7 @@ export function createMuse({ store, gateway, executor, clock = Date.now, maxStep
 
     const digest = planDigest(plan);
     append(scope, threadId, 'agent', 'plan', { objective: plan.objective, steps: plan.steps, digest });
+    if (planNeedsResponse(plan)) return fail(scope, threadId, null, 'INTEGRATION_NEEDS_RESPONSE');
     return executeFrom(scope, threadId, plan, digest, 0, []);
   }
 
@@ -219,6 +325,7 @@ export function createMuse({ store, gateway, executor, clock = Date.now, maxStep
     if (digest !== planTurn.body.digest || digest !== notice.body.planDigest) deny('PLAN_TAMPERED');
     const index = plan.steps.findIndex(step => step.id === notice.body.stepId);
     if (index < 0 || plan.steps[index].kind !== 'approval') deny('APPROVAL_NOT_FOUND');
+    if (planNeedsResponse(plan)) return fail(scope, threadId, notice.body.stepId, 'INTEGRATION_NEEDS_RESPONSE');
 
     // One atomic claim: a second concurrent or replayed resume loses here.
     history.transition(scope, threadId, 'waiting', 'running');
@@ -227,10 +334,10 @@ export function createMuse({ store, gateway, executor, clock = Date.now, maxStep
     const evidence = [];
     for (const turn of turns) {
       if (turn.kind === 'tool' && turn.body?.receipt) {
-        evidence.push(Object.freeze({ stepId: turn.body.stepId, tool: turn.body.tool, status: turn.body.status, outputHash: turn.body.receipt.outputHash }));
+        evidence.push(Object.freeze({ stepId: turn.body.stepId, tool: turn.body.tool, status: turn.body.status, outputHash: turn.body.receipt.outputHash, ...(typeof turn.body.connector === 'string' ? { connector: turn.body.connector, sideEffect: turn.body.sideEffect } : {}) }));
       }
     }
-    return executeFrom(scope, threadId, plan, digest, index + 1, evidence);
+    return executeFrom(scope, threadId, plan, digest, index + 1, evidence, notice.body.stepId);
   }
 
   // Refuse a pending step. The confirmation is exactly `DENY <approvalId>`.
@@ -250,7 +357,8 @@ export function createMuse({ store, gateway, executor, clock = Date.now, maxStep
     history.transition(scope, threadId, 'waiting', 'running');
     append(scope, threadId, 'system', 'notice', { reason: 'APPROVAL_DENIED', stepId: notice.body.stepId, approvalId: notice.body.approvalId });
     history.setStatus(scope, threadId, 'failed');
-    return Object.freeze({ status: 'failed', threadId, code: 'APPROVAL_DENIED', stepId: notice.body.stepId, thread: history.thread(scope, threadId) });
+    const memoryRecorded = await recordEpisodeSafe(scope, threadId, { status: 'failed', outcome: 'APPROVAL_DENIED' });
+    return Object.freeze({ status: 'failed', threadId, code: 'APPROVAL_DENIED', stepId: notice.body.stepId, memoryRecorded, thread: history.thread(scope, threadId) });
   }
 
   async function startAndRun(scope, input) {

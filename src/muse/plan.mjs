@@ -28,6 +28,8 @@ const label = v => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v);
 const capability = v => typeof v === 'string' && /^[A-Za-z0-9]+(?:\.[A-Za-z0-9]+){1,4}$/.test(v);
 
 export const STEP_KINDS = Object.freeze(['tool', 'respond', 'integration', 'approval']);
+// `respond` always ends a run cleanly. `integration` may end a run only when the
+// capability is not registered, which the orchestrator renders as `waiting`.
 export const TERMINAL_KINDS = Object.freeze(['respond', 'integration']);
 export const APPROVAL_RISKS = Object.freeze(['low', 'medium', 'high']);
 export const MAX_PLAN_STEPS = 12;
@@ -73,8 +75,13 @@ export function validatePlan(plan, { maxSteps = MAX_PLAN_STEPS } = {}) {
   plan.steps.forEach((step, i) => checkStep(step, i, seen));
   const last = plan.steps[plan.steps.length - 1];
   if (!TERMINAL_KINDS.includes(last.kind)) deny('INVALID_PLAN_TERMINAL');
+  // A `respond` is a final answer, so one before the last step is unreachable.
+  // An `integration` may sit mid-plan as an action step; only its *last-step*
+  // role is terminal (a registered capability executes, an unregistered one
+  // ends the run in `waiting`). The orchestrator decides which by asking the
+  // executor; validation cannot know what the operator registered.
   for (const step of plan.steps.slice(0, -1)) {
-    if (TERMINAL_KINDS.includes(step.kind)) deny('UNREACHABLE_PLAN_STEP');
+    if (step.kind === 'respond') deny('UNREACHABLE_PLAN_STEP');
   }
   return structuredClone(plan);
 }

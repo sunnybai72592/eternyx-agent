@@ -49,8 +49,10 @@ import {openAuditExporter} from './audit-export.mjs';
 import {runNetworkPartitionDrill} from './network-partition-drill.mjs';
 import {runMandatePartitionDrill} from './mandate-partition-drill.mjs';
 import {openThreadStore} from './muse/thread-store.mjs';
-import {scriptedGateway,createModelGateway} from './muse/model-gateway.mjs';
+import {scriptedGateway,createModelGateway,functionGateway} from './muse/model-gateway.mjs';
 import {createLocalToolExecutor} from './muse/executor.mjs';
+import {defineConnector,createConnectorRegistry,verifyConnectorReceipt} from './muse/connectors.mjs';
+import {openMuseMemory} from './muse/memory.mjs';
 import {createMuse} from './muse/orchestrator.mjs';
 import {runHostedSuite} from './hosted-suite-drill.mjs';
 import {runHostedPoolDrill} from './hosted-pool-drill.mjs';
@@ -4008,11 +4010,19 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      // validated before any step runs, a tool the executor does not register
      // fails the thread rather than being skipped, and an approval step resumes
      // only on the exact typed confirmation derived from the plan and the step.
-     // The thread is hash-chained and re-verified after the run.
+     // The thread is hash-chained and re-verified after the run. A scoped
+     // profile is offered to the planner as context, the completed run is
+     // recorded as an episode, and the next recall can see it. Operator-
+     // registered connectors run read capabilities and record a structurally
+     // verifiable receipt, refuse a write that is not immediately after its
+     // granted approval, run that write once approved, and still leave an
+     // unregistered capability in `waiting`.
      //
-     // It is honest that the planner here is a pinned script, not a model, and
-     // that no connector or network call exists yet. The model and connector
-     // seams are the next slices, and the gate does not claim them.
+     // It is honest that the planner here is a pinned script, not a model, that
+     // connector handlers in this slice perform no network call, and that no
+     // provider adapter exists yet. The model adapter, network transport,
+     // proactive triggers and console are the next slices, and the gate does
+     // not claim them.
      {
       let t=start();
       const museDoc=readFileSync(join(root,'docs','muse-architecture.md'),'utf8');
@@ -4064,6 +4074,73 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
        assert.equal(approved.evidence.length,1);
        assert.equal(store.verify(scope,'gate-approval').ok,true);
        await assert.rejects(()=>muse.resume(scope,'gate-approval',{approvalId:paused.approvalId,confirmation:'APPROVE '+paused.approvalId}),/THREAD_NOT_WAITING/);
+       const memory=openMuseMemory(join(museDir,'memory.sqlite'));
+       try{
+        memory.setProfile(scope,{key:'timezone',value:'Asia/Kolkata',source:'operator'});
+        let planningContext=null;
+        const memoryMuse=createMuse({store,gateway:createModelGateway({adapter:functionGateway(request=>{planningContext=request;return donePlan;},{name:'context-capture'})}),executor:createLocalToolExecutor(),memory});
+        const remembered=await memoryMuse.startAndRun(scope,{threadId:'gate-memory',title:'Measure',objective:'measure "red blue"'});
+        assert.equal(remembered.status,'done');
+        assert.equal(remembered.memoryRecorded,true);
+        assert.equal(planningContext.memory.profile[0].key,'timezone');
+        assert.equal(memory.episodes(scope).length,1);
+        assert.equal(memory.episodes(scope)[0].objective,'measure "red blue"');
+        const recalled=memory.recall(scope,{objective:'measure "red blue"'});
+        assert.ok(recalled.episodes.length>=1);
+        assert.equal(memory.verify(scope).ok,true);
+        }finally{memory.close();}
+        // Connectors are operator-registered, not plan-registered. A read
+        // capability runs and leaves a structurally verifiable receipt; the
+        // same write without the adjacent granted approval is refused before
+        // the handler runs; the approved write runs; an unregistered capability
+        // still ends in the honest `waiting` state.
+        const connectors=createConnectorRegistry({connectors:[defineConnector({
+         id:'calendar',title:'Calendar',capabilities:[
+          {name:'calendar.list',sideEffect:'read',description:'List events.',scopes:['calendar:read']},
+          {name:'calendar.create',sideEffect:'write',description:'Create an event.',scopes:['calendar:write']}
+         ],
+         handler:(_scope,{capability,input})=>capability==='calendar.list'?{events:1,echo:input}:{created:true,at:input.at}
+        })]});
+        const connectorExecutor=createLocalToolExecutor({connectors});
+        const readPlan={objective:'list events',steps:[
+         {id:'step-1',kind:'integration',title:'List events',capability:'calendar.list',input:{from:'today'}},
+         {id:'step-2',kind:'respond',title:'Report',text:'Listed the events.'}
+        ]};
+        const writeNoApprovalPlan={objective:'create event',steps:[
+         {id:'step-1',kind:'integration',title:'Create event',capability:'calendar.create',input:{at:'noon'}},
+         {id:'step-2',kind:'respond',title:'Report',text:'Created it.'}
+        ]};
+        const writeApprovedPlan={objective:'create event',steps:[
+         {id:'step-1',kind:'approval',title:'Confirm create',question:'Create the event?',risk:'high'},
+         {id:'step-2',kind:'integration',title:'Create event',capability:'calendar.create',input:{at:'noon'}},
+         {id:'step-3',kind:'respond',title:'Report',text:'Created it.'}
+        ]};
+        const unregisteredPlan={objective:'send mail',steps:[
+         {id:'step-1',kind:'integration',title:'Send mail',capability:'mail.send',input:{to:'ops'}},
+         {id:'step-2',kind:'respond',title:'Report',text:'Sent.'}
+        ]};
+        const connectorMuse=createMuse({store,gateway:createModelGateway({adapter:scriptedGateway([readPlan,writeNoApprovalPlan,writeApprovedPlan,unregisteredPlan])}),executor:connectorExecutor});
+        const readRun=await connectorMuse.startAndRun(scope,{threadId:'gate-conn-read',title:'List',objective:'list events'});
+        assert.equal(readRun.status,'done');
+        assert.equal(readRun.evidence[0].connector,'calendar');
+        assert.equal(readRun.evidence[0].sideEffect,'read');
+        const readReceipt=store.turns(scope,'gate-conn-read').find(turn=>turn.kind==='tool').body.receipt;
+        assert.equal(verifyConnectorReceipt(readReceipt),true);
+        assert.equal(store.verify(scope,'gate-conn-read').ok,true);
+        const writeBlocked=await connectorMuse.startAndRun(scope,{threadId:'gate-conn-write-blocked',title:'Create',objective:'create event'});
+        assert.equal(writeBlocked.status,'failed');
+        assert.equal(writeBlocked.code,'WRITE_REQUIRES_APPROVAL');
+        assert.equal(store.turns(scope,'gate-conn-write-blocked').some(turn=>turn.kind==='tool'),false);
+        const writePaused=await connectorMuse.startAndRun(scope,{threadId:'gate-conn-write',title:'Create',objective:'create event'});
+        assert.equal(writePaused.status,'waiting');
+        assert.equal(writePaused.reason,'APPROVAL_REQUIRED');
+        const writeDone=await connectorMuse.resume(scope,'gate-conn-write',{approvalId:writePaused.approvalId,confirmation:'APPROVE '+writePaused.approvalId});
+        assert.equal(writeDone.status,'done');
+        assert.equal(writeDone.evidence[0].sideEffect,'write');
+        assert.equal(store.verify(scope,'gate-conn-write').ok,true);
+        const unregistered=await connectorMuse.startAndRun(scope,{threadId:'gate-conn-unregistered',title:'Mail',objective:'send mail'});
+        assert.equal(unregistered.status,'waiting');
+        assert.equal(unregistered.capability,'mail.send');
       }finally{store.close();rmSync(museDir,{recursive:true,force:true});}
       pass('a-muse-class-goal-runs-to-a-verified-outcome-or-an-honest-wait',t);
      }

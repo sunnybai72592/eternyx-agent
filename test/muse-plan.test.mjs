@@ -45,6 +45,17 @@ test('an approval step can sit before the terminal step', () => {
   assert.deepEqual(validatePlan(plan), plan);
 });
 
+test('an integration may sit before the terminal response', () => {
+  const integration = { id: 'step-1', kind: 'integration', title: 'List', capability: 'calendar.list', input: {} };
+  const plan = { objective: 'x', steps: [integration, respond] };
+  assert.deepEqual(validatePlan(plan), plan);
+});
+
+test('a response before a trailing integration is unreachable', () => {
+  const integration = { id: 'step-3', kind: 'integration', title: 'List', capability: 'calendar.list', input: {} };
+  assert.throws(() => validatePlan({ objective: 'x', steps: [respond, integration] }), /UNREACHABLE_PLAN_STEP/);
+});
+
 test('a plan cannot end in an approval', () => {
   assert.throws(() => validatePlan({ objective: 'x', steps: [tool, { ...approval, id: 'step-2' }] }), /INVALID_PLAN_TERMINAL/);
 });

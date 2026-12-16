@@ -1990,10 +1990,13 @@ and no proof that a restore requested during an incident would succeed.
 `src/muse/` is a product-shaped loop on the existing spine: a goal becomes a
 durable, scope-bound thread; the expectation contract is written before the
 plan; the plan is validated against a closed schema and digested; the executor
-runs only registered tools and returns a receipt; an approval step pauses the
-thread until the exact `APPROVE <approvalId>` is supplied; and an unregistered
-integration ends in `waiting` rather than `done`. The thread is hash-chained and
-`verify()` recomputes it from the stored bodies. See
+runs only registered tools and registered connector capabilities and returns a
+receipt; an approval step pauses the thread until the exact `APPROVE <approvalId>`
+is supplied; and an unregistered integration ends in `waiting` rather than
+`done`. Connectors are operator manifests (capability, side-effect class,
+scopes, handler) built by the process, not by a plan; a `write` capability runs
+only immediately after the approval that was just granted. The thread is
+hash-chained and `verify()` recomputes it from the stored bodies. See
 `docs/muse-architecture.md`.
 
 The release gate records it as
@@ -2002,11 +2005,24 @@ done thread ends `done` with one verified receipt and a valid chain; a waiting
 thread names `calendar.create`; a plan naming `fs.read` fails with `TOOL_DENIED`
 and never records a tool turn; an approval thread pauses, refuses a wrong
 confirmation with `INVALID_CONFIRMATION`, resumes to `done` on the exact
-confirmation, and refuses the replay with `THREAD_NOT_WAITING`. `modelCalls: 0`,
-`networkCalls: 0`, `connectors: 0`.
+confirmation, and refuses the replay with `THREAD_NOT_WAITING`. A scoped profile
+is offered to the planner as `request.memory.profile`, the completed run is
+recorded as a hash-chained episode, recall finds that episode on the next query,
+and `verify()` recomputes the episode chain. A registered `calendar.list` read
+capability runs to `done` with a receipt whose `connector` and `sideEffect` are
+recorded and whose output re-hashes with `verifyConnectorReceipt`; the same
+`calendar.create` write without the adjacent approval fails with
+`WRITE_REQUIRES_APPROVAL` before the handler runs and records no tool turn; the
+write runs once its approval is granted and the chain still verifies; and an
+unregistered `mail.send` capability ends in `waiting`. `modelCalls: 0`,
+`networkCalls: 0`, `networkConnectors: 0`.
 
 What this does not close: the planner is a pinned script and not a model; no
-connector or network call exists; approvals are an in-process API with no
-separate approver identity or delivery channel; the thread store is one
-plaintext SQLite file on loopback; and the expectation contract is generic, not
+connector handler reaches the network and no credential or scope is requested —
+`scopes` are recorded metadata for a future transport, and a handler is trusted
+operator code this process cannot sandbox; approvals are an in-process API with
+no separate approver identity or delivery channel; memory recall is lexical and
+deterministic, profile facts are edited in place and not hash-chained, and
+episodes are bounded rather than pruned; the thread and memory stores are
+plaintext SQLite files on loopback; and the expectation contract is generic, not
 derived per goal by a planner.
