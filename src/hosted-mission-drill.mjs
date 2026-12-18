@@ -39,13 +39,12 @@ import { join } from 'node:path';
 import { root, resolveHostedEnvironment } from './hosted-connection.mjs';
 import { connectPostgres, redactPostgresUrl } from './postgres-client.mjs';
 import { createHostedThreadStore, MISSION_SCHEMA } from './muse/hosted-thread-store.mjs';
+import { finalizeDrillReport, runVerifiedCleanup } from './hosted-drill-cleanup.mjs';
 import { createMuse } from './muse/orchestrator.mjs';
 import { createModelGateway, scriptedGateway } from './muse/model-gateway.mjs';
 import { createLocalToolExecutor } from './muse/executor.mjs';
 
 const CANDIDATE = 'db/mission-candidate.sql';
-
-const scope = { actor: 'mission-drill', tenant: 'drill' };
 
 const TOOL_STEP = { id: 'step-1', kind: 'tool', title: 'Measure', tool: 'text.stats', input: { text: 'red blue' } };
 const APPROVAL_STEP = { id: 'step-2', kind: 'approval', title: 'Confirm the measure', question: 'Run the measure?', risk: 'low' };
@@ -76,6 +75,9 @@ export async function runHostedMissionDrill({
   if (!transport.encrypted) throw Error('TLS_REQUIRED');
   const threadId = 'mission-' + suffix;
   const missionId = threadId;
+  // The scope names this drill and this drill only, so the cleanup deletes
+  // exactly its own rows and never another drill's.
+  const scope = { actor: 'mission-drill-' + suffix, tenant: 'drill-' + suffix };
   const report = {
     status: 'failed',
     target,
@@ -90,6 +92,9 @@ export async function runHostedMissionDrill({
     audit: { recorded: false, replayRecordedAgain: false, entriesOnHostB: 0, chainVerifiedOnHostB: false },
     replay: { approvalRefused: false, chargeRefused: false, auditRefused: false },
     cleanup: 'not-attempted',
+    cleanupVerified: false,
+    cleanupDetail: null,
+    workCompleted: false,
     hostedVerified: false,
     externalActions: false,
     reasons: [],
@@ -107,6 +112,7 @@ export async function runHostedMissionDrill({
   let storeA = null;
   let storeB = null;
   let createdSchema = false;
+  let cleanup = { status: 'failed', verified: false, reasons: ['CLEANUP_NOT_REACHED'], detail: null };
   try {
     clientA = await connectPostgres({ url: databaseUrl, ca: transport.sslrootcert, applicationName: applicationName + '-host-a' });
     report.externalActions = true;
@@ -221,9 +227,7 @@ export async function runHostedMissionDrill({
     );
     report.replay.approvalRefused = true;
 
-    report.cleanup = 'complete';
-    report.hostedVerified = true;
-    report.status = 'passed';
+    report.workCompleted = true;
   } catch (error) {
     report.reasons.push(failure(error));
   } finally {
@@ -234,20 +238,29 @@ export async function runHostedMissionDrill({
     // whichever connection is still open, because the host that created the
     // schema may already be gone.
     const live = clientB || clientA;
-    try {
-      if (live) {
-        await live.query(
-          'delete from ' + MISSION_SCHEMA + '.missions where actor=$1 and tenant=$2',
-          [scope.actor, scope.tenant]
-        );
-        if (createdSchema) await live.execute('drop schema if exists ' + MISSION_SCHEMA + ' cascade;');
-        report.cleanup = 'complete';
-      }
-    } catch {}
+    cleanup = await runVerifiedCleanup(live, {
+      deletes: [{
+        label: 'missions',
+        sql: 'delete from ' + MISSION_SCHEMA + '.missions where actor=$1 and tenant=$2',
+        parameters: [scope.actor, scope.tenant]
+      }],
+      // The read-back is independent of the delete: the rows are counted
+      // again, and a delete that silently did nothing must not pass.
+      verifications: [{
+        label: 'missions',
+        sql: 'select count(*)::int as count from ' + MISSION_SCHEMA + '.missions where actor=$1 and tenant=$2',
+        parameters: [scope.actor, scope.tenant]
+      }],
+      drops: createdSchema ? [MISSION_SCHEMA] : []
+    });
+    report.cleanupDetail = cleanup.detail;
     try { if (storeB) await storeB.close(); } catch {}
     try { if (storeA) await storeA.close(); } catch {}
     try { if (clientB) await clientB.close(); } catch {}
     try { if (clientA) await clientA.close(); } catch {}
   }
+  // The verdict is calculated after the cleanup has run, so a cleanup that
+  // failed can never be reported as a pass.
+  finalizeDrillReport(report, cleanup);
   return report;
 }

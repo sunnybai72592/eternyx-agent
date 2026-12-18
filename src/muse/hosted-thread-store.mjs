@@ -307,34 +307,44 @@ export function createHostedThreadStore({ client, clock = Date.now } = {}) {
     // A charge against the mission. The key is the caller's, and the unique
     // constraint on it is what makes a replay charge the mission once: the
     // second call returns the first charge instead of adding one.
-    async charge(scope, missionId, { key, micro, tool } = {}) {
+    //
+    // The write happens inside a transaction, and the caller may hand in an
+    // `interrupt` that is called after the insert and before the commit. That
+    // is the only way to ask the database the question "what happens if the
+    // host dies between the write and the commit", and the answer has to be
+    // asked of the database rather than of a mock: the rollback is the
+    // database's, not the test's.
+    async charge(scope, missionId, { key, micro, tool, interrupt } = {}) {
       if (!scopeOK(scope)) deny('INVALID_THREAD_SCOPE');
       if (!label(missionId)) deny('INVALID_MISSION_ID');
       if (typeof key !== 'string' || key.length === 0 || key.length > 128) deny('INVALID_CHARGE_KEY');
       if (typeof tool !== 'string' || tool.length === 0 || tool.length > 128) deny('INVALID_CHARGE_TOOL');
       if (!Number.isSafeInteger(micro) || micro < 0) deny('INVALID_CHARGE_AMOUNT');
       const at = clock();
-      const inserted = await query(
-        'insert into ' + MISSION_TABLES.charges +
-        ' (actor,tenant,mission_id,charge_key,tool,micro,at_ms)' +
-        ' values ($1,$2,$3,$4,$5,$6,$7)' +
-        ' on conflict (actor,tenant,mission_id,charge_key) do nothing returning id,micro',
-        [scope.actor, scope.tenant, missionId, key, tool, micro, at]
-      );
-      if (inserted.rows.length) {
-        return Object.freeze({ charged: true, missionId, key, micro, tool });
-      }
-      const existing = await query(
-        'select * from ' + MISSION_TABLES.charges + ' where actor=$1 and tenant=$2 and mission_id=$3 and charge_key=$4',
-        [scope.actor, scope.tenant, missionId, key]
-      );
-      if (!existing.rows.length) deny('CHARGE_LOST');
-      return Object.freeze({
-        charged: false,
-        missionId,
-        key,
-        micro: Number(existing.rows[0].micro),
-        tool: existing.rows[0].tool
+      return inTransaction(async tx => {
+        const inserted = await tx.query(
+          'insert into ' + MISSION_TABLES.charges +
+          ' (actor,tenant,mission_id,charge_key,tool,micro,at_ms)' +
+          ' values ($1,$2,$3,$4,$5,$6,$7)' +
+          ' on conflict (actor,tenant,mission_id,charge_key) do nothing returning id,micro',
+          [scope.actor, scope.tenant, missionId, key, tool, micro, at]
+        );
+        if (typeof interrupt === 'function') await interrupt({ inserted: inserted.rows.length });
+        if (inserted.rows.length) {
+          return Object.freeze({ charged: true, missionId, key, micro, tool });
+        }
+        const existing = await tx.query(
+          'select * from ' + MISSION_TABLES.charges + ' where actor=$1 and tenant=$2 and mission_id=$3 and charge_key=$4',
+          [scope.actor, scope.tenant, missionId, key]
+        );
+        if (!existing.rows.length) deny('CHARGE_LOST');
+        return Object.freeze({
+          charged: false,
+          missionId,
+          key,
+          micro: Number(existing.rows[0].micro),
+          tool: existing.rows[0].tool
+        });
       });
     },
 
@@ -360,7 +370,11 @@ export function createHostedThreadStore({ client, clock = Date.now } = {}) {
 
     // An audit entry, with its own chain. The idempotency key is what keeps a
     // replayed decision from being recorded twice.
-    async audit(scope, missionId, { event, data, key } = {}) {
+    //
+    // As with the charge, the caller may hand in an `interrupt` that is
+    // called after the insert and before the commit, so the drill can ask the
+    // database what a host that dies mid-audit leaves behind.
+    async audit(scope, missionId, { event, data, key, interrupt } = {}) {
       if (!scopeOK(scope)) deny('INVALID_THREAD_SCOPE');
       if (!label(missionId)) deny('INVALID_MISSION_ID');
       if (typeof event !== 'string' || event.length === 0 || event.length > 64) deny('INVALID_AUDIT_EVENT');
@@ -398,6 +412,7 @@ export function createHostedThreadStore({ client, clock = Date.now } = {}) {
           ' on conflict (actor,tenant,mission_id,idem_key) do nothing returning seq,hash',
           [scope.actor, scope.tenant, missionId, seq, event, key, dataText, hash, prevHash, at]
         );
+        if (typeof interrupt === 'function') await interrupt({ inserted: inserted.rows.length });
         if (!inserted.rows.length) deny('AUDIT_CONFLICT');
         return Object.freeze({ recorded: true, duplicate: false, missionId, key, seq, hash });
       });

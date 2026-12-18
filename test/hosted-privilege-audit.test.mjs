@@ -40,6 +40,7 @@ const hardeningCandidate = readFileSync(join(root, 'db', 'privilege-hardening-ca
 const identityCandidate = readFileSync(join(root, 'db', 'identity-candidate.sql'), 'utf8');
 const missionCandidate = readFileSync(join(root, 'db', 'mission-candidate.sql'), 'utf8');
 const drillSource = readFileSync(join(root, 'src', 'hosted-privilege-drill.mjs'), 'utf8');
+const cleanupSource = readFileSync(join(root, 'src', 'hosted-drill-cleanup.mjs'), 'utf8');
 
 // A client that records what it was asked and answers what the test says.
 function recordingClient(answers = {}) {
@@ -190,6 +191,11 @@ test('the drill separates a new schema from a legacy one and checks isolation', 
 
 test('the drill cleans up only the schemas it created', () => {
   assert.ok(drillSource.includes('createdSchemas'));
-  assert.ok(drillSource.includes('drop schema if exists'));
+  // The drop itself lives in the shared cleanup helper, which drops only the
+  // schemas it is handed and reads their absence back.
+  assert.ok(cleanupSource.includes('drop schema if exists'));
+  assert.ok(cleanupSource.includes('pg_namespace'));
+  // The drill hands the helper only the schemas it created.
+  assert.ok(drillSource.includes('drops: createdSchemas'));
   assert.ok(!drillSource.includes('drop schema if exists eternyx_agent_lease'));
 });

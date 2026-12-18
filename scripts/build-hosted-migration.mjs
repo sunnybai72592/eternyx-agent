@@ -12,7 +12,8 @@ const sources=Object.freeze([
   {file:'20260106000700_agent_privilege_hardening.sql',source:'db/privilege-hardening-candidate.sql',schema:null,
    rollbackSql:'-- Manual rollback for 20260106000700_agent_privilege_hardening.sql. This migration created nothing:\n' +
      '-- it only revoked privileges. There is no object to drop, and putting the revoked\n' +
-     '-- privileges back is an operator decision about a database this migration did not create.\n'}
+     '-- privileges back is an operator decision about a database this migration did not create.\n'},
+  {file:'20260106000800_agent_execution.sql',source:'db/execution-candidate.sql',schema:'eternyx_agent_execution'}
 ]);
 export function migrationDirectory(){return join(root,'supabase','migrations');}
 export function rollbackDirectory(){return join(root,'supabase','rollback');}

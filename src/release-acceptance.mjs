@@ -62,6 +62,7 @@ import {createMuse} from './muse/orchestrator.mjs';
 import {runHostedIdentityDrill} from './hosted-identity-drill.mjs';
 import {runHostedMissionDrill} from './hosted-mission-drill.mjs';
 import {runHostedPrivilegeDrill} from './hosted-privilege-drill.mjs';
+import {runHostedRecoveryDrill} from './hosted-recovery-drill.mjs';
 import {readOperatorEnvironment} from './operator-environment.mjs';
 import {runHostedSuite} from './hosted-suite-drill.mjs';
 import {runHostedPoolDrill} from './hosted-pool-drill.mjs';
@@ -1402,7 +1403,7 @@ export async function acceptLocalRelease(){
      // safe to point at a real instance: the plan is complete, and the
      // boundaries are refused rather than crossed.
      const plan=migrationPlan('rehearsal');
-     assert.equal(plan.migrations.length,7);
+     assert.equal(plan.migrations.length,8);
      assert.ok(plan.verify.includes('db/hosted-tenant-acceptance.sql'));
      assert.ok(plan.verify.includes('db/hosted-lease-acceptance.sql'));
      assert.ok(plan.verify.includes('db/supervised-acceptance.sql'));
@@ -1413,6 +1414,8 @@ export async function acceptLocalRelease(){
      // The forward hardening for a database migrated before the revocations
      // existed is a hosted migration like the others.
      assert.ok(plan.migrations.some(m=>m.includes('20260106000700_agent_privilege_hardening')));
+     // The execution plane is a hosted migration like the others.
+     assert.ok(plan.migrations.some(m=>m.includes('20260106000800_agent_execution')));
      // The canonical project is never given the disposable platform stand-in,
      // and the stand-in is never applied to the canonical host.
      assert.throws(()=>applyHostedMigrations({target:'supabase',url:'postgresql://u:p@db.example.test:5432/agent',confirm:CONFIRMATIONS.supabase}),/CANONICAL_TARGET_REQUIRED/);
@@ -4083,6 +4086,79 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       assert.equal(drill.isolation.credentialIsolation,true);
       assert.equal(drill.cleanup,'complete');
       pass('the-agent-schemas-are-hardened-and-isolated',t);
+     }
+    }
+    // The recovery drill.
+    //
+    // This leg proves that a mission survives the death of the host that was
+    // running it, and that a second, independent operating-system process
+    // finishes it from the database alone — and that the action, the charge,
+    // the receipt and the audit entry happen exactly once. It does not set
+    // `hostedDatabaseVerified`: that flag's evidence is the hosted suite, and
+    // a drill of another subsystem is not that suite.
+    {
+     let t=start();
+     const recoverySource=readFileSync(join(root,'src','muse','recovery-host.mjs'),'utf8');
+     assert.match(recoverySource,/What this does not close/);
+     const recoveryDoc=readFileSync(join(root,'docs','hosted-recovery.md'),'utf8');
+     assert.match(recoveryDoc,/What this does not close/);
+     // The execution plane is a reviewed candidate with its revocations.
+     const executionCandidate=readFileSync(join(root,'db','execution-candidate.sql'),'utf8');
+     assert.match(executionCandidate,/REVOKE ALL ON SCHEMA eternyx_agent_execution FROM PUBLIC/);
+     assert.match(executionCandidate,/REVOKE ALL ON ALL TABLES IN SCHEMA eternyx_agent_execution FROM PUBLIC/);
+     assert.match(executionCandidate,/What this does not close/);
+     // The credential never reaches a command line.
+     assert.ok(!recoverySource.includes("url: { type: 'string' }"));
+     const operatorEnv=readOperatorEnvironment();
+     const databaseUrl=process.env.DATABASE_URL||operatorEnv.DATABASE_URL||null;
+     if(databaseUrl===null){
+      checks.push({id:'a-mission-survives-the-death-of-its-host-and-is-finished-by-another',state:'skipped',reason:'NO_HOSTED_CONNECTION'});
+     }else{
+      const drill=await runHostedRecoveryDrill({databaseUrl,target:'rehearsal'});
+      assert.equal(drill.status,'passed',JSON.stringify(drill.reasons));
+      assert.equal(drill.hostedVerified,true);
+      // Every boundary was crossed by a real process that was really killed.
+      for(const boundary of ['waiting_for_approval','after_approval_claim','after_approval_persisted','after_effect_before_receipt','during_charge','during_audit','after_effect_unkeyed']){
+       const crossed=drill.boundaries[boundary];
+       assert.ok(crossed,'the boundary '+boundary+' was not crossed');
+       assert.equal(crossed.terminated.alive,false);
+      }
+      // The recovery found the mission, and knew what it was looking at.
+      assert.equal(drill.recovery.planIntegrity,true);
+      assert.equal(drill.recovery.accountOwned,true);
+      assert.equal(drill.recovery.pendingApproval,true);
+      // One action, one charge, one receipt, one audit entry — after every
+      // boundary that is supposed to end in a finished mission.
+      for(const boundary of ['waiting_for_approval','after_approval_claim','after_approval_persisted','after_effect_before_receipt','during_charge','during_audit']){
+       const after=drill.boundaries[boundary].after;
+       assert.equal(after.state,'completed');
+       assert.equal(after.effects,1);
+       assert.equal(after.charges,1);
+       assert.equal(after.audits,1);
+       assert.equal(after.receipts,1);
+      }
+      // An action that cannot be read back is not repeated: the mission waits
+      // for a person instead.
+      assert.equal(drill.boundaries.after_effect_unkeyed.after.state,'reconciliation_required');
+      assert.equal(drill.boundaries.after_effect_unkeyed.after.effects,1);
+      assert.equal(drill.boundaries.after_effect_unkeyed.after.charges,0);
+      // Two workers, one mission: one of them does the work.
+      assert.equal(drill.race.completed,1);
+      assert.equal(drill.race.claimRefused,1);
+      assert.equal(drill.race.effects,1);
+      assert.equal(drill.race.charges,1);
+      // The isolation around the recovery.
+      assert.equal(drill.isolation.tenant.error,'EXECUTION_NOT_FOUND');
+      assert.equal(drill.isolation.account.error,'ACCOUNT_MISMATCH');
+      assert.equal(drill.isolation.revoked.error,'ACCESS_REVOKED');
+      assert.equal(drill.isolation.cancelled.error,'MISSION_CANCELLED');
+      // And a database that dies underneath a working host.
+      assert.ok(drill.interruption.workingHostError);
+      assert.equal(drill.interruption.finisherCompleted,true);
+      assert.equal(drill.interruption.after.effects,1);
+      assert.equal(drill.interruption.after.charges,1);
+      assert.equal(drill.cleanup,'complete');
+      pass('a-mission-survives-the-death-of-its-host-and-is-finished-by-another',t);
      }
     }
     // The hosted provider path.
