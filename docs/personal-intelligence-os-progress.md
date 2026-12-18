@@ -295,6 +295,28 @@ entries.
   after the migration, and proves tenant, account and credential isolation.
   The release leg is `the-agent-schemas-are-hardened-and-isolated`. See
   `docs/privilege-hardening.md`. P3 stays **open**.
+- The third slice of P3 is done: a mission now **survives the death of its
+  host**. The execution plane (`src/muse/hosted-execution-store.mjs`) keeps
+  the state a killed host leaves behind — the account that owns the mission,
+  the plan and its hash, the state, the approval's claim and its decision
+  apart, the worker's claim with a **fence**, and the intent to perform an
+  action written before the action happens. `src/hosted-recovery-drill.mjs`
+  is the first drill here that kills a **process**: it starts a host as its
+  own operating-system process, kills it with `SIGKILL` at seven boundaries,
+  confirms the process is really gone, and starts a second, independent
+  process that finishes the mission from the database alone. The count after
+  every boundary is one authorised action, one logical charge, one completion
+  receipt, one completion audit entry. Two workers racing for one mission
+  produce one winner and one refusal; another tenant, another account, a
+  revoked session and a cancelled mission are refused; and a terminated
+  database connection under a working host leaves a mission the next host
+  finishes exactly once. An action that cannot be read back by an idempotency
+  key is **not** repeated: the mission enters `reconciliation_required`
+  instead. The release leg is
+  `a-mission-survives-the-death-of-its-host-and-is-finished-by-another`. See
+  `docs/hosted-recovery.md`. P3 stays **open**: the memories and the cost
+  ledger are still local, and the agent's own deployment is still a preview
+  started by hand.
 - Deployment gate **P2 · Identity** is closed (`00a6496`): one scrypt
   implementation, a reviewed hosted schema, hosted and local identity
   services with the same interface, a hosted drill that survives a reconnect,
@@ -311,12 +333,16 @@ entries.
 - P3–P7 are open, so the hosted path is not yet the product path.
 - The hosted mission proof ran against the rehearsal database, not against a
   managed provider. The mission plane's own page says so.
+- The recovery proof killed a real process, but nothing in it *starts* a host
+  or notices that one died: the supervisor that would do that is still a later
+  gate.
 
 ### Next executable action
 
-Open P3 · Durable state: bind threads, goals, personal memory, approvals,
-evidence and the ledger to the approved hosted PostgreSQL path with tenant
-ownership, cancellation and recovery status, and a tested rollback.
+Continue P3 · Durable state with the **hosted personal memory** (P3.3): the
+memories the agent recalls are still in a local SQLite file, and they have to
+become a hosted record with the same tenant and account ownership the mission
+plane now has.
 
 ---
 

@@ -152,6 +152,40 @@ another account's session. The release gate's leg is
 `NO_HOSTED_CONNECTION` and never passed when there is no hosted connection.
 `docs/privilege-hardening.md` is the full page.
 
+**What is done, since that slice: a mission survives the death of its host.**
+The mission plane keeps the thread, the charges and the audit entries. It does
+not keep the state the mission is *in*, and the state is exactly what a killed
+host leaves behind: is the approval still pending, has the controlled action
+already happened, who owns the right to finish the mission.
+
+`src/muse/hosted-execution-store.mjs` is the plane that keeps it. An
+*execution* row holds the account, the plan, the hash of that plan and the
+state; an *approval* row keeps the claim and the decision apart, because a
+worker that claimed an approval and died has decided nothing; a *claim* row
+carries a **fence**, so a second worker that finds a live claim is refused and
+one that finds a stale claim takes the mission with a higher fence and locks
+the old owner out; and an *effect intent* is written before the effect
+happens, so a host that dies mid-action leaves a record that says it may have
+happened.
+
+The proof is `src/hosted-recovery-drill.mjs`, and it is the only drill here
+that kills a **process**. It starts a host as its own operating-system
+process, lets it reach a boundary — waiting for an approval, holding a
+claimed approval, holding a granted approval, holding a performed action
+without its receipt, dying inside a charge, dying inside an audit, holding an
+action that cannot be read back — kills it with `SIGKILL`, **confirms the
+process is really gone**, and then starts a second, independent process that
+finishes the mission from the database alone. Afterwards it counts: one
+authorised action, one logical charge, one completion receipt, one completion
+audit entry. Two workers racing for the same mission produce one winner and
+one refusal; another tenant, another account, a revoked session and a
+cancelled mission are all refused; and a database connection that is
+terminated underneath a working host leaves a mission the next host can
+finish, exactly once. The release gate's leg is
+`a-mission-survives-the-death-of-its-host-and-is-finished-by-another`,
+skipped with the reason `NO_HOSTED_CONNECTION` and never passed when there is
+no hosted connection. `docs/hosted-recovery.md` is the full page.
+
 **What is not done, and keeps the gate open.**
 
 - The **memories** the agent recalls are still in a local SQLite file.
@@ -159,7 +193,9 @@ another account's session. The release gate's leg is
   charges here are the mission's own record, not the ledger's settlement, and
   the two are reconciled by `reconcileMissionCost` rather than by one table.
 - The **agent's own deployment** — a scheduler, a supervisor, a rollout — is
-  still a preview started by hand.
+  still a preview started by hand. The recovery drill proves a mission can be
+  finished by another process; it does not start that process, notice that
+  one died, or reschedule the mission.
 
 ## How the gates are worked
 
