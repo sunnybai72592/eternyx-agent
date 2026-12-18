@@ -329,16 +329,49 @@ function buildMission(){
 // The plan comes from the model, the executor is the only thing that acts,
 // and the evidence shown is the receipt each verified step produced.
 // ==========================================================================
+// The verdict of a run, in words a person can act on. The lifecycle status
+// says where the loop stopped; the verdict says what was really achieved.
+const VERDICT_LABEL={
+ answered:'Answered',
+ verified:'Verified',
+ partial:'Partly done',
+ waiting:'Waiting for your decision',
+ blocked:'Blocked',
+ failed:'Not achieved'
+};
+function outcomeView(result){
+ const outcome=result.outcome||null;
+ const thread=result.thread||null;
+ return {
+  verdict:outcome?.verdict??thread?.verdict??null,
+  summary:outcome?.summary??thread?.summary??null,
+  outstanding:outcome?.outstanding??thread?.outstanding??[],
+  contradictions:outcome?.contradictions??thread?.contradictions??[],
+  nextAction:outcome?.nextAction??thread?.nextAction??null,
+  claim:outcome?.claim??result.text??thread?.outcome??null
+ };
+}
 function renderAgentTurn(result){
-  const turn=document.createElement('div');
-  turn.className='turn agent';
-  turn.append(agentHead());
-  const bubble=document.createElement('div');
-  bubble.className='bubble';
-  turn.append(bubble);
-  const thread=result.thread||null;
-  const plan=thread?.plan;
-  if(plan&&Array.isArray(plan.steps)){
+ const turn=document.createElement('div');
+ turn.className='turn agent';
+ turn.append(agentHead());
+ const bubble=document.createElement('div');
+ bubble.className='bubble';
+ turn.append(bubble);
+ const view=outcomeView(result);
+ if(view.verdict||view.summary){
+  const rows=[];
+  rows.push({title:view.verdict?(VERDICT_LABEL[view.verdict]||view.verdict):'Outcome',detail:view.summary||''});
+  if(view.claim)rows.push({title:'The agent said',detail:view.claim});
+  for(const item of view.outstanding||[])rows.push({title:'Outstanding · '+(item.id||'step'),detail:(item.statement||'')+(item.reason?' ('+item.reason+')':'')});
+  for(const item of view.contradictions||[])rows.push({title:'Contradiction · '+(item.type||'note'),detail:item.detail||''});
+  if(view.nextAction)rows.push({title:'Next',detail:view.nextAction});
+  const card=addCard(turn,'Outcome',rows);
+  if(view.verdict==='verified'||view.verdict==='answered')card.classList.add('verified');
+ }
+ const thread=result.thread||null;
+ const plan=thread?.plan;
+ if(plan&&Array.isArray(plan.steps)){
    const rows=[];
    for(const step of plan.steps){
     const detail=step.kind==='tool'?JSON.stringify(step.input):(step.kind==='respond'?String(step.text??''):String(step.question??''));
@@ -391,9 +424,13 @@ function renderApproval(turn,result){
   return {approve,deny};
 }
 function agentSummary(result){
-  if(result.state==='done')return String(result.text||'The goal is complete.');
-  if(result.state==='waiting')return 'The agent is waiting for your decision before it continues.';
-  return 'The agent stopped: '+(result.code||'the run did not complete')+'. Nothing was claimed as done.';
+ // The summary is composed from the evidence and the gaps, so it is what the
+ // person reads. The agent's own words are shown as its claim, inside the
+ // turn, and never stand in for the outcome.
+ if(result.summary)return String(result.summary);
+ if(result.state==='waiting')return 'The agent is waiting for your decision before it continues.';
+ if(result.state==='done')return String(result.text||'The goal was answered.');
+ return 'The agent stopped: '+(result.code||'the run did not complete')+'. Nothing was claimed as done.';
 }
 function agentThreadFrom(result){
   if(result.state!=='waiting')return null;
@@ -686,8 +723,9 @@ async function loadThreads(){
     item.className='thread-item';
     const title=document.createElement('strong');
     title.textContent=thread.objective.length>70?thread.objective.slice(0,70)+'…':thread.objective;
-    const meta=document.createElement('span');
-    meta.textContent=thread.status+' · '+new Date(thread.updatedAt).toLocaleString();
+     const meta=document.createElement('span');
+     const label=thread.verdict?(VERDICT_LABEL[thread.verdict]||thread.verdict):thread.status;
+     meta.textContent=label+' · '+new Date(thread.updatedAt).toLocaleString();
     item.append(title,meta);
     item.addEventListener('click',async()=>{
      if(busy)return;
@@ -695,7 +733,7 @@ async function loadThreads(){
      try{
       const loaded=await getJson('/api/muse/thread?id='+encodeURIComponent(thread.threadId));
       const turn=renderAgentTurn({thread:loaded.thread,evidence:loaded.thread?.evidence||[]});
-      agentReply(turn,loaded.thread?.outcome||'This thread has no outcome yet.');
+       agentReply(turn,loaded.thread?.summary||loaded.thread?.outcome||'This thread has no outcome yet.');
       scrollThread();
       show('thread-status','Loaded a thread. Nothing was executed.');
      }catch(error){show('thread-status','Could not load the thread: '+error.message);}

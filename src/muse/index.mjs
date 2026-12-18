@@ -10,3 +10,4 @@ export { createMusePlanner } from './model-planner.mjs';
 export { createLocalPlanner } from './local-planner.mjs';
 export { openMuseConsole } from './console.mjs';
 export { createMuse, expectationFor } from './orchestrator.mjs';
+export { deriveContract, assessOutcome, OUTCOME_SCHEMA, CONTRACT_SCHEMA, VERDICTS } from './outcome.mjs';

@@ -68,6 +68,10 @@ export function openPreviewMuse({ threadsPath = null, memoryPath = null, planner
 
   // The turns of a thread are the record: the plan, the receipts, the
   // approval notice. The UI renders this and nothing else.
+  //
+  // The outcome of the run is read from the thread's own outcome turn, so a
+  // thread that is reopened or listed shows the verdict that was recorded
+  // when it ran, not a fresh opinion about it.
   function describe(scope, threadId) {
     const found = threads.thread(scope, threadId);
     if (!found) return null;
@@ -76,6 +80,7 @@ export function openPreviewMuse({ threadsPath = null, memoryPath = null, planner
     const approval = [...turns].reverse().find(turn => turn.kind === 'notice' && turn.body?.reason === 'APPROVAL_REQUIRED');
     const outcome = [...turns].reverse().find(turn => turn.kind === 'outcome');
     const receipts = turns.filter(turn => turn.kind === 'tool').map(turn => turn.body);
+    const recorded = outcome?.body?.outcome ?? null;
     return {
       threadId,
       status: found.status,
@@ -83,7 +88,17 @@ export function openPreviewMuse({ threadsPath = null, memoryPath = null, planner
       updatedAt: found.updatedAt,
       plan: plan ? { objective: plan.body.objective, steps: plan.body.steps, digest: plan.body.digest } : null,
       approval: approval ? { approvalId: approval.body.approvalId, stepId: approval.body.stepId, question: approval.body.question, risk: approval.body.risk } : null,
+      // The agent's own words, kept as the claim and never as the outcome.
       outcome: outcome ? outcome.body.text : null,
+      // The verdict: what was achieved, what remains, and what can be done
+      // next. A thread recorded before the outcome check existed has no
+      // verdict, and a missing verdict is not a success.
+      verdict: recorded ? recorded.verdict : null,
+      summary: recorded ? recorded.summary : null,
+      satisfied: recorded ? recorded.satisfied : [],
+      outstanding: recorded ? recorded.outstanding : [],
+      contradictions: recorded ? recorded.contradictions : [],
+      nextAction: recorded ? recorded.nextAction : null,
       // The evidence carries the verified output of each step, not only its
       // hash: the person asked a question, and the number that answers it is
       // the point. The hash is there too, so the output can be re-checked.
@@ -108,6 +123,12 @@ export function openPreviewMuse({ threadsPath = null, memoryPath = null, planner
       question: run.question ?? null,
       risk: run.risk ?? null,
       memoryRecorded: run.memoryRecorded ?? false,
+      // The lifecycle status and the verdict are two different things. The
+      // status says where the loop stopped; the verdict says what was really
+      // achieved. A client must read the verdict.
+      verdict: run.verdict ?? described?.verdict ?? null,
+      summary: run.summary ?? described?.summary ?? null,
+      outcome: run.outcome ?? null,
       thread: described
     });
   }
@@ -147,12 +168,19 @@ export function openPreviewMuse({ threadsPath = null, memoryPath = null, planner
   function list(scope) {
     if (!enabled) deny('MUSE_DISABLED');
     if (!scopeOK(scope)) deny('INVALID_MUSE_SCOPE');
-    return threads.threads(scope).map(thread => ({
-      threadId: thread.threadId,
-      status: thread.status,
-      objective: thread.objective,
-      updatedAt: thread.updatedAt
-    }));
+    return threads.threads(scope).map(thread => {
+      const described = describe(scope, thread.threadId);
+      return {
+        threadId: thread.threadId,
+        status: thread.status,
+        objective: thread.objective,
+        updatedAt: thread.updatedAt,
+        // The verdict the run recorded, so a list never shows a thread that
+        // failed as if it had succeeded.
+        verdict: described?.verdict ?? null,
+        summary: described?.summary ?? null
+      };
+    });
   }
 
   return Object.freeze({

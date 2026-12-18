@@ -193,6 +193,15 @@ or `DENY <approvalId>` — and it is checked against the plan digest by the
 orchestrator, so the preview cannot grant an approval the loop would not
 accept. See [the preview agent document](muse-preview.md).
 
+Every agent route answers with two separate things: the lifecycle `state`
+(where the loop stopped) and the `verdict` (what was really achieved —
+`answered`, `verified`, `partial`, `waiting`, `blocked` or `failed`). The
+verdict is decided by the [outcome check](muse-outcome.md) from the goal's own
+words and the re-verified receipts, so a reply that claims a result nobody
+computed cannot be presented as a success. The thread routes carry the same
+verdict, the gaps and the next action, so a reopened thread says the same
+thing the run said.
+
 ### Starting from zero
 
 The first panel on the page is a short "Start here" guide: describe an outcome,

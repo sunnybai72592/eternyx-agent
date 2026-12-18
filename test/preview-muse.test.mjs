@@ -39,16 +39,18 @@ const APPROVAL_PLAN=JSON.stringify({
 });
 
 test('the preview agent runs a goal to a verified outcome',async t=>{
- const muse=open(t,SUM_PLAN);
- const run=await muse.goal(SCOPE,'Add 12 and 25');
- assert.equal(run.state,'done');
- assert.equal(run.text,'The total is 37.');
- assert.equal(run.thread.status,'done');
- assert.equal(run.thread.evidence.length,1);
- assert.equal(run.thread.evidence[0].tool,'math.sum');
- assert.equal(run.thread.evidence[0].status,'verified');
- assert.ok(run.thread.evidence[0].outputHash);
- assert.ok(run.thread.plan.digest);
+  const muse=open(t,SUM_PLAN);
+  const run=await muse.goal(SCOPE,'Add 12 and 25');
+  assert.equal(run.state,'done');
+  assert.equal(run.verdict,'verified');
+  assert.equal(run.text,'The total is 37.');
+  assert.equal(run.thread.status,'done');
+  assert.equal(run.thread.verdict,'verified');
+  assert.equal(run.thread.evidence.length,1);
+  assert.equal(run.thread.evidence[0].tool,'math.sum');
+  assert.equal(run.thread.evidence[0].status,'verified');
+  assert.ok(run.thread.evidence[0].outputHash);
+  assert.ok(run.thread.plan.digest);
 });
 
 test('the preview agent asks before a step that needs a decision',async t=>{
@@ -77,12 +79,34 @@ test('the preview agent refuses a confirmation that is not exact',async t=>{
  assert.equal(muse.thread(SCOPE,run.threadId).status,'waiting');
 });
 
-test('the preview agent completes a thread once the exact confirmation is given',async t=>{
- const muse=open(t,APPROVAL_PLAN);
- const run=await muse.goal(SCOPE,'Delete the record');
- const done=await muse.approve(SCOPE,run.threadId,{approvalId:run.approvalId,confirmation:'APPROVE '+run.approvalId});
- assert.equal(done.state,'done');
- assert.equal(done.thread.status,'done');
+test('an approval the agent was given does not prove the effect happened',async t=>{
+  const muse=open(t,APPROVAL_PLAN);
+  const run=await muse.goal(SCOPE,'Delete the record');
+  const done=await muse.approve(SCOPE,run.threadId,{approvalId:run.approvalId,confirmation:'APPROVE '+run.approvalId});
+  // The loop reached the reply, and the reply says "Deleted." — but nothing
+  // deleted anything, so the goal is not proved and must never be reported
+  // as a success.
+  assert.equal(done.state,'done');
+  assert.equal(done.text,'Deleted.');
+  assert.notEqual(done.verdict,'verified');
+  assert.equal(done.verdict,'blocked');
+  assert.equal(done.thread.evidence.length,0);
+  assert.equal(done.thread.outstanding.length,1);
+  assert.equal(done.thread.outstanding[0].capability,'record.delete');
+  assert.ok(done.thread.contradictions.some(entry=>entry.type==='UNSUPPORTED_CLAIM'));
+  assert.match(done.thread.summary,/record\.delete/);
+});
+
+test('an ordinary question is answered without inventing evidence',async t=>{
+  const muse=open(t,JSON.stringify({
+    objective:'What is the capital of France?',
+    steps:[{id:'s1',kind:'respond',title:'Answer',text:'Paris.'}]
+  }));
+  const run=await muse.goal(SCOPE,'What is the capital of France?');
+  assert.equal(run.verdict,'answered');
+  assert.equal(run.thread.evidence.length,0);
+  assert.equal(run.thread.outstanding.length,0);
+  assert.equal(run.thread.contradictions.length,0);
 });
 
 test('the preview agent refuses a thread that is not waiting',async t=>{

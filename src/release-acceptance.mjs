@@ -4481,6 +4481,61 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
        }finally{store.close();rmSync(museDir,{recursive:true,force:true});}
       pass('a-muse-class-goal-runs-to-a-verified-outcome-or-an-honest-wait',t);
      }
+     // The authoritative outcome check.
+     //
+     // A run that ends `done` says where the loop stopped. It does not say
+     // the goal was achieved. This leg proves the two are never confused: a
+     // reply that asserts a result nobody computed is not a success, a reply
+     // that contradicts the receipt is flagged, an approval without a receipt
+     // proves nothing, and a goal whose inputs were not the ones it named is
+     // a failure even when the total happens to be right.
+     {
+      let t=start();
+      const outcomeDoc=readFileSync(join(root,'docs','muse-outcome.md'),'utf8');
+      assert.match(outcomeDoc,/What this does not close/);
+      const outcomeDir=mkdtempSync(join(tmpdir(),'eternyx-muse-outcome-gate-'));
+      const store=openThreadStore(join(outcomeDir,'muse.sqlite'));
+      try{
+       const scope={actor:'release-gate',tenant:'local'};
+       const truePlan={objective:'Add 480 and 512',steps:[
+        {id:'step-1',kind:'tool',title:'Sum',tool:'math.sum',input:{values:[480,512]}},
+        {id:'step-2',kind:'respond',title:'Answer',text:'The total is 992.'}
+       ]};
+       const lyingPlan={objective:'Add 480 and 512',steps:[
+        {id:'step-1',kind:'respond',title:'Answer',text:'The total is 992.'}
+       ]};
+       const wrongInputPlan={objective:'Add 480 and 512',steps:[
+        {id:'step-1',kind:'tool',title:'Sum',tool:'math.sum',input:{values:[500,492]}},
+        {id:'step-2',kind:'respond',title:'Answer',text:'The total is 992.'}
+       ]};
+       const approvalPlan={objective:'Delete the record',steps:[
+        {id:'step-1',kind:'approval',title:'Confirm',question:'Delete the record?',risk:'high'},
+        {id:'step-2',kind:'respond',title:'Answer',text:'Deleted.'}
+       ]};
+       const muse=createMuse({store,gateway:createModelGateway({adapter:scriptedGateway([truePlan,lyingPlan,wrongInputPlan,approvalPlan])}),executor:createLocalToolExecutor()});
+       const proved=await muse.startAndRun(scope,{threadId:'gate-outcome-true',title:'Add',objective:'Add 480 and 512'});
+       assert.equal(proved.status,'done');
+       assert.equal(proved.verdict,'verified');
+       assert.equal(proved.outcome.satisfied.length,1);
+       assert.match(proved.outcome.summary,/992/);
+       const lied=await muse.startAndRun(scope,{threadId:'gate-outcome-lie',title:'Add',objective:'Add 480 and 512'});
+       assert.equal(lied.status,'done');
+       assert.notEqual(lied.verdict,'verified');
+       assert.equal(lied.outcome.evidence.length,0);
+       assert.ok(lied.outcome.contradictions.some(entry=>entry.type==='UNSUPPORTED_CLAIM'));
+       const wrong=await muse.startAndRun(scope,{threadId:'gate-outcome-wrong',title:'Add',objective:'Add 480 and 512'});
+       assert.equal(wrong.verdict,'failed');
+       assert.ok(wrong.outcome.outstanding.some(entry=>entry.reason==='INPUT_MISMATCH'));
+       const paused=await muse.startAndRun(scope,{threadId:'gate-outcome-approval',title:'Delete',objective:'Delete the record'});
+       assert.equal(paused.verdict,'waiting');
+       const approved=await muse.resume(scope,'gate-outcome-approval',{approvalId:paused.approvalId,confirmation:'APPROVE '+paused.approvalId});
+       assert.equal(approved.status,'done');
+       assert.notEqual(approved.verdict,'verified');
+       assert.equal(approved.outcome.evidence.length,0);
+       assert.ok(approved.outcome.outstanding.some(entry=>entry.id==='record-delete'));
+      }finally{store.close();rmSync(outcomeDir,{recursive:true,force:true});}
+      pass('a-muse-run-never-reports-a-completion-it-cannot-prove',t);
+     }
      // The provider-neutral model adapter.
      //
      // The gateway seam exists so a provider can be plugged in without the

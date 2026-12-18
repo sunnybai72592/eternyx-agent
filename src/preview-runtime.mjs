@@ -523,11 +523,11 @@ export async function startPreviewRuntime({
        if(planning)return json(409,{error:'PREVIEW_BUSY'});
        planning=true;
        try{
-        const run=await muse.goal(scope(session),body.objective);
-        const quota=quotaStatus(session.account.id);
-        if(run.state==='done')return json(200,{state:'done',threadId:run.threadId,text:run.text,evidence:run.thread?.evidence??[],thread:run.thread,modelQuota:quota});
-        if(run.state==='waiting')return json(200,{state:'waiting',threadId:run.threadId,approvalId:run.approvalId,question:run.question,risk:run.risk,thread:run.thread,modelQuota:quota});
-        return json(200,{state:'failed',threadId:run.threadId,code:run.code,thread:run.thread,modelQuota:quota});
+         const run=await muse.goal(scope(session),body.objective);
+         const quota=quotaStatus(session.account.id);
+         if(run.state==='done')return json(200,{state:'done',threadId:run.threadId,text:run.text,verdict:run.verdict,summary:run.summary,outcome:run.outcome,evidence:run.thread?.evidence??[],thread:run.thread,modelQuota:quota});
+         if(run.state==='waiting')return json(200,{state:'waiting',threadId:run.threadId,approvalId:run.approvalId,question:run.question,risk:run.risk,verdict:run.verdict,summary:run.summary,outcome:run.outcome,thread:run.thread,modelQuota:quota});
+         return json(200,{state:'failed',threadId:run.threadId,code:run.code,verdict:run.verdict,summary:run.summary,outcome:run.outcome,thread:run.thread,modelQuota:quota});
        }finally{planning=false;}
       }
       if(url==='/api/muse/approve'||url==='/api/muse/deny'){
@@ -535,9 +535,9 @@ export async function startPreviewRuntime({
        const run=url==='/api/muse/approve'
         ?await muse.approve(scope(session),body.threadId,{approvalId:body.approvalId,confirmation:body.confirmation})
         :await muse.refuse(scope(session),body.threadId,{approvalId:body.approvalId,confirmation:body.confirmation});
-       if(run.state==='done')return json(200,{state:'done',threadId:run.threadId,text:run.text,evidence:run.thread?.evidence??[],thread:run.thread});
-       if(run.state==='waiting')return json(200,{state:'waiting',threadId:run.threadId,approvalId:run.approvalId,question:run.question,risk:run.risk,thread:run.thread});
-       return json(200,{state:'failed',threadId:run.threadId,code:run.code,thread:run.thread});
+        if(run.state==='done')return json(200,{state:'done',threadId:run.threadId,text:run.text,verdict:run.verdict,summary:run.summary,outcome:run.outcome,evidence:run.thread?.evidence??[],thread:run.thread});
+        if(run.state==='waiting')return json(200,{state:'waiting',threadId:run.threadId,approvalId:run.approvalId,question:run.question,risk:run.risk,verdict:run.verdict,summary:run.summary,outcome:run.outcome,thread:run.thread});
+        return json(200,{state:'failed',threadId:run.threadId,code:run.code,verdict:run.verdict,summary:run.summary,outcome:run.outcome,thread:run.thread});
       }
      }catch(error){
       // The agent refuses with a named code. The refusal is what the caller

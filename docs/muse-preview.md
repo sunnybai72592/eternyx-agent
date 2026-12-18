@@ -44,7 +44,11 @@ origin rule and the same body limit as the rest of the workspace.
    wrong confirmation is `INVALID_CONFIRMATION` and the thread stays waiting.
 4. **A run is only done when the receipts verify.** The evidence the panel
    shows is the receipt list the executor produced, not a claim the model made.
-5. **The model budget still applies.** A goal spends one call from the
+5. **Reaching the end of the plan is not success.** The verdict beside the
+   run is decided by the [outcome check](muse-outcome.md): the goal's own
+   words, the re-verified receipts and the reply checked against them. The
+   turn shows what was achieved, what remains and the next available action.
+6. **The model budget still applies.** A goal spends one call from the
    account's hourly budget, and the refusal is the same `MODEL_QUOTA_EXCEEDED`
    the chat surface returns.
 
@@ -125,7 +129,13 @@ writes the conversation as it stands to a JSON file in the browser.
 - **The reply can be the agent's, not the model's.** A small local model often
   writes no reply step at all; the planner then adds one that points at the
   verified outputs, so the answer is the receipt rather than the model's
-  wording. A model that writes a reply keeps its own words.
+  wording. A model that writes a reply keeps its own words — as its claim. The
+  verdict beside it is decided by the [outcome check](muse-outcome.md), not by
+  the reply.
+- **The goal is read by fixed rules.** The contract that the outcome check
+  judges against is derived from the goal's own words by a closed set of
+  rules, so a goal phrased in a way those rules do not recognise is answered
+  as a question rather than misjudged as a result.
 - **Memory is not a live context yet.** The agent records what it did and
   recalls it, but the recalled episodes are not yet folded into the prompt the
   planner writes.

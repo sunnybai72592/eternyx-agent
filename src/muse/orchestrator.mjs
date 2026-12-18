@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { validatePlan, planDigest, MAX_PLAN_STEPS } from './plan.mjs';
+import { deriveContract, assessOutcome } from './outcome.mjs';
 
 // The orchestrator is the Muse-class loop: intake, expectation, plan, execute,
 // approve, outcome. It is deliberately small and dependency-injected so every
@@ -15,6 +16,14 @@ import { validatePlan, planDigest, MAX_PLAN_STEPS } from './plan.mjs';
 //   * The plan is validated before any step runs, and recorded with its digest.
 //   * A step succeeds only when the executor returns a verified receipt. The
 //     orchestrator never reads a success claim from a plan.
+//   * Reaching a `respond` step is *not* success. The outcome of a run is
+//     decided by one authoritative check (outcome.mjs): the user's own words
+//     are turned into a reviewed contract at intake, the receipts are
+//     re-verified against the plan that authorised them, and the reply is
+//     checked against the evidence instead of being believed. The verdict
+//     (`answered`, `verified`, `partial`, `waiting`, `blocked`, `failed`) is
+//     reported next to the lifecycle status, and the two never stand in for
+//     each other.
 //   * An approval step pauses the thread. Resuming requires an exact, one-use
 //     typed confirmation derived from the plan digest and the step id, and a
 //     waiting thread can be claimed by exactly one resume.
@@ -118,6 +127,82 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
     return last.kind === 'integration' && integrationInfo(last.capability) !== null;
   }
 
+  // The receipts this run actually earned, read back from the thread.
+  //
+  // The thread is the record of truth, so the receipts are taken from the
+  // hash-chained turns rather than from a live variable: a resumed mission
+  // rebuilds the same evidence it had before. Each receipt carries the digest
+  // of the plan that authorised it, so evidence left over from an earlier
+  // plan is not evidence for this one.
+  function recordedReceipts(scope, threadId) {
+    const receipts = [];
+    for (const turn of history.turns(scope, threadId)) {
+      if (turn.kind !== 'tool' || !turn.body?.receipt) continue;
+      receipts.push({
+        stepId: turn.body.stepId,
+        tool: turn.body.tool,
+        status: turn.body.status,
+        planDigest: typeof turn.body.planDigest === 'string' ? turn.body.planDigest : null,
+        receipt: turn.body.receipt
+      });
+    }
+    return receipts;
+  }
+
+  // The one authoritative outcome check.
+  //
+  // The objective is the user's own words, taken from the thread and never
+  // from the plan's rewritten objective, and the contract is derived from it
+  // again here, so the check cannot be fed a bar the model wrote.
+  function outcomeFor(scope, threadId, plan, digest, respondText) {
+    const thread = history.thread(scope, threadId);
+    const objective = thread?.objective ?? plan.objective;
+    return assessOutcome({
+      objective,
+      contract: deriveContract(objective),
+      steps: plan.steps,
+      receipts: recordedReceipts(scope, threadId),
+      respondText,
+      capabilities: integrationCatalog().map(entry => entry.capability),
+      planDigest: digest
+    });
+  }
+
+  // A run that is waiting is neither a failure nor a success. The verdict says
+  // what is missing and what the person can do about it.
+  function waitingOutcome(scope, threadId, plan, digest, { capability = null, question = null }) {
+    const assessed = outcomeFor(scope, threadId, plan, digest, null);
+    return Object.freeze({
+      ...assessed,
+      verdict: 'waiting',
+      reason: capability === null ? 'APPROVAL_REQUIRED' : 'INTEGRATION_REQUIRED',
+      summary: capability === null
+        ? `The agent is waiting for a decision before it continues: ${question ?? 'the next step needs your approval'}. ${assessed.summary}`
+        : `The capability ${capability} is not registered, so nothing was done. ${assessed.summary}`,
+      nextAction: capability === null
+        ? 'Approve or refuse the step that is waiting.'
+        : `Register a ${capability} connector, then run the goal again.`
+    });
+  }
+
+  // A run that failed. The code is the reason; nothing is claimed to have
+  // happened and no receipt is claimed to exist.
+  function failedOutcome(code) {
+    return Object.freeze({
+      schema: 'eternyx-muse-outcome-v1',
+      verdict: 'failed',
+      reason: code,
+      summary: `The run stopped: ${code}. Nothing was claimed as done.`,
+      satisfied: Object.freeze([]),
+      outstanding: Object.freeze([]),
+      evidence: Object.freeze([]),
+      rejected: Object.freeze([]),
+      contradictions: Object.freeze([]),
+      nextAction: 'Ask the agent to run the goal again.',
+      claim: null
+    });
+  }
+
   // Idempotent intake: the same thread id in the same scope returns the same
   // thread, and the goal turn is written exactly once.
   function start(scope, input) {
@@ -133,8 +218,7 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
   // Record what actually happened, from the thread, after a terminal state.
   // Memory is context for the next plan, never authority for this one, so a
   // memory write failure is a notice and not a change to the run's outcome.
-  async function recordEpisodeSafe(scope, threadId, { status, outcome }) {
-    if (!personal) return false;
+  async function recordEpisodeSafe(scope, threadId, { status, outcome }) {    if (!personal) return false;
     try {
       const thread = history.thread(scope, threadId);
       const turns = history.turns(scope, threadId);
@@ -163,8 +247,19 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
   async function fail(scope, threadId, stepId, code) {
     append(scope, threadId, 'system', 'failure', stepId ? { stepId, code } : { code });
     history.setStatus(scope, threadId, 'failed');
+    const outcome = failedOutcome(code);
     const memoryRecorded = await recordEpisodeSafe(scope, threadId, { status: 'failed', outcome: code });
-    return Object.freeze({ status: 'failed', threadId, stepId: stepId ?? null, code, memoryRecorded, thread: history.thread(scope, threadId) });
+    return Object.freeze({
+      status: 'failed',
+      threadId,
+      stepId: stepId ?? null,
+      code,
+      verdict: outcome.verdict,
+      summary: outcome.summary,
+      outcome,
+      memoryRecorded,
+      thread: history.thread(scope, threadId)
+    });
   }
 
   // Execute a validated plan from an index. `run` starts at 0; `resume` starts
@@ -185,13 +280,45 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
           approvalId
         });
         history.setStatus(scope, threadId, 'waiting');
-        return Object.freeze({ status: 'waiting', threadId, reason: 'APPROVAL_REQUIRED', approvalId, stepId: step.id, question: step.question, risk: step.risk, thread: history.thread(scope, threadId) });
+        const outcome = waitingOutcome(scope, threadId, plan, digest, { question: step.question });
+        return Object.freeze({
+          status: 'waiting',
+          threadId,
+          reason: 'APPROVAL_REQUIRED',
+          approvalId,
+          stepId: step.id,
+          question: step.question,
+          risk: step.risk,
+          verdict: outcome.verdict,
+          summary: outcome.summary,
+          outcome,
+          thread: history.thread(scope, threadId)
+        });
       }
       if (step.kind === 'respond') {
-        append(scope, threadId, 'agent', 'outcome', { text: step.text, evidence, digest });
+        // Reaching the reply is not success. The outcome is decided by the
+        // check, and the reply is only the agent's claim.
+        const outcome = outcomeFor(scope, threadId, plan, digest, step.text);
+        append(scope, threadId, 'agent', 'outcome', { text: step.text, evidence, digest, outcome });
         history.setStatus(scope, threadId, 'done');
-        const memoryRecorded = await recordEpisodeSafe(scope, threadId, { status: 'done', outcome: step.text });
-        return Object.freeze({ status: 'done', threadId, text: step.text, evidence: Object.freeze(evidence), memoryRecorded, thread: history.thread(scope, threadId) });
+        // What is remembered is the proved outcome, never the agent's words:
+        // an episode only counts as done when the goal was fully achieved.
+        const achieved = outcome.verdict === 'verified' || outcome.verdict === 'answered';
+        const memoryRecorded = await recordEpisodeSafe(scope, threadId, {
+          status: achieved ? 'done' : 'failed',
+          outcome: `${outcome.verdict} — ${outcome.summary}`
+        });
+        return Object.freeze({
+          status: 'done',
+          threadId,
+          text: step.text,
+          verdict: outcome.verdict,
+          summary: outcome.summary,
+          evidence: Object.freeze(evidence),
+          outcome,
+          memoryRecorded,
+          thread: history.thread(scope, threadId)
+        });
       }
 
       // A tool step and a registered integration step both become an effect.
@@ -207,7 +334,18 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
             input: step.input
           });
           history.setStatus(scope, threadId, 'waiting');
-          return Object.freeze({ status: 'waiting', threadId, stepId: step.id, capability: step.capability, reason: 'INTEGRATION_REQUIRED', thread: history.thread(scope, threadId) });
+          const outcome = waitingOutcome(scope, threadId, plan, digest, { capability: step.capability });
+          return Object.freeze({
+            status: 'waiting',
+            threadId,
+            stepId: step.id,
+            capability: step.capability,
+            reason: 'INTEGRATION_REQUIRED',
+            verdict: outcome.verdict,
+            summary: outcome.summary,
+            outcome,
+            thread: history.thread(scope, threadId)
+          });
         }
         const previous = plan.steps[i - 1];
         const approved = Boolean(previous && previous.kind === 'approval' && previous.id === grantedApprovalStepId);
@@ -242,7 +380,7 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
         outputHash: result.receipt.outputHash,
         ...provenance
       }));
-      append(scope, threadId, 'tool', 'tool', { stepId: step.id, tool: expected, status: 'verified', ...provenance, receipt: result.receipt });
+      append(scope, threadId, 'tool', 'tool', { stepId: step.id, tool: expected, status: 'verified', planDigest: digest, ...provenance, receipt: result.receipt });
     }
 
     // validatePlan guarantees a terminal last step, so this is unreachable for
@@ -261,7 +399,10 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
 
     history.transition(scope, threadId, 'open', 'running');
     const expectation = expectationFor(thread.objective);
-    append(scope, threadId, 'system', 'expectation', expectation);
+    // The contract is derived from the user's own words and written to the
+    // thread before the plan exists, so the bar the run is judged against is
+    // on record before the model has had a say.
+    append(scope, threadId, 'system', 'expectation', { ...expectation, contract: deriveContract(thread.objective) });
 
     // Memory is offered to the planner as context and nothing more. The plan
     // it returns is still validated, and the executor still decides what runs.
@@ -357,8 +498,19 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
     history.transition(scope, threadId, 'waiting', 'running');
     append(scope, threadId, 'system', 'notice', { reason: 'APPROVAL_DENIED', stepId: notice.body.stepId, approvalId: notice.body.approvalId });
     history.setStatus(scope, threadId, 'failed');
+    const outcome = failedOutcome('APPROVAL_DENIED');
     const memoryRecorded = await recordEpisodeSafe(scope, threadId, { status: 'failed', outcome: 'APPROVAL_DENIED' });
-    return Object.freeze({ status: 'failed', threadId, code: 'APPROVAL_DENIED', stepId: notice.body.stepId, memoryRecorded, thread: history.thread(scope, threadId) });
+    return Object.freeze({
+      status: 'failed',
+      threadId,
+      code: 'APPROVAL_DENIED',
+      stepId: notice.body.stepId,
+      verdict: outcome.verdict,
+      summary: outcome.summary,
+      outcome,
+      memoryRecorded,
+      thread: history.thread(scope, threadId)
+    });
   }
 
   async function startAndRun(scope, input) {
