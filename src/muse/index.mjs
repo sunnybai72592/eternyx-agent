@@ -2,6 +2,7 @@ export { validatePlan, planDigest, MAX_PLAN_STEPS, STEP_KINDS, TERMINAL_KINDS, A
 export { createModelGateway, scriptedGateway, functionGateway, MAX_GATEWAY_BYTES } from './model-gateway.mjs';
 export { createHttpGatewayAdapter, MAX_ADAPTER_BYTES, MAX_ADAPTER_TIMEOUT_MS } from './gateway-adapter.mjs';
 export { openThreadStore, THREAD_STATUS, TURN_ROLES, TURN_KINDS } from './thread-store.mjs';
+export { createHostedThreadStore, MISSION_SCHEMA, MISSION_TABLES } from './hosted-thread-store.mjs';
 export { createLocalToolExecutor, createNullExecutor } from './executor.mjs';
 export { defineConnector, createConnectorRegistry, verifyConnectorReceipt, SIDE_EFFECTS, MAX_CONNECTORS, MAX_CAPABILITIES } from './connectors.mjs';
 export { openMuseMemory, MAX_PROFILE, MAX_EPISODES } from './memory.mjs';

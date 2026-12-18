@@ -128,6 +128,7 @@ Every subsystem has a design document under `docs/`. Start with:
 - [Live preview runtime](docs/preview-runtime.md) — the preview's routes, its accounts and its conversation surface
 - [Browser on this host](docs/browser-binary.md) — how the Chromium on the machine is found, and why a missing one is a refusal
 - [Identity](docs/identity.md) — accounts, sessions and password resets on a real database
+- [Mission plane](docs/mission-plane.md) — the hosted thread, evidence, cost and audit record, and the drill that reads it back from a second host
 - [Deployment readiness](docs/deployment-readiness.md) — the production gates, the two closed so far and the ones still open
 - [Personal Intelligence OS progress](docs/personal-intelligence-os-progress.md) — the seven-phase roadmap, its acceptance criteria and the evidence so far
 

@@ -189,7 +189,7 @@ test('an unattended run that asks first waits for the operator', async (t) => {
   const engaged = await engine.fire(1000);
   assert.equal(engaged[0].outcome, 'waiting');
   assert.equal(calls, 0);
-  const status = muse.status(scope, 'daily-0');
+  const status = await muse.status(scope, 'daily-0');
   const notice = status.turns.find(x => x.kind === 'notice' && x.body.reason === 'APPROVAL_REQUIRED');
   const done = await muse.resume(scope, 'daily-0', { approvalId: notice.body.approvalId, confirmation: 'APPROVE ' + notice.body.approvalId });
   assert.equal(done.status, 'done');
@@ -199,7 +199,7 @@ test('an unattended run that asks first waits for the operator', async (t) => {
 
 test('a stale trigger re-engages only old non-terminal threads', async (t) => {
   const { store, muse, engine, advance } = fixture(t, { triggers: [staleTrigger()] });
-  muse.start(scope, { threadId: 'old-1', title: 'Old', objective: 'measure red blue' });
+  await muse.start(scope, { threadId: 'old-1', title: 'Old', objective: 'measure red blue' });
   advance(120000);
   const engaged = await engine.fire(121000);
   assert.equal(engaged.length, 1);
@@ -213,7 +213,7 @@ test('a stale trigger re-engages only old non-terminal threads', async (t) => {
 test('a stale trigger ignores recent and terminal threads', async (t) => {
   const { store, muse, engine, advance } = fixture(t, { triggers: [staleTrigger()] });
   advance(120000);
-  muse.start(scope, { threadId: 'fresh-1', title: 'Fresh', objective: 'measure red blue' });
+  await muse.start(scope, { threadId: 'fresh-1', title: 'Fresh', objective: 'measure red blue' });
   await muse.startAndRun(scope, { threadId: 'done-1', title: 'Done', objective: 'measure red blue' });
   const engaged = await engine.fire(121000);
   assert.equal(engaged.length, 0);
@@ -229,7 +229,7 @@ test('a stale trigger does not chase its own follow-up threads', async (t) => {
     ]
   };
   const { store, muse, engine, advance } = fixture(t, { triggers: [staleTrigger()], plans: [waitPlan] });
-  muse.start(scope, { threadId: 'old-1', title: 'Old', objective: 'measure red blue' });
+  await muse.start(scope, { threadId: 'old-1', title: 'Old', objective: 'measure red blue' });
   advance(120000);
   await engine.fire(121000);
   assert.equal(store.thread(scope, 'watch-old-1').status, 'waiting');

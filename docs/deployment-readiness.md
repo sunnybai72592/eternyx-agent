@@ -96,6 +96,36 @@ The release gate's leg is `the-identity-system-runs-on-a-real-database`. With
 no hosted connection it is skipped with the reason `NO_HOSTED_CONNECTION` and
 never passed. `docs/identity.md` is the full page.
 
+## P3 · Durable state, in progress
+
+The gate is still **open**, and the work so far is one vertical slice of it.
+
+**What is done.** A mission is now a hosted record. `src/muse/hosted-thread-store.mjs`
+keeps the thread, its hash-chained turns, the mission's charges and the
+mission's audit entries in a real hosted PostgreSQL, under one mission id
+that joins them. The orchestrator awaits its store, so the same agent runs
+against the hosted plane and against the local file.
+
+The proof is `src/hosted-mission-drill.mjs`: the agent runs a goal whose plan
+pauses for an approval, the approval is granted, the connection that ran the
+mission is closed and never reopened, and a **second host** reads the same
+mission back — the same thread, the same turns, the same verified hash chain,
+the same charges, the same audit entries. The work is then replayed from the
+second host: the approval cannot be granted twice, the charge is not charged
+twice and the audit entry is not recorded twice. The release gate's leg is
+`a-mission-survives-its-host-and-is-read-back-by-a-second-one`, skipped with
+the reason `NO_HOSTED_CONNECTION` and never passed when there is no hosted
+connection. `docs/mission-plane.md` is the full page.
+
+**What is not done, and keeps the gate open.**
+
+- The **memories** the agent recalls are still in a local SQLite file.
+- The **cost ledger** in `src/cost-ledger.mjs` is still local; the mission's
+  charges here are the mission's own record, not the ledger's settlement, and
+  the two are reconciled by `reconcileMissionCost` rather than by one table.
+- The **agent's own deployment** — a scheduler, a supervisor, a rollout — is
+  still a preview started by hand.
+
 ## How the gates are worked
 
 Each gate is a vertical slice, in the same order as every other slice in
@@ -115,8 +145,10 @@ looks right.
 
 - **Two gates are closed, five are not.** P3 to P7 are named, not done. The
   runtime is still a sandboxed preview with one local SQLite file for its
-  threads and one for its memories, and the planning still runs on a laptop's
-  model.
+  memories, and the planning still runs on a laptop's model. The mission's
+  threads, evidence, charges and audit entries do live in a hosted database
+  now — that is the first slice of P3, and P3 stays open while the memories
+  and the ledger are still local.
 - **An identity store is not a hosted identity provider.** The accounts and
   sessions are real and the proof is against a real database, but there is no
   email confirmation, no recovery channel, no multi-factor step and no
