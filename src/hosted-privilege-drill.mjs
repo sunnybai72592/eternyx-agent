@@ -37,6 +37,7 @@ import { connectPostgres, redactPostgresUrl } from './postgres-client.mjs';
 import { auditEffectivePrivileges, applyPrivilegeHardening, agentSchemas } from './hosted-privilege-audit.mjs';
 import { createHostedThreadStore, MISSION_SCHEMA } from './muse/hosted-thread-store.mjs';
 import { createHostedIdentityStore, IDENTITY_SCHEMA } from './hosted-identity-service.mjs';
+import { finalizeDrillReport, runVerifiedCleanup } from './hosted-drill-cleanup.mjs';
 
 const IDENTITY_CANDIDATE = 'db/identity-candidate.sql';
 const MISSION_CANDIDATE = 'db/mission-candidate.sql';
@@ -87,6 +88,9 @@ export async function runHostedPrivilegeDrill({
       credentialIsolation: false
     },
     cleanup: 'not-attempted',
+    cleanupVerified: false,
+    cleanupDetail: null,
+    workCompleted: false,
     hostedVerified: false,
     externalActions: false,
     reasons: [],
@@ -101,6 +105,7 @@ export async function runHostedPrivilegeDrill({
 
   let client = null;
   const createdSchemas = [];
+  let cleanup = { status: 'failed', verified: false, reasons: ['CLEANUP_NOT_REACHED'], detail: null };
   try {
     client = await connectPostgres({ url: databaseUrl, ca: transport.sslrootcert, applicationName: 'eternyx-agent-privilege-drill' });
     report.externalActions = true;
@@ -234,34 +239,47 @@ export async function runHostedPrivilegeDrill({
     if (!report.isolation.accountIsolation) report.reasons.push('THE_ACCOUNTS_WERE_NOT_ISOLATED');
     if (!report.isolation.credentialIsolation) report.reasons.push('THE_CREDENTIALS_WERE_NOT_ISOLATED');
 
-    report.cleanup = 'complete';
-    // A reason is a failure. The drill does not pass with a caveat.
-    report.status = report.reasons.length === 0 ? 'passed' : 'failed';
-    report.hostedVerified = report.status === 'passed';
+    report.workCompleted = true;
   } catch (error) {
     report.reasons.push(failure(error));
   } finally {
     // The drill cleans up only what it created: its own rows, and the
     // schemas it created. A schema that was already there is left alone.
-    try {
-      if (client) {
-        await client.query(
-          'delete from ' + MISSION_SCHEMA + '.missions where actor like $1',
-          [stamp + '-%']
-        );
-        await client.query(
-          'delete from ' + IDENTITY_SCHEMA + '.accounts where email like $1',
-          [stamp + '-%']
-        );
-        for (const schema of createdSchemas) {
-          await client.execute('drop schema if exists ' + schema + ' cascade;');
+    cleanup = await runVerifiedCleanup(client, {
+      deletes: [
+        {
+          label: 'missions',
+          sql: 'delete from ' + MISSION_SCHEMA + '.missions where actor like $1',
+          parameters: [stamp + '-%']
+        },
+        {
+          label: 'accounts',
+          sql: 'delete from ' + IDENTITY_SCHEMA + '.accounts where email like $1',
+          parameters: [stamp + '-%']
         }
-        report.cleanup = 'complete';
-      }
-    } catch (error) {
-      report.reasons.push('CLEANUP_FAILED_' + failure(error));
-    }
+      ],
+      // The read-back is independent of the delete: the rows are counted
+      // again, and a delete that silently did nothing must not pass.
+      verifications: [
+        {
+          label: 'missions',
+          sql: 'select count(*)::int as count from ' + MISSION_SCHEMA + '.missions where actor like $1',
+          parameters: [stamp + '-%']
+        },
+        {
+          label: 'accounts',
+          sql: 'select count(*)::int as count from ' + IDENTITY_SCHEMA + '.accounts where email like $1',
+          parameters: [stamp + '-%']
+        }
+      ],
+      drops: createdSchemas
+    });
+    report.cleanupDetail = cleanup.detail;
     try { if (client) await client.close(); } catch { /* nothing left to close */ }
   }
+  // The verdict is calculated after the cleanup has run, so a cleanup that
+  // failed can never be reported as a pass. A reason is a failure: the drill
+  // does not pass with a caveat.
+  finalizeDrillReport(report, cleanup);
   return report;
 }
