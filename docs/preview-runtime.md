@@ -264,6 +264,25 @@ preview waits for that marker instead of clicking a button that would do
 nothing yet, and a page that never sets it is a page that failed to load
 rather than a page that is still busy.
 
+## The window owns the layout
+
+The page is a viewport-height column: the header, the banner and the footer
+take their natural height, and the workspace takes the rest of the window.
+The conversation scrolls **inside** the workspace, and the composer is a fixed
+part of that column, so it sits at the bottom of the window at every size
+instead of sliding below the fold on a short screen.
+
+The same rule applies to the shared local web layer: a sticky header that
+floats over the page hides whatever the browser scrolls to the top, so a
+control that was scrolled into view can end up under the header and stop being
+clickable. The shell owns the scrolling there too, and the content never
+scrolls underneath the header. Form controls additionally reserve room above
+themselves, so focusing one never has to fight the bar.
+
+Both rules are measured, not assumed: the browser leg asserts that the
+composer is within eighty pixels of the bottom of the window, and the
+operations leg clicks a control that had to be scrolled to.
+
 ## The logo
 
 The product wears its own mark. The orbital emblem from the product's logo

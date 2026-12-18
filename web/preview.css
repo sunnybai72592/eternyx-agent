@@ -31,11 +31,17 @@ body.muse{
   --muse-agent:#ececed;
  --muse-shadow:0 1px 2px rgba(31,28,26,.05),0 18px 40px -30px rgba(31,28,26,.35);
  --muse-radius:22px;
- background:var(--muse-bg);
- color:var(--muse-text);
- min-height:100vh;
- display:flex;
- flex-direction:column;
+  background:var(--muse-bg);
+  color:var(--muse-text);
+  /* The shell owns the viewport: the top bar, the banner and the footer take
+     their natural height and the workspace takes the rest, so the composer
+     always sits at the bottom of the window instead of below the fold on a
+     short screen. */
+  height:100vh;
+  height:100dvh;
+  overflow:hidden;
+  display:flex;
+  flex-direction:column;
 }
 html[data-theme=dark] body.muse{
  --muse-bg:#0e0f12;
@@ -70,7 +76,7 @@ html[data-theme=graphite] body.muse{
    depth on it. */
 body.muse::before{display:none}
 body.muse::after{display:none}
-body.muse footer{margin-top:0;padding:14px 22px 22px;text-align:center;background:var(--muse-rail);border-top:1px solid var(--muse-line)}
+body.muse footer{margin-top:0;padding:14px 22px 22px;text-align:center;background:var(--muse-rail);border-top:1px solid var(--muse-line);flex:none}
 body.muse .skip{background:var(--muse-panel);color:var(--muse-text);border-radius:10px}
 
 /* The top bar: brand on the left, account on the right, hairline between. */
@@ -133,6 +139,8 @@ body.muse .account-gate{
   max-width:560px;margin:clamp(24px,6vw,64px) auto;padding:clamp(22px,3.4vw,34px);
   background:var(--muse-panel);border:1px solid var(--muse-line);border-radius:24px;
   box-shadow:var(--muse-shadow);
+  /* The gate scrolls inside the workspace instead of pushing the page. */
+  overflow:auto;min-height:0;align-self:stretch;
 }
 body.muse .account-gate h2{letter-spacing:-.03em}
 body.muse .account-gate form{border-top:1px solid var(--muse-line);margin-top:18px;padding-top:18px}

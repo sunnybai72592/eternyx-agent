@@ -27,6 +27,7 @@ import {createAutonomyRuntime} from './autonomy-runtime.mjs';
 import {defineCommand,createExecutionRuntime} from './execution-runtime.mjs';
 import {acceptOsSandboxEndToEnd} from './os-sandbox-acceptance.mjs';
 import {acceptGovernedBrowserEndToEnd} from './governed-browser-acceptance.mjs';
+import {BROWSER_BINARY_CANDIDATES,findBrowserBinary,resolveBrowserBinary} from './browser-binary.mjs';
 import {acceptMandateLedgerEndToEnd} from './mandate-ledger-acceptance.mjs';
 import {acceptEscalationEndToEnd} from './escalation-acceptance.mjs';
 import {acceptMandateHostEndToEnd} from './mandate-host-acceptance.mjs';
@@ -2099,6 +2100,38 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      }
     }
    t=start();{
+     // The browser is found on the host, and its absence is a refusal.
+     //
+     // A runtime that names one path for the browser works on one machine and
+     // refuses everywhere else, and the refusal it produces — "the browser
+     // binary was denied" — reads like a security decision when it is really
+     // a missing file. The browser must be resolved from the places the same
+     // Chromium is installed, and a host with no browser must be told there
+     // is no browser rather than downloading one.
+     const binaryDoc=readFileSync(join(root,'docs','browser-binary.md'),'utf8');
+     assert.match(binaryDoc,/What this does not close/);
+     const binarySource=readFileSync(join(root,'src','browser-binary.mjs'),'utf8');
+     assert.match(binarySource,/What this does not close/);
+     // The list is the same browser under the names a Linux host uses for it.
+     assert.ok(BROWSER_BINARY_CANDIDATES.includes('/usr/bin/google-chrome'));
+     assert.ok(BROWSER_BINARY_CANDIDATES.includes('/usr/bin/chromium-headless-shell'));
+     assert.ok(BROWSER_BINARY_CANDIDATES.every(candidate=>candidate.startsWith('/')));
+     // A directory is not a browser, and a missing candidate is not either.
+     const binaryDir=mkdtempSync(join(dir,'browser-binary-'));
+     try{
+      mkdirSync(join(binaryDir,'not-a-file'));
+      writeFileSync(join(binaryDir,'browser'),'');
+      assert.equal(findBrowserBinary([join(binaryDir,'not-a-file')]),null);
+      assert.equal(findBrowserBinary([join(binaryDir,'missing'),join(binaryDir,'browser')]),join(binaryDir,'browser'));
+      // No browser on the host is no browser, never a download.
+      assert.equal(findBrowserBinary([join(binaryDir,'missing')]),null);
+      assert.equal(resolveBrowserBinary(undefined,[join(binaryDir,'missing')]),null);
+      // A named browser is used exactly as it was named.
+      assert.equal(resolveBrowserBinary('/opt/chromium/chrome'),'/opt/chromium/chrome');
+     }finally{rmSync(binaryDir,{recursive:true,force:true});}
+     pass('a-browser-is-resolved-from-the-host-and-never-downloaded',t);
+     }
+    t=start();{
     // Two hosts cannot both run the same mandate, and an uncertain action
     // is never run again.
     //

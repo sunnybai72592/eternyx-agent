@@ -16,10 +16,15 @@ html[data-theme=light] .launcher-blue{color:#0066a3}html[data-theme=light] .laun
 @media(max-width:800px){.launcher-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:340px){.launcher-grid{gap:8px}.launcher .launcher-tile{min-height:94px;padding:10px}}
 .mobile-nav{display:none}
+/* The header and the content are two separate regions of the page, and the
+   content never scrolls underneath the header. A sticky header that floats
+   over the content hides whatever the browser scrolls to the top of the
+   page, so a control scrolled into view can sit under the header and stop
+   being clickable. The shell owns the scrolling instead. */
+.has-mobile-nav{display:flex;flex-direction:column;height:100vh;height:100dvh;overflow:hidden}
+.has-mobile-nav>.topbar{flex:none}
+.has-mobile-nav>.shell{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
 @media(max-width:800px){
- .has-mobile-nav{display:flex;flex-direction:column;height:100vh;height:100dvh;overflow:hidden}
- .has-mobile-nav>.topbar{flex:none}
- .has-mobile-nav>.shell{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
  .mobile-nav{flex:none;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:7px max(12px,env(safe-area-inset-right,0px)) calc(7px + env(safe-area-inset-bottom,0px)) max(12px,env(safe-area-inset-left,0px));background:var(--surface);border-top:1px solid var(--edge)}
  .mobile-nav a{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:3px;min-height:48px;padding:4px;border-radius:16px;text-decoration:none;color:var(--muted);font-size:.75rem;line-height:1.2}
  .mobile-nav a span{display:block}
@@ -170,7 +175,6 @@ body::after{
 /* The top bar floats over the page, so a control that the browser scrolls to
    must land below it, never under it. Every control reserves room for the
    bar above it, so focusing or clicking one never has to fight the header. */
-html{scroll-padding-top:120px}
 input,textarea,select,button{scroll-margin-top:120px}
 
 /* The mark is the identity, so it gets a real presence: a lit gradient plate
