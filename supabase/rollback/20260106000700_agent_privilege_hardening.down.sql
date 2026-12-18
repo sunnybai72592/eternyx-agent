@@ -1,0 +1,3 @@
+-- Manual rollback for 20260106000700_agent_privilege_hardening.sql. This migration created nothing:
+-- it only revoked privileges. There is no object to drop, and putting the revoked
+-- privileges back is an operator decision about a database this migration did not create.

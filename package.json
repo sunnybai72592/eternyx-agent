@@ -117,6 +117,8 @@
     "hosted:identity:rehearsal": "node src/hosted-identity-cli.mjs --target=rehearsal",
     "hosted:identity:supabase": "node src/hosted-identity-cli.mjs --target=supabase",
     "hosted:mission:rehearsal": "node src/hosted-mission-cli.mjs --target=rehearsal",
-    "hosted:mission:supabase": "node src/hosted-mission-cli.mjs --target=supabase"
+    "hosted:mission:supabase": "node src/hosted-mission-cli.mjs --target=supabase",
+    "hosted:privilege:rehearsal": "node src/hosted-privilege-cli.mjs --target=rehearsal",
+    "hosted:privilege:supabase": "node src/hosted-privilege-cli.mjs --target=supabase"
   }
 }

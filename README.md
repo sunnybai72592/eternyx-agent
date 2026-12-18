@@ -129,6 +129,7 @@ Every subsystem has a design document under `docs/`. Start with:
 - [Browser on this host](docs/browser-binary.md) — how the Chromium on the machine is found, and why a missing one is a refusal
 - [Identity](docs/identity.md) — accounts, sessions and password resets on a real database
 - [Mission plane](docs/mission-plane.md) — the hosted thread, evidence, cost and audit record, and the drill that reads it back from a second host
+- [Privilege hardening](docs/privilege-hardening.md) — the effective-privilege audit over every Agent schema, and the forward migration that clears a legacy leak
 - [Deployment readiness](docs/deployment-readiness.md) — the production gates, the two closed so far and the ones still open
 - [Personal Intelligence OS progress](docs/personal-intelligence-os-progress.md) — the seven-phase roadmap, its acceptance criteria and the evidence so far
 

@@ -117,6 +117,41 @@ twice and the audit entry is not recorded twice. The release gate's leg is
 the reason `NO_HOSTED_CONNECTION` and never passed when there is no hosted
 connection. `docs/mission-plane.md` is the full page.
 
+**What is done, since that slice: the schemas are hardened and proved.** The
+Agent's schemas say in their own SQL that no API role may reach them, and a
+managed database does not read the SQL: it hands `anon`, `authenticated` and
+`service_role` privileges by default, and PostgreSQL grants `EXECUTE` on a new
+function to `PUBLIC` by default. A real leak was found and fixed in the
+rehearsal database, and the fix exposed a second, quieter one — the identity
+and mission candidates revoked the API roles *before* their tables were
+created, which is a revoke on nothing, so those schemas were created with the
+platform's defaults in place.
+
+`src/hosted-privilege-audit.mjs` now audits the **effective** privileges: for
+every relation, every sequence and every routine in every Agent schema it
+asks PostgreSQL, through `has_*_privilege`, what each role may really do — so
+a privilege that arrives through `PUBLIC` or through another role is counted
+rather than hidden. It carries a positive control, so a clean audit of an
+empty database is a failure and not a pass.
+
+`db/privilege-hardening-candidate.sql` is the forward fix for a database that
+was migrated before the revocations existed: it revokes the schema, every
+existing table, sequence, function and procedure, and the default privileges,
+from `PUBLIC` and from the API roles. It is generated into
+`supabase/migrations/20260106000700_agent_privilege_hardening.sql` with its
+manual rollback beside it.
+
+The proof is `src/hosted-privilege-drill.mjs`: it creates the mission and
+identity schemas and shows they are clean the moment they are created, grants
+a privilege **on purpose** and shows the audit sees it, applies the forward
+migration and shows the audit sees it gone, and proves the isolation the
+schema claims — one tenant's mission is invisible to another, one account's
+mission is invisible to another, and one account's password does not open
+another account's session. The release gate's leg is
+`the-agent-schemas-are-hardened-and-isolated`, skipped with the reason
+`NO_HOSTED_CONNECTION` and never passed when there is no hosted connection.
+`docs/privilege-hardening.md` is the full page.
+
 **What is not done, and keeps the gate open.**
 
 - The **memories** the agent recalls are still in a local SQLite file.

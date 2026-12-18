@@ -42,10 +42,14 @@ BEGIN;
 CREATE SCHEMA eternyx_agent_mission;
 REVOKE ALL ON SCHEMA eternyx_agent_mission FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES IN SCHEMA eternyx_agent_mission REVOKE ALL ON TABLES FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA eternyx_agent_mission REVOKE ALL ON SEQUENCES FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA eternyx_agent_mission REVOKE ALL ON FUNCTIONS FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA eternyx_agent_mission REVOKE ALL ON ROUTINES FROM PUBLIC;
 
--- The tables of this schema are revoked from the API roles as well, because a
--- managed database may hand a new table to those roles by default. A schema
--- the Agent reaches by its own connection is not a schema the API may read.
+-- The schema is private to the Agent. The role revokes for the *objects* are
+-- at the end of this file, after the objects exist: a revoke on a table that
+-- does not exist yet is a revoke on nothing, and the tables of this schema
+-- are created below.
 DO $$
 DECLARE
   role_name text;
@@ -53,8 +57,10 @@ BEGIN
   FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
       EXECUTE format('REVOKE ALL ON SCHEMA eternyx_agent_mission FROM %I', role_name);
-      EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA eternyx_agent_mission FROM %I', role_name);
-      EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA eternyx_agent_mission FROM %I', role_name);
+      EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA eternyx_agent_mission REVOKE ALL ON TABLES FROM %I', role_name);
+      EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA eternyx_agent_mission REVOKE ALL ON SEQUENCES FROM %I', role_name);
+      EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA eternyx_agent_mission REVOKE ALL ON FUNCTIONS FROM %I', role_name);
+      EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA eternyx_agent_mission REVOKE ALL ON ROUTINES FROM %I', role_name);
     END IF;
   END LOOP;
 END
@@ -130,8 +136,30 @@ CREATE TABLE eternyx_agent_mission.audit_entries (
   at_ms bigint NOT NULL,
   UNIQUE (actor,tenant,mission_id,seq),
   UNIQUE (actor,tenant,mission_id,idem_key),
-  FOREIGN KEY (actor,tenant,mission_id)
-    REFERENCES eternyx_agent_mission.missions(actor,tenant,mission_id) ON DELETE CASCADE
+    FOREIGN KEY (actor,tenant,mission_id)
+      REFERENCES eternyx_agent_mission.missions(actor,tenant,mission_id) ON DELETE CASCADE
 );
+
+-- The objects exist now, so the objects can be revoked. A managed database
+-- hands a new table to the API roles by default, and a table the API may read
+-- is the whole leak this schema exists to prevent.
+DO $$
+DECLARE
+  role_name text;
+BEGIN
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+      EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA eternyx_agent_mission FROM %I', role_name);
+      EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA eternyx_agent_mission FROM %I', role_name);
+      EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA eternyx_agent_mission FROM %I', role_name);
+      EXECUTE format('REVOKE ALL ON ALL ROUTINES IN SCHEMA eternyx_agent_mission FROM %I', role_name);
+    END IF;
+  END LOOP;
+END
+$$;
+REVOKE ALL ON ALL TABLES IN SCHEMA eternyx_agent_mission FROM PUBLIC;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA eternyx_agent_mission FROM PUBLIC;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA eternyx_agent_mission FROM PUBLIC;
+REVOKE ALL ON ALL ROUTINES IN SCHEMA eternyx_agent_mission FROM PUBLIC;
 
 COMMIT;

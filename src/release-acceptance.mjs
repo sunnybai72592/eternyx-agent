@@ -61,6 +61,7 @@ import {openMuseMemory} from './muse/memory.mjs';
 import {createMuse} from './muse/orchestrator.mjs';
 import {runHostedIdentityDrill} from './hosted-identity-drill.mjs';
 import {runHostedMissionDrill} from './hosted-mission-drill.mjs';
+import {runHostedPrivilegeDrill} from './hosted-privilege-drill.mjs';
 import {readOperatorEnvironment} from './operator-environment.mjs';
 import {runHostedSuite} from './hosted-suite-drill.mjs';
 import {runHostedPoolDrill} from './hosted-pool-drill.mjs';
@@ -1401,7 +1402,7 @@ export async function acceptLocalRelease(){
      // safe to point at a real instance: the plan is complete, and the
      // boundaries are refused rather than crossed.
      const plan=migrationPlan('rehearsal');
-     assert.equal(plan.migrations.length,6);
+     assert.equal(plan.migrations.length,7);
      assert.ok(plan.verify.includes('db/hosted-tenant-acceptance.sql'));
      assert.ok(plan.verify.includes('db/hosted-lease-acceptance.sql'));
      assert.ok(plan.verify.includes('db/supervised-acceptance.sql'));
@@ -1409,6 +1410,9 @@ export async function acceptLocalRelease(){
      assert.ok(plan.migrations.some(m=>m.includes('20260106000500_agent_identity')));
      // The mission plane is a hosted migration like the others.
      assert.ok(plan.migrations.some(m=>m.includes('20260106000600_agent_mission')));
+     // The forward hardening for a database migrated before the revocations
+     // existed is a hosted migration like the others.
+     assert.ok(plan.migrations.some(m=>m.includes('20260106000700_agent_privilege_hardening')));
      // The canonical project is never given the disposable platform stand-in,
      // and the stand-in is never applied to the canonical host.
      assert.throws(()=>applyHostedMigrations({target:'supabase',url:'postgresql://u:p@db.example.test:5432/agent',confirm:CONFIRMATIONS.supabase}),/CANONICAL_TARGET_REQUIRED/);
@@ -4029,6 +4033,56 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       assert.equal(drill.replay.approvalRefused,true);
       assert.equal(drill.cleanup,'complete');
       pass('a-mission-survives-its-host-and-is-read-back-by-a-second-one',t);
+     }
+    }
+    // The privilege hardening.
+    //
+    // This leg proves that the effective privileges the API roles hold over
+    // every object in every Agent schema are none, that the audit sees a
+    // privilege given on purpose, that the forward migration clears it, and
+    // that the isolation the schema claims is real. It does not set
+    // `hostedDatabaseVerified`: that flag's evidence is the hosted suite, and
+    // a drill of another subsystem is not that suite.
+    {
+     let t=start();
+     const auditSource=readFileSync(join(root,'src','hosted-privilege-audit.mjs'),'utf8');
+     assert.match(auditSource,/What this does not close/);
+     const privilegeDoc=readFileSync(join(root,'docs','privilege-hardening.md'),'utf8');
+     assert.match(privilegeDoc,/What this does not close/);
+     // The forward hardening revokes the *objects*, not only the schemas and
+     // the default privileges: the mistake that let a live leak through.
+     const hardeningCandidate=readFileSync(join(root,'db','privilege-hardening-candidate.sql'),'utf8');
+     assert.match(hardeningCandidate,/REVOKE ALL ON ALL TABLES IN SCHEMA/);
+     assert.match(hardeningCandidate,/REVOKE ALL ON ALL SEQUENCES IN SCHEMA/);
+     assert.match(hardeningCandidate,/REVOKE ALL ON ALL FUNCTIONS IN SCHEMA/);
+     assert.match(hardeningCandidate,/What this does not close/);
+     const operatorEnv=readOperatorEnvironment();
+     const databaseUrl=process.env.DATABASE_URL||operatorEnv.DATABASE_URL||null;
+     if(databaseUrl===null){
+      checks.push({id:'the-agent-schemas-are-hardened-and-isolated',state:'skipped',reason:'NO_HOSTED_CONNECTION'});
+     }else{
+      const drill=await runHostedPrivilegeDrill({databaseUrl,target:'rehearsal'});
+      assert.equal(drill.status,'passed',JSON.stringify(drill.reasons));
+      assert.equal(drill.hostedVerified,true);
+      // A schema the drill created must be clean the moment it is created.
+      assert.equal(drill.audit.before.status,'passed');
+      assert.equal(drill.audit.before.violations,0);
+      // The audit must see a privilege given on purpose, and must not see it
+      // after the forward migration.
+      assert.equal(drill.audit.deliberateGrant.applied,true);
+      assert.equal(drill.audit.deliberateGrant.detected,true);
+      assert.equal(drill.audit.afterHardening.status,'passed');
+      assert.equal(drill.audit.afterHardening.violations,0);
+      assert.equal(drill.audit.afterHardening.applied,true);
+      // The positive control: the audit is not an audit of an empty database.
+      assert.equal(drill.audit.before.positiveControl,true);
+      assert.equal(drill.audit.afterHardening.positiveControl,true);
+      // And the isolation the schema claims.
+      assert.equal(drill.isolation.tenantIsolation,true);
+      assert.equal(drill.isolation.accountIsolation,true);
+      assert.equal(drill.isolation.credentialIsolation,true);
+      assert.equal(drill.cleanup,'complete');
+      pass('the-agent-schemas-are-hardened-and-isolated',t);
      }
     }
     // The hosted provider path.
