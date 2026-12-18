@@ -18,3 +18,5 @@ supabase/.temp/
 supabase/.env
 supabase/logs/
 supabase/volumes/
+
+.ideavo-attachments/
