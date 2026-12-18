@@ -94,7 +94,10 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
   if (typeof clock !== 'function') deny('INVALID_MUSE_CONFIG');
   if (!integer(maxSteps, 1, MAX_PLAN_STEPS)) deny('INVALID_MUSE_CONFIG');
 
-  function append(scope, threadId, role, kind, body) {
+  // The store may be local or hosted, and a hosted store answers over the
+  // network, so every write is awaited. Awaiting a local store's answer is
+  // free, and one orchestrator then serves both.
+  async function append(scope, threadId, role, kind, body) {
     return history.appendTurn(scope, threadId, { role, kind, body });
   }
 
@@ -133,8 +136,8 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
   // The objective is the person's words, taken from the thread and never from
   // the plan's rewritten objective, so the bar an action is measured against
   // is the bar the person set — not one the model moved.
-  function goalScope(scope, threadId) {
-    const thread = history.thread(scope, threadId);
+  async function goalScope(scope, threadId) {
+    const thread = await history.thread(scope, threadId);
     // The registered capabilities are part of the reading, so a connector the
     // operator registered is read from the goal's own words by the same rules
     // as the reviewed vocabulary — not held here as a list of examples.
@@ -161,9 +164,9 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
   // rebuilds the same evidence it had before. Each receipt carries the digest
   // of the plan that authorised it, so evidence left over from an earlier
   // plan is not evidence for this one.
-  function recordedReceipts(scope, threadId) {
+  async function recordedReceipts(scope, threadId) {
     const receipts = [];
-    for (const turn of history.turns(scope, threadId)) {
+    for (const turn of await history.turns(scope, threadId)) {
       if (turn.kind !== 'tool' || !turn.body?.receipt) continue;
       receipts.push({
         stepId: turn.body.stepId,
@@ -181,14 +184,14 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
   // The objective is the user's own words, taken from the thread and never
   // from the plan's rewritten objective, and the contract is derived from it
   // again here, so the check cannot be fed a bar the model wrote.
-  function outcomeFor(scope, threadId, plan, digest, respondText) {
-    const thread = history.thread(scope, threadId);
+  async function outcomeFor(scope, threadId, plan, digest, respondText) {
+    const thread = await history.thread(scope, threadId);
     const objective = thread?.objective ?? plan.objective;
     return assessOutcome({
       objective,
       contract: deriveContract(objective),
       steps: plan.steps,
-      receipts: recordedReceipts(scope, threadId),
+      receipts: await recordedReceipts(scope, threadId),
       respondText,
       capabilities: integrationCatalog(),
       planDigest: digest
@@ -197,8 +200,8 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
 
   // A run that is waiting is neither a failure nor a success. The verdict says
   // what is missing and what the person can do about it.
-  function waitingOutcome(scope, threadId, plan, digest, { capability = null, question = null }) {
-    const assessed = outcomeFor(scope, threadId, plan, digest, null);
+  async function waitingOutcome(scope, threadId, plan, digest, { capability = null, question = null }) {
+    const assessed = await outcomeFor(scope, threadId, plan, digest, null);
     return Object.freeze({
       ...assessed,
       verdict: 'waiting',
@@ -232,14 +235,14 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
 
   // Idempotent intake: the same thread id in the same scope returns the same
   // thread, and the goal turn is written exactly once.
-  function start(scope, input) {
+  async function start(scope, input) {
     if (!scopeOK(scope)) deny('INVALID_MUSE_SCOPE');
     if (!exact(input, ['threadId', 'title', 'objective'])) deny('INVALID_MUSE_INPUT');
-    const existing = history.thread(scope, input.threadId);
-    if (existing) return Object.freeze({ thread: existing, turns: history.turns(scope, input.threadId) });
-    const created = history.openThread(scope, input);
-    append(scope, created.threadId, 'user', 'goal', { title: created.title, objective: created.objective });
-    return Object.freeze({ thread: history.thread(scope, created.threadId), turns: history.turns(scope, created.threadId) });
+    const existing = await history.thread(scope, input.threadId);
+    if (existing) return Object.freeze({ thread: existing, turns: await history.turns(scope, input.threadId) });
+    const created = await history.openThread(scope, input);
+    await append(scope, created.threadId, 'user', 'goal', { title: created.title, objective: created.objective });
+    return Object.freeze({ thread: await history.thread(scope, created.threadId), turns: await history.turns(scope, created.threadId) });
   }
 
   // Record what actually happened, from the thread, after a terminal state.
@@ -247,8 +250,8 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
   // memory write failure is a notice and not a change to the run's outcome.
   async function recordEpisodeSafe(scope, threadId, { status, outcome }) {    if (!personal) return false;
     try {
-      const thread = history.thread(scope, threadId);
-      const turns = history.turns(scope, threadId);
+      const thread = await history.thread(scope, threadId);
+      const turns = await history.turns(scope, threadId);
       const planTurn = [...turns].reverse().find(turn => turn.kind === 'plan');
       const tools = [...new Set(turns.filter(turn => turn.kind === 'tool' && typeof turn.body?.tool === 'string').map(turn => turn.body.tool))];
       await personal.recordEpisode(scope, {
@@ -262,7 +265,7 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
       return true;
     } catch (e) {
       try {
-        append(scope, threadId, 'system', 'notice', { reason: 'MEMORY_WRITE_FAILED', code: String(e?.message ?? 'MEMORY_WRITE_FAILED') });
+        await append(scope, threadId, 'system', 'notice', { reason: 'MEMORY_WRITE_FAILED', code: String(e?.message ?? 'MEMORY_WRITE_FAILED') });
       } catch {
         // The run result is already decided; a failing memory write cannot
         // rewrite it and cannot be allowed to hide it.
@@ -275,8 +278,8 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
     const outcome = failedOutcome(code);
     // The failure carries its own outcome, so a thread that is reopened or
     // listed shows what happened instead of showing nothing at all.
-    append(scope, threadId, 'system', 'failure', { ...(stepId ? { stepId } : {}), code, outcome });
-    history.setStatus(scope, threadId, 'failed');
+    await append(scope, threadId, 'system', 'failure', { ...(stepId ? { stepId } : {}), code, outcome });
+    await history.setStatus(scope, threadId, 'failed');
     const memoryRecorded = await recordEpisodeSafe(scope, threadId, { status: 'failed', outcome: code });
     return Object.freeze({
       status: 'failed',
@@ -287,7 +290,7 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
       summary: outcome.summary,
       outcome,
       memoryRecorded,
-      thread: history.thread(scope, threadId)
+      thread: await history.thread(scope, threadId)
     });
   }
 
@@ -308,7 +311,7 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
         const action = effectStepAfter(plan, i);
         let actionInfo = null;
         if (action) {
-          const check = checkActionScope(goalScope(scope, threadId), {
+          const check = checkActionScope(await goalScope(scope, threadId), {
             capability: action.capability,
             input: action.input
           });
@@ -322,11 +325,11 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
             version: carried.version
           };
         }
-        const outcome = waitingOutcome(scope, threadId, plan, digest, { question: step.question });
+        const outcome = await waitingOutcome(scope, threadId, plan, digest, { question: step.question });
         // The notice carries the outcome as well as the question, so a thread
         // that is reopened, listed or exported still says what the run was
         // waiting for and why.
-        append(scope, threadId, 'system', 'notice', {
+        await append(scope, threadId, 'system', 'notice', {
           reason: 'APPROVAL_REQUIRED',
           stepId: step.id,
           question: step.question,
@@ -336,7 +339,7 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
           action: actionInfo,
           outcome
         });
-        history.setStatus(scope, threadId, 'waiting');
+        await history.setStatus(scope, threadId, 'waiting');
         return Object.freeze({
           status: 'waiting',
           threadId,
@@ -349,15 +352,15 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
           verdict: outcome.verdict,
           summary: outcome.summary,
           outcome,
-          thread: history.thread(scope, threadId)
+          thread: await history.thread(scope, threadId)
         });
       }
       if (step.kind === 'respond') {
         // Reaching the reply is not success. The outcome is decided by the
         // check, and the reply is only the agent's claim.
-        const outcome = outcomeFor(scope, threadId, plan, digest, step.text);
-        append(scope, threadId, 'agent', 'outcome', { text: step.text, evidence, digest, outcome });
-        history.setStatus(scope, threadId, 'done');
+        const outcome = await outcomeFor(scope, threadId, plan, digest, step.text);
+        await append(scope, threadId, 'agent', 'outcome', { text: step.text, evidence, digest, outcome });
+        await history.setStatus(scope, threadId, 'done');
         // What is remembered is the proved outcome, never the agent's words:
         // an episode only counts as done when the goal was fully achieved.
         const achieved = outcome.verdict === 'verified' || outcome.verdict === 'answered';
@@ -374,7 +377,7 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
           evidence: Object.freeze(evidence),
           outcome,
           memoryRecorded,
-          thread: history.thread(scope, threadId)
+          thread: await history.thread(scope, threadId)
         });
       }
 
@@ -384,15 +387,15 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
       if (step.kind === 'integration') {
         const info = integrationInfo(step.capability);
         if (!info) {
-          const outcome = waitingOutcome(scope, threadId, plan, digest, { capability: step.capability });
-          append(scope, threadId, 'agent', 'notice', {
+          const outcome = await waitingOutcome(scope, threadId, plan, digest, { capability: step.capability });
+          await append(scope, threadId, 'agent', 'notice', {
             stepId: step.id,
             reason: 'INTEGRATION_REQUIRED',
             capability: step.capability,
             input: step.input,
             outcome
           });
-          history.setStatus(scope, threadId, 'waiting');
+          await history.setStatus(scope, threadId, 'waiting');
           return Object.freeze({
             status: 'waiting',
             threadId,
@@ -402,7 +405,7 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
             verdict: outcome.verdict,
             summary: outcome.summary,
             outcome,
-            thread: history.thread(scope, threadId)
+            thread: await history.thread(scope, threadId)
           });
         }
         const previous = plan.steps[i - 1];
@@ -419,7 +422,7 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
         // person said yes to is the action that would really run — the same
         // amount, the same target, and nothing the goal forbade. A mismatch
         // ends the run with the handler never called.
-        const check = checkActionScope(goalScope(scope, threadId), {
+        const check = checkActionScope(await goalScope(scope, threadId), {
           capability: step.capability,
           input: step.input
         });
@@ -452,7 +455,7 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
         outputHash: result.receipt.outputHash,
         ...provenance
       }));
-      append(scope, threadId, 'tool', 'tool', { stepId: step.id, tool: expected, status: 'verified', planDigest: digest, ...provenance, receipt: result.receipt });
+      await append(scope, threadId, 'tool', 'tool', { stepId: step.id, tool: expected, status: 'verified', planDigest: digest, ...provenance, receipt: result.receipt });
     }
 
     // validatePlan guarantees a terminal last step, so this is unreachable for
@@ -465,16 +468,16 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
   async function run(scope, threadId) {
     if (!scopeOK(scope)) deny('INVALID_MUSE_SCOPE');
     if (!label(threadId)) deny('INVALID_THREAD_ID');
-    const thread = history.thread(scope, threadId);
+    const thread = await history.thread(scope, threadId);
     if (!thread) deny('THREAD_NOT_FOUND');
     if (thread.status !== 'open') deny('THREAD_NOT_OPEN');
 
-    history.transition(scope, threadId, 'open', 'running');
+    await history.transition(scope, threadId, 'open', 'running');
     const expectation = expectationFor(thread.objective);
     // The contract is derived from the user's own words and written to the
     // thread before the plan exists, so the bar the run is judged against is
     // on record before the model has had a say.
-    append(scope, threadId, 'system', 'expectation', { ...expectation, contract: deriveContract(thread.objective) });
+    await append(scope, threadId, 'system', 'expectation', { ...expectation, contract: deriveContract(thread.objective) });
 
     // Memory is offered to the planner as context and nothing more. The plan
     // it returns is still validated, and the executor still decides what runs.
@@ -501,13 +504,13 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
     }
 
     const digest = planDigest(plan);
-    append(scope, threadId, 'agent', 'plan', { objective: plan.objective, steps: plan.steps, digest });
+    await append(scope, threadId, 'agent', 'plan', { objective: plan.objective, steps: plan.steps, digest });
     if (planNeedsResponse(plan)) return fail(scope, threadId, null, 'INTEGRATION_NEEDS_RESPONSE');
     return executeFrom(scope, threadId, plan, digest, 0, []);
   }
 
-  function pendingApproval(scope, threadId) {
-    const turns = history.turns(scope, threadId);
+  async function pendingApproval(scope, threadId) {
+    const turns = await history.turns(scope, threadId);
     const notice = [...turns].reverse().find(turn => turn.kind === 'notice' && turn.body?.reason === 'APPROVAL_REQUIRED');
     const planTurn = [...turns].reverse().find(turn => turn.kind === 'plan');
     return { turns, notice, planTurn };
@@ -520,10 +523,10 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
     if (!label(threadId)) deny('INVALID_THREAD_ID');
     if (!exact(input, ['approvalId', 'confirmation'])) deny('INVALID_MUSE_INPUT');
     if (typeof input.approvalId !== 'string' || typeof input.confirmation !== 'string' || input.confirmation.length > 96) deny('INVALID_MUSE_INPUT');
-    const thread = history.thread(scope, threadId);
+    const thread = await history.thread(scope, threadId);
     if (!thread) deny('THREAD_NOT_FOUND');
     if (thread.status !== 'waiting') deny('THREAD_NOT_WAITING');
-    const { turns, notice, planTurn } = pendingApproval(scope, threadId);
+    const { turns, notice, planTurn } = await pendingApproval(scope, threadId);
     if (!notice || !planTurn) deny('APPROVAL_NOT_FOUND');
     if (input.approvalId !== notice.body.approvalId) deny('APPROVAL_MISMATCH');
     if (input.confirmation !== 'APPROVE ' + notice.body.approvalId) deny('INVALID_CONFIRMATION');
@@ -541,8 +544,8 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
     if (planNeedsResponse(plan)) return fail(scope, threadId, notice.body.stepId, 'INTEGRATION_NEEDS_RESPONSE');
 
     // One atomic claim: a second concurrent or replayed resume loses here.
-    history.transition(scope, threadId, 'waiting', 'running');
-    append(scope, threadId, 'system', 'notice', { reason: 'APPROVAL_GRANTED', stepId: notice.body.stepId, approvalId: notice.body.approvalId });
+    await history.transition(scope, threadId, 'waiting', 'running');
+    await append(scope, threadId, 'system', 'notice', { reason: 'APPROVAL_GRANTED', stepId: notice.body.stepId, approvalId: notice.body.approvalId });
 
     const evidence = [];
     for (const turn of turns) {
@@ -559,20 +562,20 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
     if (!label(threadId)) deny('INVALID_THREAD_ID');
     if (!exact(input, ['approvalId', 'confirmation'])) deny('INVALID_MUSE_INPUT');
     if (typeof input.approvalId !== 'string' || typeof input.confirmation !== 'string' || input.confirmation.length > 96) deny('INVALID_MUSE_INPUT');
-    const thread = history.thread(scope, threadId);
+    const thread = await history.thread(scope, threadId);
     if (!thread) deny('THREAD_NOT_FOUND');
     if (thread.status !== 'waiting') deny('THREAD_NOT_WAITING');
-    const { notice } = pendingApproval(scope, threadId);
+    const { notice } = await pendingApproval(scope, threadId);
     if (!notice) deny('APPROVAL_NOT_FOUND');
     if (input.approvalId !== notice.body.approvalId) deny('APPROVAL_MISMATCH');
     if (input.confirmation !== 'DENY ' + notice.body.approvalId) deny('INVALID_CONFIRMATION');
 
-    history.transition(scope, threadId, 'waiting', 'running');
+    await history.transition(scope, threadId, 'waiting', 'running');
     const outcome = failedOutcome('APPROVAL_DENIED');
     // The refusal carries its outcome, so the thread keeps saying what
     // happened when it is reopened, listed or exported.
-    append(scope, threadId, 'system', 'notice', { reason: 'APPROVAL_DENIED', stepId: notice.body.stepId, approvalId: notice.body.approvalId, outcome });
-    history.setStatus(scope, threadId, 'failed');
+    await append(scope, threadId, 'system', 'notice', { reason: 'APPROVAL_DENIED', stepId: notice.body.stepId, approvalId: notice.body.approvalId, outcome });
+    await history.setStatus(scope, threadId, 'failed');
     const memoryRecorded = await recordEpisodeSafe(scope, threadId, { status: 'failed', outcome: 'APPROVAL_DENIED' });
     return Object.freeze({
       status: 'failed',
@@ -583,21 +586,21 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
       summary: outcome.summary,
       outcome,
       memoryRecorded,
-      thread: history.thread(scope, threadId)
+      thread: await history.thread(scope, threadId)
     });
   }
 
   async function startAndRun(scope, input) {
-    const started = start(scope, input);
+    const started = await start(scope, input);
     return run(scope, started.thread.threadId);
   }
 
-  function status(scope, threadId) {
+  async function status(scope, threadId) {
     if (!scopeOK(scope)) deny('INVALID_MUSE_SCOPE');
     if (!label(threadId)) deny('INVALID_THREAD_ID');
-    const thread = history.thread(scope, threadId);
+    const thread = await history.thread(scope, threadId);
     if (!thread) return null;
-    return Object.freeze({ thread, turns: history.turns(scope, threadId) });
+    return Object.freeze({ thread, turns: await history.turns(scope, threadId) });
   }
 
   return Object.freeze({ start, run, startAndRun, resume, reject, status });

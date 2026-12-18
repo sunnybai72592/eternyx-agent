@@ -186,10 +186,10 @@ test('a gateway failure fails the thread with its code', async (t) => {
   assert.equal(result.code, 'MODEL_GATEWAY_BUDGET_EXHAUSTED');
 });
 
-test('intake is idempotent for the same thread', (t) => {
+test('intake is idempotent for the same thread', async (t) => {
   const { store, muse } = fixture(t);
-  const a = muse.start(scope, { threadId: 't1', title: 'Measure', objective: 'measure red blue' });
-  const b = muse.start(scope, { threadId: 't1', title: 'Measure', objective: 'measure red blue' });
+  const a = await muse.start(scope, { threadId: 't1', title: 'Measure', objective: 'measure red blue' });
+  const b = await muse.start(scope, { threadId: 't1', title: 'Measure', objective: 'measure red blue' });
   assert.deepEqual(a.thread, b.thread);
   assert.equal(store.turns(scope, 't1').length, 1);
 });

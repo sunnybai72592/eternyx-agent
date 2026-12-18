@@ -227,6 +227,22 @@ CREATE VIEW eternyx_agent_lease.holders AS
  SELECT name,holder,fence,state,acquired_at,expires_at,updated_at
    FROM eternyx_agent_lease.leases;
 
+-- The view is part of the Agent's own record, and a managed database may
+-- hand a new view to the API roles by default. The promise this file makes is
+-- that no API role may read it, so the privilege is taken back explicitly
+-- rather than left to the platform's defaults.
+DO $$
+DECLARE
+  role_name text;
+BEGIN
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+      EXECUTE format('REVOKE ALL ON eternyx_agent_lease.holders FROM %I', role_name);
+    END IF;
+  END LOOP;
+END
+$$;
+
 -- Recompute the whole event chain. Verification fails closed at the first
 -- broken payload digest, broken link or broken head.
 CREATE FUNCTION eternyx_agent_lease.verify_chain()

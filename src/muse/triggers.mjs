@@ -183,11 +183,11 @@ export function openTriggerEngine({ triggers, muse, store, scope, clock = Date.n
   // Open one thread and run it. The trigger is recorded in the thread's own
   // hash chain, so the engagement is evidence, not just a log line.
   async function engage(trigger, target, at, mandateId) {
-    const existing = muse.status(scope, target.threadId);
+    const existing = await muse.status(scope, target.threadId);
     if (existing && existing.thread.status !== 'open') {
       return record_({ triggerId: trigger.id, kind: trigger.kind, at, threadId: target.threadId, status: 'skipped', reason: 'ALREADY_ENGAGED' });
     }
-    muse.start(scope, { threadId: target.threadId, title: target.title, objective: target.objective });
+    await muse.start(scope, { threadId: target.threadId, title: target.title, objective: target.objective });
     store.appendTurn(scope, target.threadId, {
       role: 'system',
       kind: 'notice',

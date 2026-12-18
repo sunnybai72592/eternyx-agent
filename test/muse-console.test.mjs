@@ -122,7 +122,7 @@ test('a decision without the console token is refused', async (t) => {
   });
   assert.equal(res.status, 403);
   assert.equal(JSON.parse(res.body).error, 'CONSOLE_TOKEN_REQUIRED');
-  assert.equal(muse.status(scope, 't1').thread.status, 'waiting');
+  assert.equal((await muse.status(scope, 't1')).thread.status, 'waiting');
 });
 
 test('the console approves a waiting thread with the exact confirmation', async (t) => {
@@ -136,7 +136,7 @@ test('the console approves a waiting thread with the exact confirmation', async 
   });
   assert.equal(res.status, 200);
   assert.equal(JSON.parse(res.body).status, 'done');
-  assert.equal(muse.status(scope, 't1').thread.status, 'done');
+  assert.equal((await muse.status(scope, 't1')).thread.status, 'done');
 });
 
 test('the console refuses a wrong confirmation', async (t) => {
@@ -150,7 +150,7 @@ test('the console refuses a wrong confirmation', async (t) => {
   });
   assert.equal(res.status, 400);
   assert.equal(JSON.parse(res.body).error, 'INVALID_CONFIRMATION');
-  assert.equal(muse.status(scope, 't1').thread.status, 'waiting');
+  assert.equal((await muse.status(scope, 't1')).thread.status, 'waiting');
 });
 
 test('the console denies a waiting thread', async (t) => {
@@ -164,7 +164,7 @@ test('the console denies a waiting thread', async (t) => {
   });
   assert.equal(res.status, 200);
   assert.equal(JSON.parse(res.body).status, 'failed');
-  assert.equal(muse.status(scope, 't1').thread.status, 'failed');
+  assert.equal((await muse.status(scope, 't1')).thread.status, 'failed');
 });
 
 test('the operator page can post a decision as a form', async (t) => {

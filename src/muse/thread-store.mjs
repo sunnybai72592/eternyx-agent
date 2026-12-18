@@ -68,6 +68,15 @@ function mapThread(row) {
   });
 }
 
+// The canonical form of a turn body and the hash that chains one turn to the
+// next. They are exported so that a store which keeps the same history in
+// another database — the hosted one — produces the same chain and can be
+// verified by the same rule.
+export function canonicalTurnBody(v) { return canon(v); }
+export function turnChainHash(prevHash, { role, kind, at, seq, body }) {
+  return turnHash(prevHash, { role, kind, at, seq, body });
+}
+
 export function openThreadStore(path, { clock = Date.now } = {}) {
   if (typeof path !== 'string' || !isAbsolute(path) || path.includes('\0') || typeof clock !== 'function') deny('INVALID_THREAD_STORE_CONFIG');
   try { if (!lstatSync(path).isFile()) deny('INVALID_THREAD_STORE_PATH'); } catch (e) { if (e.code !== 'ENOENT') throw e; }

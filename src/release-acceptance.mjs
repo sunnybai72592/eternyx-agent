@@ -60,6 +60,7 @@ import {createHttpGatewayAdapter} from './muse/gateway-adapter.mjs';
 import {openMuseMemory} from './muse/memory.mjs';
 import {createMuse} from './muse/orchestrator.mjs';
 import {runHostedIdentityDrill} from './hosted-identity-drill.mjs';
+import {runHostedMissionDrill} from './hosted-mission-drill.mjs';
 import {readOperatorEnvironment} from './operator-environment.mjs';
 import {runHostedSuite} from './hosted-suite-drill.mjs';
 import {runHostedPoolDrill} from './hosted-pool-drill.mjs';
@@ -1400,12 +1401,14 @@ export async function acceptLocalRelease(){
      // safe to point at a real instance: the plan is complete, and the
      // boundaries are refused rather than crossed.
      const plan=migrationPlan('rehearsal');
-     assert.equal(plan.migrations.length,5);
+     assert.equal(plan.migrations.length,6);
      assert.ok(plan.verify.includes('db/hosted-tenant-acceptance.sql'));
      assert.ok(plan.verify.includes('db/hosted-lease-acceptance.sql'));
      assert.ok(plan.verify.includes('db/supervised-acceptance.sql'));
      // The identity schema is a hosted migration like the others.
      assert.ok(plan.migrations.some(m=>m.includes('20260106000500_agent_identity')));
+     // The mission plane is a hosted migration like the others.
+     assert.ok(plan.migrations.some(m=>m.includes('20260106000600_agent_mission')));
      // The canonical project is never given the disposable platform stand-in,
      // and the stand-in is never applied to the canonical host.
      assert.throws(()=>applyHostedMigrations({target:'supabase',url:'postgresql://u:p@db.example.test:5432/agent',confirm:CONFIRMATIONS.supabase}),/CANONICAL_TARGET_REQUIRED/);
@@ -3982,6 +3985,50 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       // suite. The identity gate is proved by this check passing, not by a
       // readiness flag that would claim something wider.
       pass('the-identity-system-runs-on-a-real-database',t);
+     }
+    }
+    // The mission plane.
+    //
+    // This leg proves that a mission — the thread, the turns, the hash chain,
+    // the charges and the audit entries — survives the host that wrote it and
+    // is read back by a second host, and that a replayed mission is not
+    // charged or recorded twice. It does not set `hostedDatabaseVerified`:
+    // that flag's evidence is the hosted suite, and a drill of another
+    // subsystem is not that suite.
+    {
+     let t=start();
+     const missionSource=readFileSync(join(root,'src','muse','hosted-thread-store.mjs'),'utf8');
+     assert.match(missionSource,/What this does not close/);
+     const missionDoc=readFileSync(join(root,'docs','mission-plane.md'),'utf8');
+     assert.match(missionDoc,/What this does not close/);
+     // The reviewed SQL keeps the plane private to the Agent.
+     const missionCandidate=readFileSync(join(root,'db','mission-candidate.sql'),'utf8');
+     assert.match(missionCandidate,/REVOKE ALL ON SCHEMA eternyx_agent_mission FROM PUBLIC/);
+     assert.match(missionCandidate,/What this does not close/);
+     const operatorEnv=readOperatorEnvironment();
+     const databaseUrl=process.env.DATABASE_URL||operatorEnv.DATABASE_URL||null;
+     if(databaseUrl===null){
+      checks.push({id:'a-mission-survives-its-host-and-is-read-back-by-a-second-one',state:'skipped',reason:'NO_HOSTED_CONNECTION'});
+     }else{
+      const drill=await runHostedMissionDrill({databaseUrl,target:'rehearsal'});
+      assert.equal(drill.status,'passed',JSON.stringify(drill.reasons));
+      assert.equal(drill.hostedVerified,true);
+      assert.equal(drill.agent.started,true);
+      assert.equal(drill.agent.waitingForApproval,true);
+      assert.equal(drill.agent.resumed,true);
+      // The same thread, the same turns and the same chain on the second host.
+      assert.equal(drill.durability.threadReadOnHostB,true);
+      assert.equal(drill.durability.turnsOnHostB,drill.durability.turnsOnHostA);
+      assert.equal(drill.durability.chainVerifiedOnHostB,true);
+      // The money and the audit trail came back with the mission.
+      assert.equal(drill.costs.microOnHostB,drill.costs.chargedMicro);
+      assert.equal(drill.costs.replayChargedAgain,false);
+      assert.equal(drill.audit.chainVerifiedOnHostB,true);
+      assert.equal(drill.audit.replayRecordedAgain,false);
+      // The approval that was already granted cannot be granted again.
+      assert.equal(drill.replay.approvalRefused,true);
+      assert.equal(drill.cleanup,'complete');
+      pass('a-mission-survives-its-host-and-is-read-back-by-a-second-one',t);
      }
     }
     // The hosted provider path.

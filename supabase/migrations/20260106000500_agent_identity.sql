@@ -42,6 +42,8 @@ BEGIN
   FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
       EXECUTE format('REVOKE ALL ON SCHEMA eternyx_agent_identity FROM %I', role_name);
+      EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA eternyx_agent_identity FROM %I', role_name);
+      EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA eternyx_agent_identity FROM %I', role_name);
     END IF;
   END LOOP;
 END

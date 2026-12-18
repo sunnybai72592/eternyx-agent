@@ -293,7 +293,7 @@ test('07 a thread of another account cannot be read at all', async (t) => {
     ]
   }]);
   await muse.startAndRun(scope, { threadId: 't1', title: 'Goal', objective: 'Add 12 and 25' });
-  assert.equal(muse.status(other, 't1'), null);
+  assert.equal(await muse.status(other, 't1'), null);
 });
 
 test('07 evidence bound to another plan is rejected and the goal stays unproved', () => {
@@ -363,7 +363,7 @@ test('08 an effect that ran on another amount does not prove the request', async
   assert.equal(result.code, 'THE_AMOUNT_CHANGED');
   assert.equal(calls, 0);
   assert.equal(result.approvalId, undefined);
-  const turns = muse.status(scope, 't1').turns;
+  const turns = (await muse.status(scope, 't1')).turns;
   assert.equal(turns.some(turn => turn.kind === 'notice' && turn.body?.reason === 'APPROVAL_REQUIRED'), false);
 });
 

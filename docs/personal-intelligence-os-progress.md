@@ -269,6 +269,18 @@ entries.
 
 ### Evidence so far
 
+- The first slice of deployment gate **P3 · Durable state** is done: a mission
+  is a hosted record. The thread, its hash-chained turns, the mission's
+  charges and the mission's audit entries live in a real hosted PostgreSQL
+  under one mission id, and the orchestrator awaits its store so the same
+  agent runs against the hosted plane. The drill runs the agent, closes the
+  host that ran it, reads the same mission back from a second host and replays
+  the work — the approval cannot be granted twice, the charge is not charged
+  twice and the audit entry is not recorded twice. The release leg is
+  `a-mission-survives-its-host-and-is-read-back-by-a-second-one`. See
+  `docs/mission-plane.md`. P3 itself stays **open**: the memories and the cost
+  ledger are still local, and the agent's own deployment is still a preview
+  started by hand.
 - Deployment gate **P2 · Identity** is closed (`00a6496`): one scrypt
   implementation, a reviewed hosted schema, hosted and local identity
   services with the same interface, a hosted drill that survives a reconnect,
@@ -283,6 +295,8 @@ entries.
 - The hosted identity proof ran against the rehearsal database, not against a
   managed provider. P2's own page says so.
 - P3–P7 are open, so the hosted path is not yet the product path.
+- The hosted mission proof ran against the rehearsal database, not against a
+  managed provider. The mission plane's own page says so.
 
 ### Next executable action
 
