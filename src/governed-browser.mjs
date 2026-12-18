@@ -48,6 +48,7 @@ import { mkdtempSync, rmSync, realpathSync, statSync, readdirSync, readFileSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { resolveBrowserBinary } from './browser-binary.mjs';
 
 export const GOVERNED_BROWSER_SCHEMA = 'eternyx-governed-browser-v1';
 export const GOVERNED_BROWSER_RECEIPT_SCHEMA = 'eternyx-governed-browser-receipt-v1';
@@ -139,7 +140,12 @@ export function findConfinedProcess(rootPid) {
     if (ppid !== rootPid) continue;
     let cmdline;
     try { cmdline = readFileSync(join('/proc', name, 'cmdline'), 'utf8'); } catch { continue; }
-    if (!cmdline.includes('chrome')) continue;
+    // The browser is the Chromium, and the Chromium is called either
+    // `google-chrome` or `chromium` — including the headless shell, whose
+    // name is `chromium-headless-shell`. Matching on the stem rather than
+    // on one product name is what makes the observation possible on a host
+    // that ships the other one.
+    if (!cmdline.includes('chrom')) continue;
     return Number(name);
   }
   return null;
@@ -322,7 +328,7 @@ export function createGovernedBrowser({
   mode = 'locked',
   scope = null,
   origins = [],
-  browserBinary = '/usr/bin/google-chrome',
+  browserBinary = null,
   sandbox = null,
   clock = Date.now,
   timeoutMs = 20000,
@@ -339,8 +345,12 @@ export function createGovernedBrowser({
   if (typeof sandbox.launcher !== 'function' || typeof sandbox.describe !== 'function') deny('GOVERNED_BROWSER_INVALID_CONFIG');
   if (!Array.isArray(origins) || origins.length < 1 || origins.length > 16) deny('GOVERNED_BROWSER_INVALID_CONFIG');
 
+  // The browser is resolved from the host's candidates when no particular
+  // binary was named. A named binary is used exactly: if it is not there,
+  // the browser is refused rather than silently replaced by another one.
+  const requested = resolveBrowserBinary(browserBinary);
   let binary;
-  try { binary = realpathSync(browserBinary); if (!statSync(binary).isFile()) throw Error(); } catch { deny('GOVERNED_BROWSER_BINARY_DENIED'); }
+  try { binary = realpathSync(requested); if (!statSync(binary).isFile()) throw Error(); } catch { deny('GOVERNED_BROWSER_BINARY_DENIED'); }
 
   const owner = { actor: scope.actor, tenant: scope.tenant };
   const allowed = new Map();

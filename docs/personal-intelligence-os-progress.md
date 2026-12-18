@@ -139,6 +139,86 @@ phase.
 - The preview registers no connector, so any effect the goal names is
   `blocked` there and says so. That is the honest state, not a defect.
 
+### Phase 1 follow-up — the four verification gaps
+
+Phase 1 was reopened for four gaps, all of which are now closed on the branch
+`feat/muse-scope-verification`.
+
+1. **An action outside the goal could reach the handler.** An approval
+   answers *may this happen?*, not *is this what the goal asked for?* A goal
+   that said "Send 500 dollars to alice" could be planned as "send 500
+   dollars to bob", and the mismatch was only detected after the effect. The
+   scope is now read from the goal's own words before the approval is offered
+   and re-checked immediately before dispatch, so a substitution fails with
+   the handler never called. See `docs/muse-scope.md`.
+2. **A write receipt proved only that the handler ran.** A receipt that
+   named a version proved nothing. A write is now proved by a destination
+   and a revision, and — when the capability declares which argument carries
+   the content — by the digest of the content read back from the
+   destination.
+3. **The preview showed an approval that had already been used.** The
+   approval is now offered only while it is open, and the approval card in
+   the conversation shows the action (destination, amount, version) rather
+   than a description of it.
+4. **The release gate had no leg for the gate.** The leg
+   `a-muse-action-outside-the-goal-never-reaches-the-handler` is in
+   `src/release-acceptance.mjs` and asserts the handler-call count.
+
+Three browser legs that were failing in CI were fixed in the same branch,
+each tracked separately and none of them by weakening an assertion:
+
+- **Keyboard focus.** `web/style.css` had a rule that removed the outline
+  from every focused text input with a higher specificity than the global
+  focus-visible rule, so a focused control had no visible ring. The rule is
+  now split so the ring is drawn for keyboard focus and only suppressed for
+  pointer focus.
+- **The header covering the confirmation checkbox.** The sticky top bar
+  overlaid the document scroller, so anything the browser scrolled into view
+  landed under the header and the click was intercepted by the header. The
+  shell now owns the scrolling at every width, so the content never passes
+  under the bar.
+- **The composer below the fold.** At a short viewport the page scrolled and
+  the composer dock fell below the window. The preview shell is now a
+  viewport-height column with the conversation scrolling inside it, so the
+  composer is pinned to the bottom of the window.
+
+The browser binary was also resolved by name in two runtimes, which worked on
+one machine and refused on every other. It is now resolved from the places a
+Linux host installs the same Chromium, and a host with no browser is a
+refusal rather than a download. See `docs/browser-binary.md`.
+
+#### Verification results for the follow-up
+
+- **Focused run.** `node --test test/muse-scope.test.mjs test/muse-outcome.test.mjs
+  test/preview-muse.test.mjs   test/muse-orchestrator.test.mjs
+  test/browser-binary.test.mjs` → **89/89 pass**.
+- **Full suite.** `npm test` (with `ETERNYX_BROWSER_TEST=1`) → **2936 tests /
+  2927 pass / 0 fail / 9 skipped**. The three browser legs that were failing
+  in CI now pass: `test/mission-control-browser.test.mjs`,
+  `test/operations-browser.test.mjs` and `test/preview-ui.test.mjs`.
+- **Release gate.** `npm run accept:release-local` → **exit 0**, `"state":
+  "passed"`, including the new legs `a-muse-action-outside-the-goal-never-reaches-the-handler`
+  and `a-browser-is-resolved-from-the-host-and-never-downloaded`.
+- **Composer measurement** (DevTools protocol, live preview): the gap
+  between the bottom of the window and the bottom of the composer dock is
+  **55px at 1280×850, 55px at 800×600, 73px at 390×844 and 9px at 800×400**
+  — inside the 80px the assertion allows, at every size measured.
+- **What could not run.** The browser legs need a Chromium; this sandbox has
+  one at `/usr/bin/chromium-headless-shell` and Chrome for Testing 158 at
+  `/home/user/.cache/chrome158/`. The journey and measurement scripts are
+  scratch scripts under `/tmp` and are deliberately not committed.
+
+#### Remaining limitations of the follow-up
+
+- The scope rules recognise a small, deliberate English shape. A goal
+  phrased outside that shape yields no scope, and is checked only for the
+  effects it names.
+- The gate compares what the goal named with what the action carries. It
+  does not judge whether the goal was a good idea, and it cannot read back a
+  connector that offers no read-back.
+- The layout fixes are proven at the sizes measured above, in one browser
+  engine, at one device-pixel ratio. They are not a visual design review.
+
 ### Rollback
 
 Revert the Phase 1 commit. The thread schema is unchanged (the contract rides
@@ -149,7 +229,9 @@ shows it as unproven rather than as a success.
 
 ### Next executable action
 
-Phase 1 is complete. Commit it, then open **Phase 2** — one identity and
+Phase 1 is complete, and the follow-up that closed its four verification gaps
+is open as **PR #316** (branch `feat/muse-scope-verification`, commits
+`5a46efb` and `bded50a`). Merge it, then open **Phase 2** — one identity and
 recoverable missions — by starting with deployment gate **P3 · Durable
 state**: bind threads, goals, personal memory, approvals, evidence and the
 ledger to the approved hosted PostgreSQL path, with tenant ownership,

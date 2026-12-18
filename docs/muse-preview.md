@@ -51,6 +51,18 @@ origin rule and the same body limit as the rest of the workspace.
 6. **The model budget still applies.** A goal spends one call from the
    account's hourly budget, and the refusal is the same `MODEL_QUOTA_EXCEEDED`
    the chat surface returns.
+7. **The action is shown with the question.** The approval carries the
+   destination, the amount and the version taken from the plan's own trusted
+   arguments, so the decision is made about the action and not about a
+   description of it. The action is also checked against the goal's own words
+   before the question is asked and again immediately before dispatch — see
+   [the scope of a goal](muse-scope.md).
+8. **The controls are offered only while the approval is open.** A thread
+   waiting for a decision shows its **Approve**/**Refuse** pair; a thread whose
+   approval was granted or refused shows none, because that decision can no
+   longer be made. The verdict of the thread — `waiting`, `failed`, `partial`,
+   `verified` — is read from the thread itself, so it survives being reopened,
+   listed, restarted and exported.
 
 ## The plan the model writes
 

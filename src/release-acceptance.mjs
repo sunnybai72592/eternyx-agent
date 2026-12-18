@@ -27,6 +27,7 @@ import {createAutonomyRuntime} from './autonomy-runtime.mjs';
 import {defineCommand,createExecutionRuntime} from './execution-runtime.mjs';
 import {acceptOsSandboxEndToEnd} from './os-sandbox-acceptance.mjs';
 import {acceptGovernedBrowserEndToEnd} from './governed-browser-acceptance.mjs';
+import {BROWSER_BINARY_CANDIDATES,findBrowserBinary,resolveBrowserBinary} from './browser-binary.mjs';
 import {acceptMandateLedgerEndToEnd} from './mandate-ledger-acceptance.mjs';
 import {acceptEscalationEndToEnd} from './escalation-acceptance.mjs';
 import {acceptMandateHostEndToEnd} from './mandate-host-acceptance.mjs';
@@ -52,7 +53,7 @@ import {runMandatePartitionDrill} from './mandate-partition-drill.mjs';
 import {openThreadStore} from './muse/thread-store.mjs';
 import {scriptedGateway,createModelGateway,functionGateway} from './muse/model-gateway.mjs';
 import {createLocalToolExecutor} from './muse/executor.mjs';
-import {defineConnector,createConnectorRegistry,verifyConnectorReceipt} from './muse/connectors.mjs';
+import {defineConnector,createConnectorRegistry,verifyConnectorReceipt,contentDigest} from './muse/connectors.mjs';
 import {defineTrigger,openTriggerEngine} from './muse/triggers.mjs';
 import {openMuseConsole} from './muse/console.mjs';
 import {createHttpGatewayAdapter} from './muse/gateway-adapter.mjs';
@@ -2099,6 +2100,38 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      }
     }
    t=start();{
+     // The browser is found on the host, and its absence is a refusal.
+     //
+     // A runtime that names one path for the browser works on one machine and
+     // refuses everywhere else, and the refusal it produces — "the browser
+     // binary was denied" — reads like a security decision when it is really
+     // a missing file. The browser must be resolved from the places the same
+     // Chromium is installed, and a host with no browser must be told there
+     // is no browser rather than downloading one.
+     const binaryDoc=readFileSync(join(root,'docs','browser-binary.md'),'utf8');
+     assert.match(binaryDoc,/What this does not close/);
+     const binarySource=readFileSync(join(root,'src','browser-binary.mjs'),'utf8');
+     assert.match(binarySource,/What this does not close/);
+     // The list is the same browser under the names a Linux host uses for it.
+     assert.ok(BROWSER_BINARY_CANDIDATES.includes('/usr/bin/google-chrome'));
+     assert.ok(BROWSER_BINARY_CANDIDATES.includes('/usr/bin/chromium-headless-shell'));
+     assert.ok(BROWSER_BINARY_CANDIDATES.every(candidate=>candidate.startsWith('/')));
+     // A directory is not a browser, and a missing candidate is not either.
+     const binaryDir=mkdtempSync(join(dir,'browser-binary-'));
+     try{
+      mkdirSync(join(binaryDir,'not-a-file'));
+      writeFileSync(join(binaryDir,'browser'),'');
+      assert.equal(findBrowserBinary([join(binaryDir,'not-a-file')]),null);
+      assert.equal(findBrowserBinary([join(binaryDir,'missing'),join(binaryDir,'browser')]),join(binaryDir,'browser'));
+      // No browser on the host is no browser, never a download.
+      assert.equal(findBrowserBinary([join(binaryDir,'missing')]),null);
+      assert.equal(resolveBrowserBinary(undefined,[join(binaryDir,'missing')]),null);
+      // A named browser is used exactly as it was named.
+      assert.equal(resolveBrowserBinary('/opt/chromium/chrome'),'/opt/chromium/chrome');
+     }finally{rmSync(binaryDir,{recursive:true,force:true});}
+     pass('a-browser-is-resolved-from-the-host-and-never-downloaded',t);
+     }
+    t=start();{
     // Two hosts cannot both run the same mandate, and an uncertain action
     // is never run again.
     //
@@ -4535,6 +4568,104 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
        assert.ok(approved.outcome.outstanding.some(entry=>entry.id==='record-delete'));
       }finally{store.close();rmSync(outcomeDir,{recursive:true,force:true});}
       pass('a-muse-run-never-reports-a-completion-it-cannot-prove',t);
+     }
+     // The scope gate in front of every side effect.
+     //
+     // The outcome check decides afterwards whether a run proved the goal.
+     // This leg proves the thing that must happen *before*: an action outside
+     // the goal never reaches the handler. The plan asks to send a different
+     // amount, a different person, or an action the goal forbade, and the
+     // gate refuses each one with zero handler calls. The approval the person
+     // sees carries the destination and the amount from the trusted
+     // arguments, and a write is proved only when the receipt confirms where
+     // it landed, which revision it wrote, and — when the capability declares
+     // which argument carries the content — the digest of the content that
+     // was read back from the destination.
+     {
+      let t=start();
+      const scopeDoc=readFileSync(join(root,'docs','muse-scope.md'),'utf8');
+      assert.match(scopeDoc,/What this does not close/);
+      const scopeDir=mkdtempSync(join(tmpdir(),'eternyx-muse-scope-gate-'));
+      const store=openThreadStore(join(scopeDir,'muse.sqlite'));
+      try{
+       const scope={actor:'release-gate',tenant:'local'};
+       const calls=[];
+       const drafts=new Map();
+       const connectors=createConnectorRegistry({connectors:[
+        defineConnector({
+         id:'gate-mail',title:'Gate mail',
+         capabilities:[{name:'mail.send',sideEffect:'write',description:'Send a message.',scopes:[]}],
+         handler:async(_s,{input})=>{calls.push(input);return{destination:'msg-1',revision:1};}
+        }),
+        defineConnector({
+         id:'gate-draft',title:'Gate draft',
+         capabilities:[{name:'draft.save',sideEffect:'write',description:'Save a draft.',scopes:[],contentField:'body'}],
+         handler:async(_s,{input})=>{
+          calls.push(input);
+          const id='draft-'+(drafts.size+1);
+          // The second draft is stored differently from the one the goal
+          // named, and the receipt reports the digest of what was really
+          // stored — so the mismatch is visible to the check.
+          const body=drafts.size===1?input.body.replace('report','summary'):input.body;
+          drafts.set(id,body);
+          return{destination:id,revision:1,contentHash:contentDigest(drafts.get(id))};
+         }
+        })
+       ]});
+       const executor=createLocalToolExecutor({connectors});
+       const moneyPlan=(input)=>({objective:'Send 500 dollars to alice',steps:[
+        {id:'step-1',kind:'approval',title:'Confirm',question:'Send 500 dollars to alice?',risk:'high'},
+        {id:'step-2',kind:'integration',title:'Send',capability:'mail.send',input},
+        {id:'step-3',kind:'respond',title:'Answer',text:'Sent 500 dollars to alice.'}
+       ]});
+       const draftPlan=(input)=>({objective:'Save a report draft',steps:[
+        {id:'step-1',kind:'approval',title:'Confirm',question:'Save the report draft?',risk:'medium'},
+        {id:'step-2',kind:'integration',title:'Save',capability:'draft.save',input},
+        {id:'step-3',kind:'respond',title:'Answer',text:'Saved the report draft.'}
+       ]});
+       const muse=createMuse({store,gateway:createModelGateway({adapter:scriptedGateway([
+        moneyPlan({amount:500,to:'bob'}),
+        moneyPlan({amount:600,to:'alice'}),
+        draftPlan({body:'the report'}),
+        draftPlan({body:'the report'}),
+        moneyPlan({amount:500,to:'alice'})
+       ])}),executor});
+       // A different person: refused before the approval is even offered.
+       const wrongTarget=await muse.startAndRun(scope,{threadId:'gate-scope-target',title:'Send',objective:'Send 500 dollars to alice'});
+       assert.equal(wrongTarget.status,'failed');
+       assert.equal(wrongTarget.code,'THE_TARGET_CHANGED');
+       // A different amount: refused the same way.
+       const wrongAmount=await muse.startAndRun(scope,{threadId:'gate-scope-amount',title:'Send',objective:'Send 500 dollars to alice'});
+       assert.equal(wrongAmount.status,'failed');
+       assert.equal(wrongAmount.code,'THE_AMOUNT_CHANGED');
+       // A draft that really stored the content is proved.
+       const stored=await muse.startAndRun(scope,{threadId:'gate-scope-stored',title:'Save',objective:'Save a report draft'});
+       assert.equal(stored.status,'waiting');
+       assert.equal(stored.action.capability,'draft.save');
+       const storedDone=await muse.resume(scope,'gate-scope-stored',{approvalId:stored.approvalId,confirmation:'APPROVE '+stored.approvalId});
+       assert.equal(storedDone.verdict,'verified');
+       assert.equal(storedDone.outcome.satisfied.length,1);
+       // A draft that stored something else is not proved.
+       const altered=await muse.startAndRun(scope,{threadId:'gate-scope-altered',title:'Save',objective:'Save a report draft'});
+       const alteredDone=await muse.resume(scope,'gate-scope-altered',{approvalId:altered.approvalId,confirmation:'APPROVE '+altered.approvalId});
+       assert.notEqual(alteredDone.verdict,'verified');
+       assert.ok(alteredDone.outcome.outstanding.some(entry=>entry.reason==='THE_STORED_CONTENT_DOES_NOT_MATCH_THE_INTENT'));
+       // The positive control: exactly one call, and the approval showed the
+       // destination and the amount the goal named.
+       const good=await muse.startAndRun(scope,{threadId:'gate-scope-good',title:'Send',objective:'Send 500 dollars to alice'});
+       assert.equal(good.status,'waiting');
+       assert.equal(good.action.destination.length,1);
+       assert.equal(good.action.destination[0],'alice');
+       assert.equal(good.action.amount.length,1);
+       assert.equal(good.action.amount[0],500);
+       const goodDone=await muse.resume(scope,'gate-scope-good',{approvalId:good.approvalId,confirmation:'APPROVE '+good.approvalId});
+       assert.equal(goodDone.verdict,'verified');
+       // Every refused action called no handler at all.
+       const mailCalls=calls.filter(input=>input.amount!==undefined);
+       assert.equal(mailCalls.length,1);
+       assert.deepEqual(mailCalls[0],{amount:500,to:'alice'});
+      }finally{store.close();rmSync(scopeDir,{recursive:true,force:true});}
+      pass('a-muse-action-outside-the-goal-never-reaches-the-handler',t);
      }
      // The provider-neutral model adapter.
      //

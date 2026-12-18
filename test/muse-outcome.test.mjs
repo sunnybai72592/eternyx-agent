@@ -341,10 +341,11 @@ test('07 a receipt for another goal does not prove this one', async (t) => {
 // --- 08: the operation changed after the approval --------------------------
 
 test('08 an effect that ran on another amount does not prove the request', async (t) => {
+  let calls = 0;
   const executor = connectorExecutor({
     capability: 'mail.send',
     sideEffect: 'write',
-    handler: () => ({ artifactId: 'msg-1' })
+    handler: () => { calls += 1; return { destination: 'msg-1', revision: 1 }; }
   });
   const { muse } = fixture(t, [{
     objective: 'Send 500 dollars to alice',
@@ -354,17 +355,23 @@ test('08 an effect that ran on another amount does not prove the request', async
       { id: 's3', kind: 'respond', title: 'Answer', text: 'Sent 500 dollars to alice.' }
     ]
   }], executor);
-  const waiting = await muse.startAndRun(scope, { threadId: 't1', title: 'Goal', objective: 'Send 500 dollars to alice' });
-  const done = await muse.resume(scope, 't1', { approvalId: waiting.approvalId, confirmation: 'APPROVE ' + waiting.approvalId });
-  assert.equal(done.verdict, 'failed');
-  assert.ok(done.outcome.outstanding.some(entry => entry.reason === 'INPUT_MISMATCH'));
+  const result = await muse.startAndRun(scope, { threadId: 't1', title: 'Goal', objective: 'Send 500 dollars to alice' });
+  // The plan would have sent 600 dollars and the goal named 500, so the run
+  // is refused before anybody is asked to approve it: the mismatch is caught
+  // before the question, and the handler is never reached.
+  assert.equal(result.status, 'failed');
+  assert.equal(result.code, 'THE_AMOUNT_CHANGED');
+  assert.equal(calls, 0);
+  assert.equal(result.approvalId, undefined);
+  const turns = muse.status(scope, 't1').turns;
+  assert.equal(turns.some(turn => turn.kind === 'notice' && turn.body?.reason === 'APPROVAL_REQUIRED'), false);
 });
 
 test('08 the same effect with the amount the goal named does prove it', async (t) => {
   const executor = connectorExecutor({
     capability: 'mail.send',
     sideEffect: 'write',
-    handler: () => ({ artifactId: 'msg-1' })
+    handler: () => ({ destination: 'msg-1', revision: 1 })
   });
   const { muse } = fixture(t, [{
     objective: 'Send 500 dollars to alice',

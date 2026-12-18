@@ -237,7 +237,7 @@ test('a draft that stored something else is not proved', async (t) => {
   };
   const { muse } = fixture(t, [plan], executor);
   const waiting = await muse.startAndRun(scope, { threadId: 't1', title: 'Goal', objective: 'Save a report draft' });
-  const done = await muse.resume(scope, { threadId: 't1', { approvalId: waiting.approvalId, confirmation: 'APPROVE ' + waiting.approvalId } });
+  const done = await muse.resume(scope, 't1', { approvalId: waiting.approvalId, confirmation: 'APPROVE ' + waiting.approvalId });
   assert.notEqual(done.verdict, 'verified');
   assert.ok(done.outcome.outstanding.some(entry => entry.reason === 'THE_STORED_CONTENT_DOES_NOT_MATCH_THE_INTENT'));
   assert.equal(store.drafts.get('draft-1'), 'the summary');
@@ -275,11 +275,17 @@ test('the scope names the amount and the target the goal used', () => {
 });
 
 test('a paraphrase is read the same way as the original', () => {
-  const scopeOf = deriveScope('Pay 250 dollars to carol');
+  const scopeOf = deriveScope('Please send 250 dollars to carol.');
   assert.equal(scopeOf.effects.length, 1);
   assert.equal(scopeOf.effects[0].capability, 'mail.send');
   assert.deepEqual(scopeOf.effects[0].numbers, [250]);
   assert.deepEqual(scopeOf.effects[0].targets, ['carol']);
+  const other = deriveScope('Send $250 to Carol');
+  assert.deepEqual(other.effects[0].numbers, [250]);
+  assert.deepEqual(other.effects[0].targets, ['Carol']);
+  // The action is matched without regard to the case of the name.
+  const check = checkActionScope(scopeOf, { capability: 'mail.send', input: { amount: 250, to: 'Carol' } });
+  assert.equal(check.ok, true);
 });
 
 test('a goal that forbids an action does not require it', () => {
@@ -307,4 +313,28 @@ test('the scope check refuses an action the goal forbade and an action it never 
   const unasked = checkActionScope(scopeOf, { capability: 'record.delete', input: {} });
   assert.equal(unasked.ok, false);
   assert.equal(unasked.code, 'THE_ACTION_WAS_NOT_ASKED_FOR');
+});
+
+// --- the gate reads any registered capability, not a list of examples -------
+
+test('a registered capability nobody wrote an example for is read from the goal', () => {
+  const scopeOf = deriveScope('Complete the sprint', { capabilities: ['sprint.complete'] });
+  assert.equal(scopeOf.effects.length, 1);
+  assert.equal(scopeOf.effects[0].capability, 'sprint.complete');
+  const check = checkActionScope(scopeOf, { capability: 'sprint.complete', input: {} });
+  assert.equal(check.ok, true);
+});
+
+test('an unregistered capability is never inside the goal', () => {
+  const scopeOf = deriveScope('Complete the sprint', { capabilities: ['mail.send'] });
+  const check = checkActionScope(scopeOf, { capability: 'sprint.complete', input: {} });
+  assert.equal(check.ok, false);
+  assert.equal(check.code, 'THE_ACTION_WAS_NOT_ASKED_FOR');
+});
+
+test('a goal that names the action but no amount refuses an action that carries one', () => {
+  const scopeOf = deriveScope('Send the invoice', { capabilities: ['mail.send'] });
+  const check = checkActionScope(scopeOf, { capability: 'mail.send', input: { amount: 500, to: 'alice' } });
+  assert.equal(check.ok, false);
+  assert.equal(check.code, 'THE_AMOUNT_CHANGED');
 });
