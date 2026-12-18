@@ -6,7 +6,8 @@ const sources=Object.freeze([
   {file:'20260106000100_supervised_runtime.sql',source:'db/supervised-candidate.sql',schema:'eternyx_agent_supervised'},
   {file:'20260106000200_account_profiles.sql',source:'db/account-candidate.sql',schema:'eternyx_agent_account'},
   {file:'20260106000300_cross_host_lease.sql',source:'db/hosted-lease-candidate.sql',schema:'eternyx_agent_lease'},
-  {file:'20260106000400_tenant_isolation.sql',source:'db/hosted-tenant-candidate.sql',schema:'eternyx_agent_tenant'}
+  {file:'20260106000400_tenant_isolation.sql',source:'db/hosted-tenant-candidate.sql',schema:'eternyx_agent_tenant'},
+  {file:'20260106000500_agent_identity.sql',source:'db/identity-candidate.sql',schema:'eternyx_agent_identity'}
 ]);
 export function migrationDirectory(){return join(root,'supabase','migrations');}
 export function rollbackDirectory(){return join(root,'supabase','rollback');}

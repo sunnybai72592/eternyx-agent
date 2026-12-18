@@ -1,6 +1,6 @@
 # Making ETERNYX production ready
 
-Status: **the plan, and the first gate closed.** The repository already has
+Status: **the plan, and the first two gates closed.** The repository already has
 the agent's governance spine, the tool protocol, the memory, the evidence
 chain and a release gate that proves them, and
 [the production-readiness verdict](production-readiness.md) computes whether the
@@ -18,7 +18,7 @@ section says plainly what is still open.
 | Gate | What it closes | How it is proved | State |
 | --- | --- | --- | --- |
 | **P1 · The service** | The runtime runs as a service: it binds where it is told, it answers liveness and readiness, it records every request with an id, and it drains on a stop signal. | A live runtime on a real port: `/api/health` and `/api/ready` are answered, the reply carries a request id, and one log line per request names the route, the status and the time. | **closed** |
-| **P2 · Identity** | Accounts and sessions are not one hand-rolled row in one local file. Sign-up, sign-in, session lifetime, revocation and password reset are a real identity system on a real database. | A drill that signs up, signs in, restarts the process, signs out everywhere and deletes the account, and shows the session state change is real. | open |
+| **P2 · Identity** | Accounts and sessions are not one hand-rolled row in one local file. Sign-up, sign-in, session lifetime, revocation and password reset are a real identity system on a real database. | A drill that signs up, signs in, restarts the process, signs out everywhere and deletes the account, and shows the session state change is real. | **closed** |
 | **P3 · Durable state** | The threads, the memories, the evidence and the ledger live in a hosted database that survives a restart and is shared by more than one host. | A drill that runs the agent, restarts the process, and reads the same thread back from a second host against the same database. | open |
 | **P4 · A real model** | Planning and chat run against a chosen provider with a credential the operator holds, not against a laptop's model server. | A drill that plans a goal through the hosted provider and shows the plan was validated by the same closed schema before anything ran. | open |
 | **P5 · Secrets and transport** | No credential is in a file, a log or an image; the link to the outside is TLS, and the answer is keyed to a real identity. | A drill that reads the logs and the images and finds no credential, and that refuses a plaintext connection and a foreign `Host`. | open |
@@ -52,6 +52,50 @@ The runtime was a script that listened on a port. It is now a service:
 The proof lives in `test/preview-service.test.mjs` and in the release gate's
 `the-live-preview-runs-as-a-service` leg.
 
+## P2 · Identity, closed
+
+The preview's identity was one row in one SQLite file, and its sessions were
+keys in a `Map` inside one process. An account that vanished when the file was
+deleted and a session that vanished when the process stopped is not an
+identity system. It is now one:
+
+- **One interface, two implementations.** `src/hosted-identity-service.mjs`
+  keeps accounts, sessions and password resets in a real hosted PostgreSQL;
+  `src/local-identity-service.mjs` is the rehearsal store for a sandbox that
+  needs a store it can wipe without a network. The runtime asks for an
+  identity service and does not know which one it got.
+- **A password is never stored, never logged and never compared in the
+  clear.** `src/password-hashing.mjs` is the one implementation — a 16-byte
+  salt, scrypt (N=16384, r=8, p=1), a 64-byte digest, a constant-time
+  comparison — and the local store and the hosted store both use it.
+- **A session token is stored as its SHA-256 digest.** A database that leaks
+  hands over digests, not live sessions. The row carries an expiry and a
+  revocation stamp, and the database compares its own clock.
+- **Signing out everywhere is one statement**, so no session of that account
+  can be missed by a loop that did not see every row.
+- **A password reset is one-use.** The token is stored as its digest, it
+  expires, and it is spent by the same statement that reads it. A spent reset
+  revokes every session of that account.
+- **The schema is private.** `db/identity-candidate.sql` is a first-class
+  hosted migration now (`20260106000500_agent_identity.sql`), in a schema no
+  API role can reach.
+- **The operator's credentials are read from the environment**, and from the
+  repository's gitignored `.env` file when they are not already exported. A
+  value already in the environment is never overwritten and no value is ever
+  printed.
+
+The proof is `src/hosted-identity-drill.mjs`, run against a real managed
+PostgreSQL: it registers, refuses a wrong password, opens a session, closes
+the connection and opens a new one, and the session is still live — the state
+is in the database, not in a process. It spends a reset once and is refused
+the second time, sees the old password stop working and the new one work,
+sees every session revoked by the reset, signs out everywhere, and deletes
+the account with its sessions. The drill leaves the database as it found it.
+
+The release gate's leg is `the-identity-system-runs-on-a-real-database`. With
+no hosted connection it is skipped with the reason `NO_HOSTED_CONNECTION` and
+never passed. `docs/identity.md` is the full page.
+
 ## How the gates are worked
 
 Each gate is a vertical slice, in the same order as every other slice in
@@ -69,10 +113,18 @@ looks right.
 
 ## What this does not close
 
-- **Only the first gate is closed.** P2 to P7 are named, not done. The
+- **Two gates are closed, five are not.** P3 to P7 are named, not done. The
   runtime is still a sandboxed preview with one local SQLite file for its
-  accounts, one for its threads and one for its memories, and sessions that
-  die with the process.
+  threads and one for its memories, and the planning still runs on a laptop's
+  model.
+- **An identity store is not a hosted identity provider.** The accounts and
+  sessions are real and the proof is against a real database, but there is no
+  email confirmation, no recovery channel, no multi-factor step and no
+  federated sign-in. The reset token has to reach a person by some other
+  means. See [identity](identity.md).
+- **The identity proof ran against the rehearsal database.** The managed
+  development database, not the canonical project, unless the operator names
+  the canonical one explicitly.
 - **A service is not a deployment.** Binding one interface, answering a
   health probe and logging a request do not make a system reachable, secure
   or operable in the world. The transport in front of it — TLS, the proxy,

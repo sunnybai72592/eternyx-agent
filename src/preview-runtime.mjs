@@ -7,7 +7,7 @@ import {createConversation,validateChatRequest} from './conversation.mjs';
 import {selectMemoryRecords} from './contextual-memory.mjs';
 import {rankMemory,relatedMemory} from './memory-retrieval.mjs';
 import {openMemoryStore} from './memory.mjs';
-import {openPreviewAccounts} from './preview-accounts.mjs';
+import {openLocalIdentityService} from './local-identity-service.mjs';
 import {openPreviewMissionHistory} from './preview-mission-history.mjs';
 import {openPreviewMuse} from './preview-muse.mjs';
 
@@ -17,7 +17,6 @@ const digest=v=>createHash('sha256').update(JSON.stringify(v)).digest('hex');
 const BODY_LIMIT=65536;
 const SESSION_TTL_MS=8*60*60*1000;
 const REVIEW_TTL_MS=300000;
-const MAX_SESSIONS=512;
 const MAX_REQUESTS_PER_MINUTE=60;
 // A public preview shares one local model and one machine. Each account gets
 // a model budget per hour, so one account cannot take the preview down for
@@ -28,7 +27,16 @@ const MODEL_MEMORY_CONSENT='USE_SELECTED_LOCAL_MEMORY_ONCE';
 // Account errors carry their own status: a duplicate account is a conflict,
 // wrong credentials are an authentication failure, and malformed input is a
 // bad request. They are never flattened into one generic failure.
-const accountStatus=code=>code==='ACCOUNT_EXISTS'||code==='ACCOUNT_CAPACITY'?409:code==='INVALID_CREDENTIALS'?401:400;
+const accountStatus=code=>{
+ if(code==='ACCOUNT_EXISTS'||code==='ACCOUNT_CAPACITY')return 409;
+ if(code==='INVALID_CREDENTIALS')return 401;
+ if(code==='ACCOUNT_UNKNOWN')return 404;
+ // A reset needs a delivery channel. A preview that has none says so as an
+ // unavailable service rather than as a bad request, because nothing the
+ // caller sent was wrong.
+ if(code==='PASSWORD_RESET_UNAVAILABLE')return 503;
+ return 400;
+};
 
 const assets=new Map([
  ['/',['preview.html','text/html; charset=utf-8']],
@@ -82,6 +90,11 @@ export async function startPreviewRuntime({
   chatLocality='local',
   allowRegistration=true,
   maxModelCallsPerHour=MAX_MODEL_CALLS_PER_HOUR,
+  // The identity the preview uses. When a hosted connection is named, the
+  // accounts and the sessions live in that database; otherwise they live in
+  // the local file. The runtime asks the identity service for the identity
+  // and does not know which one it got.
+  hostedDatabaseUrl=null,
   // A service is asked two questions by whatever is in front of it: are you
   // alive, and are you ready to take work. The logger is where the answers
   // and the request record go; it is injected, so the runtime stays silent
@@ -101,8 +114,7 @@ export async function startPreviewRuntime({
  if(chatRouter!==null&&typeof chatRouter.adapter!=='function')deny('INVALID_MODEL_CONFIG');
  if(chatLocality!=='local'&&chatLocality!=='remote')deny('INVALID_INFERENCE_LOCALITY');
  if(chatRouter!==null&&chatModelName===null)deny('INVALID_MODEL_CONFIG');
- const accounts=openPreviewAccounts({path:accountsPath,clock});
- const memory=memoryPath===null?null:openMemoryStore(memoryPath,{clock});
+  const memory=memoryPath===null?null:openMemoryStore(memoryPath,{clock});
  const history=historyPath===null?null:openPreviewMissionHistory({path:historyPath,clock});
  // A purpose the router does not serve leaves its surface off, and says so
  // in the session instead of failing at the first request.
@@ -130,7 +142,6 @@ export async function startPreviewRuntime({
    clock
   });
  const content=new Map([...assets].map(([route,[file,type]])=>[route,{type,body:readFileSync(new URL('../web/'+file,import.meta.url))}]));
- const sessions=new Map();
  const limits=new Map();
  const quotas=new Map();
  let planning=false;
@@ -164,40 +175,41 @@ export async function startPreviewRuntime({
    const start=live?entry.start:now;
    return {limit:maxModelCallsPerHour,used,remaining:Math.max(0,maxModelCallsPerHour-used),resetsAt:start+MODEL_QUOTA_WINDOW_MS};
   }
- function sessionFor(req){
-  // The session token travels in a request header as well as a cookie, because
-  // a preview is framed cross-origin and a strict cookie would not be sent
-  // with the request in that context.
-  const header=req.headers['x-eternyx-preview-session'];
-  let id=typeof header==='string'&&header.trim()?header.trim():null;
-  if(id===null){
-   const raw=req.headers.cookie??'';
-   const match=raw.split(';').map(x=>x.trim()).find(x=>x.startsWith('eternyx_preview='));
-   if(!match)return null;
-   id=match.slice('eternyx_preview='.length);
+  // The identity service owns the accounts and the sessions. The local one
+  // keeps them in a file and a map; the hosted one keeps them in a real
+  // database. The runtime does not know which one it has, and it asks it the
+  // same way either way.
+  const identity=openLocalIdentityService({path:accountsPath,clock});
+  async function sessionFor(req){
+   // The session token travels in a request header as well as a cookie, because
+   // a preview is framed cross-origin and a strict cookie would not be sent
+   // with the request in that context.
+   const header=req.headers['x-eternyx-preview-session'];
+   let token=typeof header==='string'&&header.trim()?header.trim():null;
+   if(token===null){
+    const raw=req.headers.cookie??'';
+    const match=raw.split(';').map(x=>x.trim()).find(x=>x.startsWith('eternyx_preview='));
+    if(!match)return null;
+    token=match.slice('eternyx_preview='.length);
+   }
+   const session=await identity.session(token);
+   if(!session)return null;
+   return session;
   }
-  const session=sessions.get(id);
-  if(!session)return null;
-  if(clock()-session.startedAt>=SESSION_TTL_MS){sessions.delete(id);return null;}
-  session.lastSeen=clock();
-  return session;
- }
- function newSession(account){
-  if(sessions.size>=MAX_SESSIONS)deny('PREVIEW_SESSION_CAPACITY');
-  const id=randomBytes(32).toString('hex');
-  const session={id,account,startedAt:clock(),lastSeen:clock(),pending:null};
-  sessions.set(id,session);
-  return session;
- }
- function scope(session){
-  return {actor:session.account.id,tenant:'preview'};
- }
- function review(session,mission){
-  validateMission(mission);
-  const reviewHash=digest(mission),reviewId=randomBytes(16).toString('hex');
-  session.pending={mission,reviewHash,reviewId,createdAt:clock()};
-  return {state:'awaiting_review',mission,reviewHash,reviewId};
- }
+  function scope(session){
+   return {actor:session.account.id,tenant:'preview'};
+  }
+  // A review that is waiting for a confirmation lives in the runtime, keyed by
+  // the session that asked for it. It is not part of the identity: it is the
+  // short-lived promise that a mission is waiting to be approved, and it
+  // expires with the review window.
+  const reviews=new Map();
+  function review(session,mission){
+   validateMission(mission);
+   const reviewHash=digest(mission),reviewId=randomBytes(16).toString('hex');
+   reviews.set(session.token,{mission,reviewHash,reviewId,createdAt:clock()});
+   return {state:'awaiting_review',mission,reviewHash,reviewId};
+  }
  // A model call fails for different reasons, and the caller deserves to know
  // which: the server was unreachable, it ran out of time, or it answered with
  // something that was not a safe plan. The system fails closed in every case —
@@ -250,7 +262,7 @@ export async function startPreviewRuntime({
    if(req.method==='GET'||req.method==='HEAD'){
     const route=(req.url||'/').split('?')[0];
     if(route==='/api/session'){
-     const session=sessionFor(req);
+     const session=await sessionFor(req);
       return json(200,{mode:'preview-rehearsal',banner:'Preview rehearsal. Local sandbox runtime, not a production deployment.',authenticated:!!session,account:session?session.account:null,planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,historyEnabled:!!history,museEnabled:muse.enabled,musePlannerEnabled:muse.plannerEnabled,model:modelName,chatModel:chatModelName,chatLocality,tools:catalog,registrationEnabled:allowRegistration,...(session?{modelQuota:quotaStatus(session.account.id)}:{})});
     }
     // The two questions a service is asked before anything else is.
@@ -276,19 +288,19 @@ export async function startPreviewRuntime({
      });
     }
     if(route==='/api/missions'){
-     const session=sessionFor(req);
+     const session=await sessionFor(req);
      if(!session)return json(401,{error:'SIGN_IN_REQUIRED'});
      if(!history)return json(503,{error:'LOCAL_HISTORY_DISABLED'});
      return json(200,{missions:history.list(scope(session),20),summary:history.summary(scope(session))});
     }
     if(route==='/api/muse/threads'){
-     const session=sessionFor(req);
+     const session=await sessionFor(req);
      if(!session)return json(401,{error:'SIGN_IN_REQUIRED'});
      if(!muse.enabled)return json(503,{error:'MUSE_DISABLED'});
      return json(200,{threads:muse.list(scope(session))});
     }
     if(route==='/api/muse/thread'){
-     const session=sessionFor(req);
+     const session=await sessionFor(req);
      if(!session)return json(401,{error:'SIGN_IN_REQUIRED'});
      if(!muse.enabled)return json(503,{error:'MUSE_DISABLED'});
      const id=new URL(req.url||'/', 'http://127.0.0.1').searchParams.get('id')??'';
@@ -339,61 +351,76 @@ export async function startPreviewRuntime({
    try{body=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)));}catch{return json(400,{error:'INVALID_JSON'});}
    if(body===null||typeof body!=='object'||Array.isArray(body))return json(400,{error:'INVALID_REQUEST'});
    const url=(req.url||'/').split('?')[0];
-   const session=sessionFor(req);
+   const session=await sessionFor(req);
     if(url==='/api/account/register'){
      if(!allowRegistration)return json(403,{error:'REGISTRATION_DISABLED'});
      if(!exact(body,['email','password'])&&!exact(body,['email','password','displayName']))return json(400,{error:'INVALID_REQUEST'});
      let account;
-     try{account=accounts.register(body);}catch(error){return json(accountStatus(error.message),{error:error.message});}
-     const created=newSession(account);
-     res.setHeader('Set-Cookie',cookie(created.id));
-     return json(200,{account,sessionToken:created.id});
+     try{account=await identity.register(body);}catch(error){return json(accountStatus(error.message),{error:error.message});}
+     const created=await identity.openSession(account);
+     res.setHeader('Set-Cookie',cookie(created.token));
+     return json(200,{account,sessionToken:created.token});
     }
     if(url==='/api/account/sign-in'){
      if(!exact(body,['email','password']))return json(400,{error:'INVALID_REQUEST'});
      let account;
-     try{account=accounts.authenticate(body);}catch(error){return json(accountStatus(error.message),{error:error.message});}
-     const signed=newSession(account);
-     res.setHeader('Set-Cookie',cookie(signed.id));
-     return json(200,{account,sessionToken:signed.id});
+     try{account=await identity.authenticate(body);}catch(error){return json(accountStatus(error.message),{error:error.message});}
+     const signed=await identity.openSession(account);
+     res.setHeader('Set-Cookie',cookie(signed.token));
+     return json(200,{account,sessionToken:signed.token});
     }
-   if(url==='/api/account/sign-out-everywhere'){
-    if(!session)return json(401,{error:'SIGN_IN_REQUIRED'});
-    if(!exact(body,[]))return json(400,{error:'INVALID_REQUEST'});
-    let revoked=0;
-    for(const [id,s] of sessions)if(s.account.id===session.account.id){sessions.delete(id);revoked++;}
-    res.setHeader('Set-Cookie','eternyx_preview=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');
-    return json(200,{signedOut:true,sessionsRevoked:revoked});
-   }
-   if(url==='/api/account/delete'){
-    if(!session)return json(401,{error:'SIGN_IN_REQUIRED'});
-    if(!exact(body,['password']))return json(400,{error:'INVALID_REQUEST'});
-    let account;
-    try{account=accounts.authenticate({email:session.account.email,password:body.password});}catch(error){return json(accountStatus(error.message),{error:error.message});}
-    if(account.id!==session.account.id)return json(403,{error:'CREDENTIALS_MISMATCH'});
-    if(memory)memory.scope(scope(session)).clear();
-    if(history)try{history.clear(scope(session));}catch{}
-    accounts.remove(account.id);
-    for(const [id,s] of sessions)if(s.account.id===account.id)sessions.delete(id);
-    res.setHeader('Set-Cookie','eternyx_preview=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');
-    return json(200,{deleted:true});
-   }
-   if(url==='/api/account/sign-out'){
-    if(!exact(body,[]))return json(400,{error:'INVALID_REQUEST'});
-    const current=session;
-    if(current)sessions.delete(current.id);
-    res.setHeader('Set-Cookie','eternyx_preview=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');
-    return json(200,{signedOut:true});
-   }
-   if(url==='/api/account/profile'){
-    if(!session)return json(401,{error:'SIGN_IN_REQUIRED'});
-    if(!exact(body,['displayName','theme','accent']))return json(400,{error:'INVALID_REQUEST'});
-    accounts.setProfile(session.account.id,{displayName:body.displayName});
-    const updated=accounts.setSettings(session.account.id,{theme:body.theme,accent:body.accent});
-    session.account=updated;
-    return json(200,{account:updated});
-   }
-   if(url.startsWith('/api/account/'))return json(404,{error:'NOT_FOUND'});
+    if(url==='/api/account/sign-out-everywhere'){
+     if(!session)return json(401,{error:'SIGN_IN_REQUIRED'});
+     if(!exact(body,[]))return json(400,{error:'INVALID_REQUEST'});
+     const revoked=await identity.revokeSessionsFor(session.account.id);
+     res.setHeader('Set-Cookie','eternyx_preview=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');
+     return json(200,{signedOut:true,sessionsRevoked:revoked});
+    }
+    if(url==='/api/account/delete'){
+     if(!session)return json(401,{error:'SIGN_IN_REQUIRED'});
+     if(!exact(body,['password']))return json(400,{error:'INVALID_REQUEST'});
+     let account;
+     try{account=await identity.authenticate({email:session.account.email,password:body.password});}catch(error){return json(accountStatus(error.message),{error:error.message});}
+     if(account.id!==session.account.id)return json(403,{error:'CREDENTIALS_MISMATCH'});
+     if(memory)memory.scope(scope(session)).clear();
+     if(history)try{history.clear(scope(session));}catch{}
+     await identity.remove(account.id);
+     await identity.revokeSessionsFor(account.id);
+     res.setHeader('Set-Cookie','eternyx_preview=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');
+     return json(200,{deleted:true});
+    }
+    if(url==='/api/account/sign-out'){
+     if(!exact(body,[]))return json(400,{error:'INVALID_REQUEST'});
+     if(session)await identity.revokeSession(session.token);
+     res.setHeader('Set-Cookie','eternyx_preview=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict');
+     return json(200,{signedOut:true});
+    }
+    if(url==='/api/account/profile'){
+     if(!session)return json(401,{error:'SIGN_IN_REQUIRED'});
+     if(!exact(body,['displayName','theme','accent']))return json(400,{error:'INVALID_REQUEST'});
+     await identity.setProfile(session.account.id,{displayName:body.displayName});
+     const updated=await identity.setSettings(session.account.id,{theme:body.theme,accent:body.accent});
+     return json(200,{account:updated});
+    }
+    if(url==='/api/account/password-reset'){
+     // A reset is asked for without a session: the person who forgot the
+     // password is not signed in. The answer never says whether an account
+     // exists, and the token never comes back to the caller — it goes to the
+     // delivery channel, which a hosted identity has and a sandbox does not.
+     if(!exact(body,['email']))return json(400,{error:'INVALID_REQUEST'});
+     let result;
+     try{result=await identity.requestPasswordReset({email:body.email});}
+     catch(error){return json(accountStatus(error.message),{error:error.message});}
+     return json(200,{state:result.state});
+    }
+    if(url==='/api/account/password-reset/confirm'){
+     if(!exact(body,['token','password']))return json(400,{error:'INVALID_REQUEST'});
+     let account;
+     try{account=await identity.completePasswordReset({token:body.token,password:body.password});}
+     catch(error){return json(accountStatus(error.message),{error:error.message});}
+     return json(200,{account,reset:true});
+    }
+    if(url.startsWith('/api/account/'))return json(404,{error:'NOT_FOUND'});
    // The route set is closed. An unknown route is refused before the session
    // check, so a caller learns that the route does not exist at all.
     const workspaceRoutes=['/api/chat','/api/plan','/api/review','/api/execute','/api/cancel','/api/missions/replay','/api/memory/list','/api/memory/search','/api/memory/rank','/api/memory/related','/api/memory/save','/api/memory/remove','/api/muse/goal','/api/muse/approve','/api/muse/deny'];
@@ -415,7 +442,7 @@ export async function startPreviewRuntime({
     if(!planner)return json(503,{error:'LOCAL_MODEL_DISABLED'});
     if(!modelQuota(session.account.id))return json(429,{error:'MODEL_QUOTA_EXCEEDED'});
     if((!exact(body,['objective'])&&!exact(body,['objective','memoryRefs','consent']))||typeof body.objective!=='string'||!body.objective.trim()||body.objective.length>2000||!body.objective.isWellFormed())return json(400,{error:'INVALID_OBJECTIVE'});
-    session.pending=null;
+     reviews.delete(session.token);
     let selected=null,withheldMemory=[];
     if(Object.hasOwn(body,'memoryRefs')){
      if(!memory)return json(503,{error:'LOCAL_MEMORY_DISABLED'});
@@ -438,13 +465,13 @@ export async function startPreviewRuntime({
    }
    if(url==='/api/execute'||url==='/api/cancel'){
     if(!exact(body,url==='/api/execute'?['reviewId','reviewHash','confirmation']:['reviewId','reviewHash']))return json(400,{error:'INVALID_REVIEW'});
-    const pending=session.pending;
-    if(!pending||body.reviewId!==pending.reviewId||body.reviewHash!==pending.reviewHash)return json(409,{error:'REVIEW_MISMATCH'});
-    if(clock()-pending.createdAt>=REVIEW_TTL_MS||clock()<pending.createdAt){session.pending=null;return json(409,{error:'REVIEW_EXPIRED'});}
-    if(url==='/api/cancel'){session.pending=null;return json(200,{state:'cancelled'});}
-    if(body.confirmation!=='APPROVE '+pending.reviewHash)return json(403,{error:'APPROVAL_REQUIRED'});
-    const mission=pending.mission;
-    session.pending=null;
+     const waiting=reviews.get(session.token);
+     if(!waiting||body.reviewId!==waiting.reviewId||body.reviewHash!==waiting.reviewHash)return json(409,{error:'REVIEW_MISMATCH'});
+     if(clock()-waiting.createdAt>=REVIEW_TTL_MS||clock()<waiting.createdAt){reviews.delete(session.token);return json(409,{error:'REVIEW_EXPIRED'});}
+     if(url==='/api/cancel'){reviews.delete(session.token);return json(200,{state:'cancelled'});}
+     if(body.confirmation!=='APPROVE '+waiting.reviewHash)return json(403,{error:'APPROVAL_REQUIRED'});
+     const mission=waiting.mission;
+     reviews.delete(session.token);
     const runtime=createMissionRuntime({clock});
     const context={actor:session.account.id,tenant:'preview',resource:'local-compute'};
     const grant=runtime.approve(context,mission);
@@ -526,7 +553,7 @@ export async function startPreviewRuntime({
     }
     return json(404,{error:'NOT_FOUND'});
   }catch(error){
-   const safe=['INVALID_OBJECTIVE','INVALID_CHAT_REQUEST','INVALID_CHAT_HISTORY','INVALID_CHAT_HISTORY_CONSENT_REQUIRED','INVALID_MEMORY_REQUEST','MEMORY_CAPACITY','MEMORY_NOT_FOUND','MEMORY_CONFLICT','INVALID_MISSION','INVALID_TASK','TOOL_DENIED','INVALID_INPUT','CONTEXT_CONSENT_REQUIRED','CONTEXT_SELECTION_INVALID','INVALID_SELECTED_MEMORY','ACCOUNT_EXISTS','ACCOUNT_CAPACITY','INVALID_EMAIL','INVALID_PASSWORD','INVALID_DISPLAY_NAME','INVALID_CREDENTIALS','ACCOUNT_UNKNOWN','INVALID_SETTINGS'];
+   const safe=['INVALID_OBJECTIVE','INVALID_CHAT_REQUEST','INVALID_CHAT_HISTORY','INVALID_CHAT_HISTORY_CONSENT_REQUIRED','INVALID_MEMORY_REQUEST','MEMORY_CAPACITY','MEMORY_NOT_FOUND','MEMORY_CONFLICT','INVALID_MISSION','INVALID_TASK','TOOL_DENIED','INVALID_INPUT','CONTEXT_CONSENT_REQUIRED','CONTEXT_SELECTION_INVALID','INVALID_SELECTED_MEMORY','ACCOUNT_EXISTS','ACCOUNT_CAPACITY','INVALID_EMAIL','INVALID_PASSWORD','INVALID_DISPLAY_NAME','INVALID_CREDENTIALS','ACCOUNT_UNKNOWN','INVALID_SETTINGS','INVALID_RESET_TOKEN','PASSWORD_RESET_UNAVAILABLE'];
    return json(400,{error:safe.includes(error?.message)?error.message:'INVALID_REQUEST'});
   }
  });
@@ -541,7 +568,7 @@ export async function startPreviewRuntime({
   origin:'http://127.0.0.1:'+address.port,
   close:async()=>{
    await new Promise((resolve,reject)=>{server.close(e=>e?reject(e):resolve());server.closeAllConnections();});
-    accounts.close();
+    identity.close();
     memory?.close();
     muse.close();
   }

@@ -113,6 +113,8 @@
     "hosted:lease:supabase": "node src/hosted-lease-runtime-cli.mjs --target=supabase",
     "hosted:lease:rehearsal": "node src/hosted-lease-runtime-cli.mjs --target=rehearsal",
     "hosted:business:supabase": "node src/hosted-business-acceptance-cli.mjs --target=supabase",
-    "hosted:business:rehearsal": "node src/hosted-business-acceptance-cli.mjs --target=rehearsal"
+    "hosted:business:rehearsal": "node src/hosted-business-acceptance-cli.mjs --target=rehearsal",
+    "hosted:identity:rehearsal": "node src/hosted-identity-cli.mjs --target=rehearsal",
+    "hosted:identity:supabase": "node src/hosted-identity-cli.mjs --target=supabase"
   }
 }

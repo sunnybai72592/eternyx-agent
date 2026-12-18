@@ -33,17 +33,34 @@ static edge preview.
 
 ## Accounts
 
-`src/preview-accounts.mjs` is a local SQLite account store. Passwords are
-hashed with `scrypt` (N=16384, r=8, p=1), verified with a constant-time
-comparison, and never stored or echoed. The email address is the account key,
-the display name and the theme and accent are the profile, and the store
-refuses a duplicate email, a weak password and a full store.
+The preview asks an identity service for its identity and does not know which
+one it got. There are two, and they speak one interface:
 
-Sessions are process-local and expire after eight hours. The session token is
-returned to the page and sent in the `X-Eternyx-Preview-Session` header, with
-an `HttpOnly` cookie as a fallback, because a preview can be framed
-cross-origin and a strict cookie would not travel with the request in that
-context.
+- `src/local-identity-service.mjs` — the rehearsal store. One SQLite file
+  (`src/preview-accounts.mjs`) for the accounts, and the sessions in the
+  memory of the process that opened it. It is what a sandbox needs: a store
+  it can wipe without a network.
+- `src/hosted-identity-service.mjs` — the hosted store. Accounts, sessions and
+  password resets in a real hosted PostgreSQL, with the session token stored
+  as its digest. This is the one the release gate proves. See
+  [identity](identity.md).
+
+Passwords are hashed in one place, `src/password-hashing.mjs`: `scrypt`
+(N=16384, r=8, p=1) with a 16-byte salt and a 64-byte digest, verified with a
+constant-time comparison, and never stored or echoed. The email address is the
+account key, the display name and the theme and accent are the profile, and
+the store refuses a duplicate email, a weak password and a full store.
+
+Sessions expire after eight hours. The session token is returned to the page
+and sent in the `X-Eternyx-Preview-Session` header, with an `HttpOnly` cookie
+as a fallback, because a preview can be framed cross-origin and a strict
+cookie would not travel with the request in that context.
+
+The account routes are `register`, `sign-in`, `sign-out`,
+`sign-out-everywhere`, `delete`, `profile`, `password-reset` and
+`password-reset/confirm`. A reset request never says whether an account
+exists, and the reset token goes to a delivery channel rather than back to the
+caller.
 
 ## The account lifecycle
 

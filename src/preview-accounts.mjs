@@ -1,5 +1,12 @@
 import {DatabaseSync} from 'node:sqlite';
-import {randomBytes,randomUUID,scryptSync,timingSafeEqual} from 'node:crypto';
+import {randomUUID} from 'node:crypto';
+import {hashPassword, verifyPassword} from './password-hashing.mjs';
+
+// The hash and its verification live in one module, so the local rehearsal
+// and the hosted identity system cannot drift apart in how they treat a
+// secret. They are re-exported here because this module is where the preview's
+// account store has always lived.
+export {hashPassword, verifyPassword};
 
 const deny=code=>{throw Error(code);};
 const APP_ID=1163152733;
@@ -7,23 +14,8 @@ const MAX_ACCOUNTS=256;
 const email=v=>typeof v==='string'&&v.length<=254&&v.trim()===v&&/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v);
 const password=v=>typeof v==='string'&&v.length>=12&&v.length<=1024;
 const display=v=>typeof v==='string'&&v.length<=64&&v.trim()===v&&v.length>0;
-const SCRYPT={N:16384,r:8,p:1,maxmem:64*1024*1024};
 const themes=['dark','light','graphite','system'],accents=['violet','blue','teal','amber','rose'];
 
-export function hashPassword(plain,salt=randomBytes(16)){
- if(!password(plain))deny('INVALID_PASSWORD');
- const bytes=scryptSync(plain,salt,64,SCRYPT);
- return {salt:salt.toString('base64'),hash:bytes.toString('base64')};
-}
-
-export function verifyPassword(plain,salt,hash){
- if(!password(plain)||typeof salt!=='string'||typeof hash!=='string')deny('INVALID_PASSWORD');
- const saltBytes=Buffer.from(salt,'base64');
- const expected=Buffer.from(hash,'base64');
- if(saltBytes.length!==16||expected.length!==64)return false;
- const actual=scryptSync(plain,saltBytes,64,SCRYPT);
- return timingSafeEqual(actual,expected);
-}
 
 // A local account store for the preview.
 //

@@ -58,6 +58,8 @@ import {openMuseConsole} from './muse/console.mjs';
 import {createHttpGatewayAdapter} from './muse/gateway-adapter.mjs';
 import {openMuseMemory} from './muse/memory.mjs';
 import {createMuse} from './muse/orchestrator.mjs';
+import {runHostedIdentityDrill} from './hosted-identity-drill.mjs';
+import {readOperatorEnvironment} from './operator-environment.mjs';
 import {runHostedSuite} from './hosted-suite-drill.mjs';
 import {runHostedPoolDrill} from './hosted-pool-drill.mjs';
 import {runHostedApiIsolationDrill} from './hosted-api-isolation-drill.mjs';
@@ -1397,10 +1399,12 @@ export async function acceptLocalRelease(){
      // safe to point at a real instance: the plan is complete, and the
      // boundaries are refused rather than crossed.
      const plan=migrationPlan('rehearsal');
-     assert.equal(plan.migrations.length,4);
+     assert.equal(plan.migrations.length,5);
      assert.ok(plan.verify.includes('db/hosted-tenant-acceptance.sql'));
      assert.ok(plan.verify.includes('db/hosted-lease-acceptance.sql'));
      assert.ok(plan.verify.includes('db/supervised-acceptance.sql'));
+     // The identity schema is a hosted migration like the others.
+     assert.ok(plan.migrations.some(m=>m.includes('20260106000500_agent_identity')));
      // The canonical project is never given the disposable platform stand-in,
      // and the stand-in is never applied to the canonical host.
      assert.throws(()=>applyHostedMigrations({target:'supabase',url:'postgresql://u:p@db.example.test:5432/agent',confirm:CONFIRMATIONS.supabase}),/CANONICAL_TARGET_REQUIRED/);
@@ -3886,6 +3890,66 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      assert.match(cliSource,/ETERNYX_PREVIEW_HOST/);
      assert.match(cliSource,/logger/);
      pass('the-live-preview-runs-as-a-service',t);
+    }
+    // The identity system, on a real database.
+    //
+    // The preview's identity was one row in one file and its sessions were
+    // keys in a map inside one process. This leg proves the identity system
+    // that replaced it against a real hosted PostgreSQL: an account, a
+    // session that survives the connection that made it, a one-use password
+    // reset, signing out everywhere and deletion. The refusals are part of
+    // the proof: a drill that never sees a refusal proves nothing.
+    //
+    // Without a hosted connection the leg is skipped and never passed.
+    {
+     let t=start();
+     const identitySource=readFileSync(join(root,'src','hosted-identity-service.mjs'),'utf8');
+     assert.match(identitySource,/What this does not close/);
+     const identityDoc=readFileSync(join(root,'docs','identity.md'),'utf8');
+     assert.match(identityDoc,/What this does not close/);
+     // The preview asks an identity service for the identity, and does not
+     // know which one it got.
+     const runtimeSource=readFileSync(join(root,'src','preview-runtime.mjs'),'utf8');
+     assert.match(runtimeSource,/openLocalIdentityService/);
+     assert.match(runtimeSource,/identity\.session/);
+     // A password is never stored, never logged and never compared in the
+     // clear: there is one hashing module and the local store and the hosted
+     // store both use it.
+     const hashingSource=readFileSync(join(root,'src','password-hashing.mjs'),'utf8');
+     assert.match(hashingSource,/timingSafeEqual/);
+     assert.match(hashingSource,/scryptSync/);
+     assert.match(readFileSync(join(root,'src','preview-accounts.mjs'),'utf8'),/from '\.\/password-hashing\.mjs'/);
+     const operatorEnv=readOperatorEnvironment();
+     const databaseUrl=process.env.DATABASE_URL||operatorEnv.DATABASE_URL||null;
+     if(databaseUrl===null){
+      checks.push({id:'the-identity-system-runs-on-a-real-database',state:'skipped',reason:'NO_HOSTED_CONNECTION'});
+     }else{
+      const drill=await runHostedIdentityDrill({databaseUrl,target:'rehearsal'});
+      assert.equal(drill.status,'passed',JSON.stringify(drill.reasons));
+      assert.equal(drill.hostedVerified,true);
+      assert.equal(drill.account.registered,true);
+      assert.equal(drill.account.wrongPasswordRefused,true);
+      assert.equal(drill.session.opened,true);
+      // The session outlived the connection that made it, so the state is in
+      // the database and not in a process.
+      assert.equal(drill.session.liveAfterReconnect,true);
+      assert.equal(drill.reset.issued,true);
+      assert.equal(drill.reset.spent,true);
+      assert.equal(drill.reset.secondAttemptRefused,true);
+      assert.equal(drill.reset.oldPasswordRefused,true);
+      assert.equal(drill.reset.newPasswordAccepted,true);
+      assert.equal(drill.reset.sessionsRevoked,true);
+      assert.ok(drill.signOutEverywhere.sessionsRevoked>=1);
+      assert.equal(drill.signOutEverywhere.sessionRefusedAfter,true);
+      assert.equal(drill.deletion.accountGone,true);
+      assert.equal(drill.deletion.sessionsGone,true);
+      assert.equal(drill.cleanup,'complete');
+      // This leg does not set `hostedDatabaseVerified`. That flag's evidence
+      // is the hosted suite, and a drill of another subsystem is not that
+      // suite. The identity gate is proved by this check passing, not by a
+      // readiness flag that would claim something wider.
+      pass('the-identity-system-runs-on-a-real-database',t);
+     }
     }
     // The hosted provider path.
     //
