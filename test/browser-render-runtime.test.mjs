@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {existsSync} from 'node:fs';
 import {createBrowserRenderRuntime} from '../src/browser-render-runtime.mjs';
+import {findBrowserBinary} from '../src/browser-binary.mjs';
 const scope={actor:'owner',tenant:'local'};
-const enabled=process.env.GITHUB_ACTIONS==='true'||process.env.ETERNYX_BROWSER_TEST==='1';
-const binary='/usr/bin/google-chrome';
+// The browser is found on the host, not named in the test: the host may
+// ship Chrome, Chromium, or the headless shell, and the test is about the
+// runtime, not about the name of the binary.
+const binary=findBrowserBinary();
+const enabled=(process.env.GITHUB_ACTIONS==='true'||process.env.ETERNYX_BROWSER_TEST==='1')&&binary!==null;
 const req=(eventId='one',width=390)=>({eventId,document:{title:'Review <script> & π',paragraphs:['Literal <img src=x onerror=alert(1)>','A'.repeat(512)],width}});
 const approve=r=>({id:r.id,reviewHash:r.reviewHash,confirmation:'APPROVE '+r.reviewHash});
 const create=(opts={})=>createBrowserRenderRuntime({mode:'local-rehearsal',scope,browserBinary:binary,...opts});
@@ -25,7 +28,7 @@ test('exact approval, expiry and capacity without browser launch',{skip:process.
  assert.throws(()=>h.prepare(scope,req('two')),/CAPACITY/);t+=300000;await assert.rejects(h.execute(scope,approve(r)),/RUN_INACTIVE/);
 });
 test('actual Chrome renders reviewed text and reports wide/narrow layout evidence',{skip:!enabled,timeout:75000},async()=>{
- assert.ok(existsSync(binary),'Chrome is required for browser acceptance');
+ assert.ok(binary,'a Chromium is required for browser acceptance');
  const h=create();
  for(const width of [390,1280]){
   const r=h.prepare(scope,req('width-'+width,width)),done=await h.execute(scope,approve(r));

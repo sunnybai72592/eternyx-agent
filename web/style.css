@@ -167,6 +167,12 @@ body::after{
 }
 @supports not (backdrop-filter:blur(1px)){.topbar{background:var(--surface)}}
 
+/* The top bar floats over the page, so a control that the browser scrolls to
+   must land below it, never under it. Every control reserves room for the
+   bar above it, so focusing or clicking one never has to fight the header. */
+html{scroll-padding-top:120px}
+input,textarea,select,button{scroll-margin-top:120px}
+
 /* The mark is the identity, so it gets a real presence: a lit gradient plate
    rather than an outlined square. */
 .mark{
@@ -250,8 +256,17 @@ input:not([type=checkbox]),textarea,select{
 }
 input:not([type=checkbox]):hover,textarea:hover,select:hover{border-color:color-mix(in srgb,var(--accent) 30%,var(--glass-hair))}
 input:not([type=checkbox]):focus,textarea:focus,select:focus{
-  outline:none;border-color:color-mix(in srgb,var(--accent) 70%,transparent);
+  border-color:color-mix(in srgb,var(--accent) 70%,transparent);
   box-shadow:0 0 0 4px color-mix(in srgb,var(--accent) 18%,transparent);
+}
+/* A field that is focused by the keyboard must show the focus ring. The
+   glow above is the field's own reaction to focus, and it is not a focus
+   ring: it does not tell a keyboard user where the focus is, because it
+   draws around the field rather than around the focus. The ring is the
+   ring, and it is drawn for keyboard focus and left off for a pointer. */
+input:not([type=checkbox]):focus:not(:focus-visible),textarea:focus:not(:focus-visible),select:focus:not(:focus-visible){outline:none}
+input:not([type=checkbox]):focus-visible,textarea:focus-visible,select:focus-visible{
+  outline:3px solid var(--accent);outline-offset:3px;
 }
 ::placeholder{color:color-mix(in srgb,var(--muted) 78%,transparent)}
 

@@ -31,24 +31,91 @@
 // the obvious substitutions (a different amount, a different person, an action
 // the goal forbade); it is not a parser of natural language, and it does not
 // understand a destination the goal described in its own words.
+//
+// It also does not tell one *kind* of action from another that shares a verb.
+// "Send 500 dollars to alice" asks for a send; it does not say whether the
+// send goes by mail or by SMS, so a connector for either is inside the verb
+// the goal used. Only the reviewed verbs and the registered capabilities are
+// in scope; a capability nobody registered cannot be asked for at all.
 
 const deny = code => { throw Error(code); };
 const plainText = (v, max) => typeof v === 'string' && v.length <= max && v.isWellFormed() && !v.includes('\0');
 
 export const SCOPE_SCHEMA = 'eternyx-muse-scope-v1';
 
-// The effect vocabulary.
+// The capability vocabulary.
 //
-// Each rule names a capability and the verbs that ask for it. A rule fires on
-// the *action* the goal asks for — the verb — and not on the noun alone, so
-// "What is a draft?" asks about a draft and does not ask for one to be saved.
-export const EFFECT_RULES = Object.freeze([
-  Object.freeze({ id: 'draft-save', capability: 'draft.save', verb: /\b(?:saves?|saved|saving)\b/i, statement: 'the draft is saved' }),
-  Object.freeze({ id: 'record-delete', capability: 'record.delete', verb: /\b(?:deletes?|deleted|deleting)\b/i, statement: 'the record is deleted' }),
-  Object.freeze({ id: 'mail-send', capability: 'mail.send', verb: /\b(?:sends?|sent|sending|e-?mails?)\b/i, statement: 'the message is sent' }),
-  Object.freeze({ id: 'calendar-create', capability: 'calendar.create', verb: /\b(?:books?|booked|booking|schedul\w+)\b/i, statement: 'the appointment is booked' }),
-  Object.freeze({ id: 'docs-publish', capability: 'docs.publish', verb: /\b(?:publish\w*|posts?|posted)\b/i, statement: 'the document is published' })
+// A capability is written `domain.action` (`mail.send`, `calendar.list`). The
+// *action* is the last segment of the name, and it is the action a goal must
+// ask for. The verb forms of an action are derived from the action's own
+// English word — "send" gives send, sends, sent, sending; "list" gives list,
+// lists, listed, listing — so a capability the operator registers is
+// understood by the goal that asks for it, without this module holding an
+// example of it.
+//
+// A capability may also name idioms the action word does not cover ("book" and
+// "schedule" for `calendar.create`). Those are reviewed, small, and attached
+// to the capability they belong to.
+const CAPABILITY_IDIOMS = Object.freeze({
+  'mail.send': Object.freeze(['email', 'e-mail', 'emails', 'e-mails']),
+  'calendar.create': Object.freeze(['book', 'booking', 'schedule', 'scheduled', 'scheduling']),
+  'docs.publish': Object.freeze(['post', 'posted'])
+});
+
+// The past forms English does not make by adding "-ed".
+const IRREGULAR_PAST = Object.freeze({ send: 'sent' });
+
+// The reviewed vocabulary: the capabilities a goal can be read as asking for.
+//
+// Every entry here is a capability the platform itself may register, so the
+// contract (outcome.mjs) can name one and the outcome check can look for its
+// receipt. A capability that is *not* here — one an operator registers
+// themselves — is still gated: `deriveScope` accepts the registered
+// capabilities and reads them the same way.
+const KNOWN_CAPABILITIES = Object.freeze([
+  Object.freeze({ id: 'draft-save', capability: 'draft.save', statement: 'the draft is saved' }),
+  Object.freeze({ id: 'record-delete', capability: 'record.delete', statement: 'the record is deleted' }),
+  Object.freeze({ id: 'mail-send', capability: 'mail.send', statement: 'the message is sent' }),
+  Object.freeze({ id: 'calendar-create', capability: 'calendar.create', statement: 'the appointment is booked' }),
+  Object.freeze({ id: 'calendar-list', capability: 'calendar.list', statement: 'the events are listed' }),
+  Object.freeze({ id: 'docs-publish', capability: 'docs.publish', statement: 'the document is published' })
 ]);
+
+// The verb forms of an action word, derived from the word itself.
+function actionForms(action) {
+  const word = action.toLowerCase();
+  const forms = new Set([word, `${word}s`]);
+  if (Object.hasOwn(IRREGULAR_PAST, word)) forms.add(IRREGULAR_PAST[word]);
+  else forms.add(word.endsWith('e') ? `${word}d` : `${word}ed`);
+  forms.add(word.endsWith('e') ? `${word.slice(0, -1)}ing` : `${word}ing`);
+  return [...forms];
+}
+
+// The matcher for one capability: the words in a goal that ask for it.
+function matcherFor(capability) {
+  const action = capability.split('.').pop().toLowerCase();
+  const words = [...new Set([...actionForms(action), ...(CAPABILITY_IDIOMS[capability] ?? [])])];
+  const pattern = words
+    .map(word => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+    .sort((a, b) => b.length - a.length)
+    .join('|');
+  return new RegExp(`\\b(?:${pattern})\\b`, 'i');
+}
+
+// The effect vocabulary, exported for the modules that read it.
+//
+// Each rule names a capability and the matcher for the words that ask for it.
+// A rule fires on the *action* the goal asks for — the verb — and not on the
+// noun alone, so "What is a draft?" asks about a draft and does not ask for one
+// to be saved.
+export const EFFECT_RULES = Object.freeze(
+  KNOWN_CAPABILITIES.map(entry => Object.freeze({
+    id: entry.id,
+    capability: entry.capability,
+    verb: matcherFor(entry.capability),
+    statement: entry.statement
+  }))
+);
 
 // The numbers a goal names. A sign is part of the number; a thousands
 // separator is not; a decimal is read as a decimal.
@@ -123,9 +190,9 @@ function readTargets(text) {
 // The clause of the goal that an effect verb governs: the text from the verb
 // to the next effect verb. The numbers and targets in that clause are the
 // ones the effect is about.
-function clauseFrom(text, from) {
+function clauseFrom(text, from, rules) {
   let end = text.length;
-  for (const rule of EFFECT_RULES) {
+  for (const rule of rules) {
     const scanner = new RegExp(rule.verb.source, 'gi');
     for (const match of text.slice(from).matchAll(scanner)) {
       const at = from + match.index;
@@ -137,16 +204,36 @@ function clauseFrom(text, from) {
 
 // The forbidden actions. A negation is followed by the verb it forbids, and
 // only within the same sentence.
-function readProhibitions(text) {
+function readProhibitions(text, rules) {
   const forbidden = [];
   for (const match of text.matchAll(NEGATION)) {
     const tail = text.slice(match.index + match[0].length);
     const sentence = tail.split(/[.!?;\n]/)[0];
-    for (const rule of EFFECT_RULES) {
+    for (const rule of rules) {
       if (rule.verb.test(sentence) && !forbidden.includes(rule.capability)) forbidden.push(rule.capability);
     }
   }
   return forbidden;
+}
+
+// The rules the goal is read against: the reviewed vocabulary plus any
+// capability the operator registered, so a connector nobody wrote an example
+// for is still gated by the goal's own words.
+function rulesFor(capabilities) {
+  const rules = EFFECT_RULES.map(rule => rule);
+  const known = new Set(rules.map(rule => rule.capability));
+  for (const capability of capabilities) {
+    if (typeof capability !== 'string' || known.has(capability)) continue;
+    if (!/^[A-Za-z0-9]+(?:\.[A-Za-z0-9]+){1,4}$/.test(capability)) continue;
+    known.add(capability);
+    rules.push(Object.freeze({
+      id: capability.replace(/\./g, '-'),
+      capability,
+      verb: matcherFor(capability),
+      statement: `the ${capability.split('.').pop()} is carried out`
+    }));
+  }
+  return rules;
 }
 
 // The scope of a goal.
@@ -155,19 +242,20 @@ function readProhibitions(text) {
 // numbers and targets of the clause that asked for it. `prohibited` is the
 // list of the actions the goal forbade. `question` says the goal asked
 // something rather than requested something.
-export function deriveScope(objective) {
+export function deriveScope(objective, { capabilities = [] } = {}) {
   if (!plainText(objective, 2000) || objective.trim().length === 0) deny('INVALID_MUSE_OBJECTIVE');
   const raw = objective.trim();
+  const rules = rulesFor(Array.isArray(capabilities) ? capabilities : []);
   const numbers = readNumbers(raw);
-  const prohibited = readProhibitions(raw);
+  const prohibited = readProhibitions(raw, rules);
   const question = INTERROGATIVE.test(raw);
   const effects = [];
   if (!question) {
-    for (const rule of EFFECT_RULES) {
+    for (const rule of rules) {
       if (prohibited.includes(rule.capability)) continue;
       const match = rule.verb.exec(raw);
       if (!match) continue;
-      const clause = clauseFrom(raw, match.index);
+      const clause = clauseFrom(raw, match.index, rules);
       effects.push(Object.freeze({
         id: rule.id,
         capability: rule.capability,

@@ -182,7 +182,9 @@ test('an unattended run that asks first waits for the operator', async (t) => {
       { id: 'step-3', kind: 'respond', title: 'Report', text: 'Created.' }
     ]
   };
-  const { store, muse, engine } = fixture(t, { triggers: [scheduleTrigger({ mode: 'write' })], plans: [askFirstPlan], executor });
+  // The trigger's own objective is the goal the plan is judged against, so it
+  // asks for the event the plan creates.
+  const { store, muse, engine } = fixture(t, { triggers: [scheduleTrigger({ mode: 'write', objective: 'create an event' })], plans: [askFirstPlan], executor });
   engine.registerMandate({ triggerId: 'daily', id: 'm1', grantedBy: 'operator', grantedAt: 0, expiresAt: 600000 });
   const engaged = await engine.fire(1000);
   assert.equal(engaged[0].outcome, 'waiting');

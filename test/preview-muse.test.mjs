@@ -151,3 +151,60 @@ test('the preview agent refuses an empty objective',async t=>{
  const muse=open(t,SUM_PLAN);
  await assert.rejects(()=>muse.goal(SCOPE,'  '),/INVALID_MUSE_OBJECTIVE/);
 });
+
+// --- the verdict of a thread that has not finished yet ----------------------
+
+test('a thread that is waiting keeps its verdict when it is read back',async t=>{
+ const muse=open(t,APPROVAL_PLAN);
+ const run=await muse.goal(SCOPE,'Delete the record');
+ // The run is waiting for a decision, and it says so with a verdict rather
+ // than with an empty screen.
+ assert.equal(run.verdict,'waiting');
+ assert.equal(run.thread.verdict,'waiting');
+ assert.ok(run.thread.summary);
+ assert.equal(run.thread.approval.pending,true);
+ assert.equal(run.thread.approval.approvalId,run.approvalId);
+ // The list and the detail agree about the same thread.
+ const listed=muse.list(SCOPE).find(entry=>entry.threadId===run.threadId);
+ assert.equal(listed.verdict,'waiting');
+ assert.equal(muse.thread(SCOPE,run.threadId).verdict,'waiting');
+});
+
+test('a refused approval keeps its verdict and stops offering the decision',async t=>{
+ const muse=open(t,APPROVAL_PLAN);
+ const run=await muse.goal(SCOPE,'Delete the record');
+ const refused=await muse.refuse(SCOPE,run.threadId,{approvalId:run.approvalId,confirmation:'DENY '+run.approvalId});
+ assert.equal(refused.state,'failed');
+ assert.equal(refused.verdict,'failed');
+ assert.equal(refused.thread.verdict,'failed');
+ assert.ok(refused.thread.summary);
+ // The approval was consumed, so it is inactive and the controls are not
+ // offered again for it.
+ assert.equal(refused.thread.approval.pending,false);
+ const listed=muse.list(SCOPE).find(entry=>entry.threadId===run.threadId);
+ assert.equal(listed.verdict,'failed');
+});
+
+test('an approval that was granted is inactive when the thread is read back',async t=>{
+ const muse=open(t,APPROVAL_PLAN);
+ const run=await muse.goal(SCOPE,'Delete the record');
+ const done=await muse.approve(SCOPE,run.threadId,{approvalId:run.approvalId,confirmation:'APPROVE '+run.approvalId});
+ assert.equal(done.thread.approval.pending,false);
+ assert.equal(done.thread.approval.approvalId,run.approvalId);
+});
+
+test('the verdict of a waiting thread survives a restart of the store',async t=>{
+ const dir=scratch(t);
+ const threadsPath=join(dir,'threads.sqlite');
+ const memoryPath=join(dir,'memory.sqlite');
+ const first=openPreviewMuse({threadsPath,memoryPath,plannerAdapter:{generate:async()=>APPROVAL_PLAN}});
+ const run=await first.goal(SCOPE,'Delete the record');
+ assert.equal(run.thread.verdict,'waiting');
+ first.close();
+ const second=openPreviewMuse({threadsPath,memoryPath,plannerAdapter:{generate:async()=>APPROVAL_PLAN}});
+ t.after(()=>second.close());
+ const reopened=second.thread(SCOPE,run.threadId);
+ assert.equal(reopened.verdict,'waiting');
+ assert.equal(reopened.approval.pending,true);
+ assert.equal(second.list(SCOPE)[0].verdict,'waiting');
+});

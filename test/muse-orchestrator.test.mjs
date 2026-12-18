@@ -147,7 +147,13 @@ test('a tool the executor does not register fails the run', async (t) => {
   assert.equal(result.status, 'failed');
   assert.equal(result.code, 'TOOL_DENIED');
   const failure = store.turns(scope, 't1').find(x => x.kind === 'failure');
-  assert.deepEqual(failure.body, { stepId: 'step-1', code: 'TOOL_DENIED' });
+  // The failure carries its own outcome, so a thread that is reopened, listed
+  // or exported still says what happened.
+  assert.equal(failure.body.stepId, 'step-1');
+  assert.equal(failure.body.code, 'TOOL_DENIED');
+  assert.equal(failure.body.outcome.verdict, 'failed');
+  assert.equal(failure.body.outcome.reason, 'TOOL_DENIED');
+  assert.equal(failure.body.outcome.claim, null);
   assert.equal(store.thread(scope, 't1').status, 'failed');
 });
 

@@ -124,6 +124,7 @@ Every subsystem has a design document under `docs/`. Start with:
 - [Muse model adapter](docs/muse-model-adapter.md) — the provider-neutral HTTP adapter and its budgets
 - [Muse in the live preview](docs/muse-preview.md) — the agent behind the preview's routes and its rules
 - [Muse outcome check](docs/muse-outcome.md) — the one check that decides whether a goal was achieved
+- [Muse scope](docs/muse-scope.md) — the goal's own words, and the gate in front of every side effect
 - [Live preview runtime](docs/preview-runtime.md) — the preview's routes, its accounts and its conversation surface
 - [Identity](docs/identity.md) — accounts, sessions and password resets on a real database
 - [Deployment readiness](docs/deployment-readiness.md) — the production gates, the two closed so far and the ones still open

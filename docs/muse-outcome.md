@@ -107,9 +107,15 @@ The summary is composed from the evidence and the gaps. The reply is in
 - The check proves what the goal *names*. It cannot judge the quality of an
   answer to an open question, and a goal whose real requirement is implicit
   is only as good as the words it was given.
-- An effect is proved only when its receipt confirms a destination
-  (an artifact id, a destination, a version). A system that returns no
-  read-back cannot be verified here, and the effect stays unproved.
+- An effect is proved only when its receipt confirms a destination **and** a
+  revision, and — when the capability declares which argument carries the
+  content it stores — the digest of the content read back from the
+  destination. A system that returns no read-back cannot be verified here,
+  and the effect stays unproved. The gate in front of the effect is a
+  separate subsystem; see [the scope of a goal](muse-scope.md).
+- The local tools work in whole numbers. A goal that needs a decimal is
+  reported as an unsupported format (`blocked`, `UNSUPPORTED_NUMBER_FORMAT`)
+  rather than answered with a number nobody computed.
 - The check is offline and local. It uses no model, no provider and no
   network, and it says nothing about whether the goal was worth doing.
 - The preview's agent still runs the five deterministic local tools. No

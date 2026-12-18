@@ -409,6 +409,19 @@ function renderApproval(turn,result){
   question.textContent=String(result.question||'The agent needs your decision before it continues.');
   const actions=document.createElement('div');
   actions.className='inline-actions';
+  // The action being authorised is shown with the question, so the decision
+  // is made about the same amount and the same destination the goal named.
+  const action=result.action||result.thread?.approval?.action||null;
+  if(action){
+   const detail=document.createElement('p');
+   detail.className='approval-action';
+   const parts=[];
+   if(action.capability)parts.push(String(action.capability));
+   if(action.destination)parts.push('to '+String(action.destination));
+   if(action.amount!==undefined&&action.amount!==null)parts.push('for '+String(action.amount));
+   detail.textContent=parts.join(' · ');
+   if(detail.textContent)card.append(detail);
+  }
   const approve=document.createElement('button');
   approve.type='button';
   approve.id='agent-approve';
@@ -433,8 +446,14 @@ function agentSummary(result){
  return 'The agent stopped: '+(result.code||'the run did not complete')+'. Nothing was claimed as done.';
 }
 function agentThreadFrom(result){
-  if(result.state!=='waiting')return null;
-  return {threadId:result.threadId,approvalId:result.approvalId};
+ // The buttons are offered only while the approval can still be used: a
+ // thread that is waiting on something else, or an approval that was already
+ // granted or refused, gets no buttons at all.
+ if(result.state!=='waiting')return null;
+ const approval=result.thread?.approval||null;
+ if(!approval||approval.pending!==true)return null;
+ if(typeof approval.approvalId!=='string')return null;
+ return {threadId:result.threadId,approvalId:approval.approvalId};
 }
 async function runAgentGoal(objective){
   const result=await request('/api/muse/goal',{objective});
@@ -734,6 +753,15 @@ async function loadThreads(){
       const loaded=await getJson('/api/muse/thread?id='+encodeURIComponent(thread.threadId));
       const turn=renderAgentTurn({thread:loaded.thread,evidence:loaded.thread?.evidence||[]});
        agentReply(turn,loaded.thread?.summary||loaded.thread?.outcome||'This thread has no outcome yet.');
+      // A thread opened from the drawer can still be waiting for a decision.
+      // The buttons are drawn only while that approval is still open.
+      const approval=loaded.thread?.approval||null;
+      if(approval&&approval.pending===true&&typeof approval.approvalId==='string'){
+       agentThread={threadId:loaded.threadId,approvalId:approval.approvalId};
+       renderApproval(turn,{question:approval.question,action:approval.action});
+      }else{
+       agentThread=null;
+      }
       scrollThread();
       show('thread-status','Loaded a thread. Nothing was executed.');
      }catch(error){show('thread-status','Could not load the thread: '+error.message);}

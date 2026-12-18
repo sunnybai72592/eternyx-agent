@@ -82,7 +82,9 @@ test('the registry answers supports and describe for exactly what it registered'
   assert.equal(r.supports('calendar.create'), true);
   assert.equal(r.supports('calendar.delete'), false);
   assert.equal(r.supports(42), false);
-  assert.deepEqual(r.describe('calendar.create'), { capability: 'calendar.create', connectorId: 'calendar', sideEffect: 'write' });
+  // The description of a capability names the content field a write stores,
+  // so the outcome check can read back what the handler really stored.
+  assert.deepEqual(r.describe('calendar.create'), { capability: 'calendar.create', connectorId: 'calendar', sideEffect: 'write', contentField: null });
   assert.equal(r.describe('calendar.delete'), null);
   assert.equal(Object.isFrozen(r.describe('calendar.list')), true);
 });

@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {isAbsolute,join} from 'node:path';
 import {createHash,randomUUID} from 'node:crypto';
 import {isDeepStrictEqual} from 'node:util';
+import {resolveBrowserBinary} from './browser-binary.mjs';
 const deny=c=>{throw Error(c);};
 const exact=(v,k)=>v!==null&&typeof v==='object'&&Object.getPrototypeOf(v)===Object.prototype&&Object.keys(v).length===k.length&&k.every(x=>Object.hasOwn(v,x));
 const label=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,64}$/.test(v);
@@ -66,11 +67,12 @@ function render(binary,doc,timeout,signal){
   }catch{if(child&&!closed)stop('BROWSER_START_FAILED');else finish({error:'BROWSER_START_FAILED'},true);}
  });
 }
-export function createBrowserRenderRuntime({mode='locked',scope,browserBinary='/usr/bin/google-chrome',clock=Date.now,timeoutMs=25000,maxRuns=16}={}){
+export function createBrowserRenderRuntime({mode='locked',scope,browserBinary=null,clock=Date.now,timeoutMs=25000,maxRuns=16}={}){
  if(mode!=='local-rehearsal')deny('BROWSER_LOCKED');
  if(process.platform!=='linux')deny('BROWSER_PLATFORM_UNSUPPORTED');
- if(!exact(scope,['actor','tenant'])||!label(scope.actor)||!label(scope.tenant)||typeof clock!=='function'||!int(timeoutMs,1,30000)||!int(maxRuns,1,32)||typeof browserBinary!=='string'||!isAbsolute(browserBinary))deny('BROWSER_INVALID_CONFIG');
- let binary;try{binary=realpathSync(browserBinary);if(!statSync(binary).isFile())throw Error();}catch{deny('BROWSER_BINARY_DENIED');}
+ if(!exact(scope,['actor','tenant'])||!label(scope.actor)||!label(scope.tenant)||typeof clock!=='function'||!int(timeoutMs,1,30000)||!int(maxRuns,1,32)||(browserBinary!==null&&(typeof browserBinary!=='string'||!isAbsolute(browserBinary))))deny('BROWSER_INVALID_CONFIG');
+ const requested=resolveBrowserBinary(browserBinary);
+ let binary;try{binary=realpathSync(requested);if(!statSync(binary).isFile())throw Error();}catch{deny('BROWSER_BINARY_DENIED');}
  const owner={actor:scope.actor,tenant:scope.tenant},runs=new Map(),events=new Map();let active=false,quarantined=false,last=-1;
  const now=()=>{const t=clock();if(!int(t,0,Number.MAX_SAFE_INTEGER-300000)||t<last)deny('INVALID_CLOCK');last=t;return t;};
  const check=c=>{if(!exact(c,['actor','tenant'])||c.actor!==owner.actor||c.tenant!==owner.tenant)deny('BROWSER_SCOPE_DENIED');};

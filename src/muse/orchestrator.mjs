@@ -135,7 +135,13 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
   // is the bar the person set — not one the model moved.
   function goalScope(scope, threadId) {
     const thread = history.thread(scope, threadId);
-    return deriveScope(thread?.objective ?? '');
+    // The registered capabilities are part of the reading, so a connector the
+    // operator registered is read from the goal's own words by the same rules
+    // as the reviewed vocabulary — not held here as a list of examples.
+    const capabilities = integrationCatalog()
+      .map(entry => (typeof entry === 'string' ? entry : entry?.capability))
+      .filter(name => typeof name === 'string');
+    return deriveScope(thread?.objective ?? '', { capabilities });
   }
 
   // The effect an approval is asking about: the first integration step after
