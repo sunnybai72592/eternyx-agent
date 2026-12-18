@@ -40,6 +40,18 @@ export const SIDE_EFFECTS = Object.freeze(['read', 'write']);
 export const MAX_CONNECTORS = 16;
 export const MAX_CAPABILITIES = 16;
 
+// The digest of a piece of content, as a write confirmation carries it.
+//
+// A write is proved by what was *stored*, not by what the handler was asked
+// to store. The connector stores the content, reads it back from the
+// destination, and reports the digest of what it read. The outcome check
+// recomputes the digest of the content the intent named and compares, so a
+// write that stored something else cannot pass by asserting a version.
+export function contentDigest(content) {
+  if (typeof content !== 'string') deny('INVALID_CONNECTOR_CONTENT');
+  return createHash('sha256').update(content, 'utf8').digest('hex');
+}
+
 function canon(v) {
   if (v === null || typeof v === 'string' || typeof v === 'boolean') return v;
   if (typeof v === 'number') {
@@ -55,12 +67,32 @@ function canon(v) {
   deny('INVALID_CONNECTOR_OUTPUT');
 }
 
+// A capability may name the argument that carries the content it stores.
+//
+// `contentField` is reviewed operator metadata: it says which argument of the
+// write is the content that lands in the destination. The outcome check uses
+// it to recompute the digest of the intended content, so a write is proved
+// against the content the goal named rather than against a version number a
+// handler chose to report. It is optional: a capability that stores no
+// content (a deletion, a booking) does not need one.
 function checkCapability(def) {
-  if (!exact(def, ['name', 'sideEffect', 'description', 'scopes'])) deny('INVALID_CONNECTOR_CAPABILITY');
+  const keys = Object.keys(def);
+  if (keys.length !== 4 && keys.length !== 5) deny('INVALID_CONNECTOR_CAPABILITY');
+  if (!exact(def, keys.length === 5
+    ? ['name', 'sideEffect', 'description', 'scopes', 'contentField']
+    : ['name', 'sideEffect', 'description', 'scopes'])) deny('INVALID_CONNECTOR_CAPABILITY');
   if (!capability(def.name) || !SIDE_EFFECTS.includes(def.sideEffect) || !text(def.description, 300)) deny('INVALID_CONNECTOR_CAPABILITY');
   if (!Array.isArray(def.scopes) || def.scopes.length > 8 || !def.scopes.every(scopeName)) deny('INVALID_CONNECTOR_CAPABILITY');
   if (new Set(def.scopes).size !== def.scopes.length) deny('INVALID_CONNECTOR_CAPABILITY');
-  return Object.freeze({ name: def.name, sideEffect: def.sideEffect, description: def.description, scopes: Object.freeze([...def.scopes]) });
+  const contentField = keys.length === 5 ? def.contentField : null;
+  if (contentField !== null && (!label(contentField) || def.sideEffect !== 'write')) deny('INVALID_CONNECTOR_CAPABILITY');
+  return Object.freeze({
+    name: def.name,
+    sideEffect: def.sideEffect,
+    description: def.description,
+    scopes: Object.freeze([...def.scopes]),
+    contentField
+  });
 }
 
 // Validate an operator-supplied manifest and freeze it. The manifest is the
@@ -106,7 +138,8 @@ export function createConnectorRegistry({ connectors = [] } = {}) {
         connectorId: connector.id,
         sideEffect: def.sideEffect,
         description: def.description,
-        scopes: Object.freeze([...def.scopes])
+        scopes: Object.freeze([...def.scopes]),
+        contentField: def.contentField
       }))
       .sort((a, b) => a.capability < b.capability ? -1 : a.capability > b.capability ? 1 : 0));
   }
@@ -118,7 +151,12 @@ export function createConnectorRegistry({ connectors = [] } = {}) {
   function describe(name) {
     if (!supports(name)) return null;
     const { connector, def } = byCapability.get(name);
-    return Object.freeze({ capability: def.name, connectorId: connector.id, sideEffect: def.sideEffect });
+    return Object.freeze({
+      capability: def.name,
+      connectorId: connector.id,
+      sideEffect: def.sideEffect,
+      contentField: def.contentField
+    });
   }
 
   function checkInput(input) {

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { validatePlan, planDigest, MAX_PLAN_STEPS } from './plan.mjs';
 import { deriveContract, assessOutcome } from './outcome.mjs';
+import { deriveScope, checkActionScope, actionScope } from './scope.mjs';
 
 // The orchestrator is the Muse-class loop: intake, expectation, plan, execute,
 // approve, outcome. It is deliberately small and dependency-injected so every
@@ -127,6 +128,26 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
     return last.kind === 'integration' && integrationInfo(last.capability) !== null;
   }
 
+  // The scope of the goal, read from the thread's own objective.
+  //
+  // The objective is the person's words, taken from the thread and never from
+  // the plan's rewritten objective, so the bar an action is measured against
+  // is the bar the person set — not one the model moved.
+  function goalScope(scope, threadId) {
+    const thread = history.thread(scope, threadId);
+    return deriveScope(thread?.objective ?? '');
+  }
+
+  // The effect an approval is asking about: the first integration step after
+  // the approval. It is the action the person is being asked to authorise, so
+  // it is the action that is checked against the goal.
+  function effectStepAfter(plan, index) {
+    for (let i = index + 1; i < plan.steps.length; i++) {
+      if (plan.steps[i].kind === 'integration') return plan.steps[i];
+    }
+    return null;
+  }
+
   // The receipts this run actually earned, read back from the thread.
   //
   // The thread is the record of truth, so the receipts are taken from the
@@ -163,7 +184,7 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
       steps: plan.steps,
       receipts: recordedReceipts(scope, threadId),
       respondText,
-      capabilities: integrationCatalog().map(entry => entry.capability),
+      capabilities: integrationCatalog(),
       planDigest: digest
     });
   }
@@ -245,9 +266,11 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
   }
 
   async function fail(scope, threadId, stepId, code) {
-    append(scope, threadId, 'system', 'failure', stepId ? { stepId, code } : { code });
-    history.setStatus(scope, threadId, 'failed');
     const outcome = failedOutcome(code);
+    // The failure carries its own outcome, so a thread that is reopened or
+    // listed shows what happened instead of showing nothing at all.
+    append(scope, threadId, 'system', 'failure', { ...(stepId ? { stepId } : {}), code, outcome });
+    history.setStatus(scope, threadId, 'failed');
     const memoryRecorded = await recordEpisodeSafe(scope, threadId, { status: 'failed', outcome: code });
     return Object.freeze({
       status: 'failed',
@@ -271,16 +294,43 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
       const step = plan.steps[i];
       if (step.kind === 'approval') {
         const approvalId = approvalIdFor(digest, step.id);
+        // The action the person is being asked to authorise is checked against
+        // the goal *before* the question is asked. An action that names a
+        // different amount, a different target, or an action the goal forbade
+        // is refused here — before any handler is reached and before anybody
+        // is asked to say yes to it.
+        const action = effectStepAfter(plan, i);
+        let actionInfo = null;
+        if (action) {
+          const check = checkActionScope(goalScope(scope, threadId), {
+            capability: action.capability,
+            input: action.input
+          });
+          if (!check.ok) return fail(scope, threadId, step.id, check.code);
+          const carried = actionScope(action.input);
+          actionInfo = {
+            capability: action.capability,
+            stepId: action.id,
+            destination: carried.destination,
+            amount: carried.amount,
+            version: carried.version
+          };
+        }
+        const outcome = waitingOutcome(scope, threadId, plan, digest, { question: step.question });
+        // The notice carries the outcome as well as the question, so a thread
+        // that is reopened, listed or exported still says what the run was
+        // waiting for and why.
         append(scope, threadId, 'system', 'notice', {
           reason: 'APPROVAL_REQUIRED',
           stepId: step.id,
           question: step.question,
           risk: step.risk,
           planDigest: digest,
-          approvalId
+          approvalId,
+          action: actionInfo,
+          outcome
         });
         history.setStatus(scope, threadId, 'waiting');
-        const outcome = waitingOutcome(scope, threadId, plan, digest, { question: step.question });
         return Object.freeze({
           status: 'waiting',
           threadId,
@@ -289,6 +339,7 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
           stepId: step.id,
           question: step.question,
           risk: step.risk,
+          action: actionInfo,
           verdict: outcome.verdict,
           summary: outcome.summary,
           outcome,
@@ -327,14 +378,15 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
       if (step.kind === 'integration') {
         const info = integrationInfo(step.capability);
         if (!info) {
+          const outcome = waitingOutcome(scope, threadId, plan, digest, { capability: step.capability });
           append(scope, threadId, 'agent', 'notice', {
             stepId: step.id,
             reason: 'INTEGRATION_REQUIRED',
             capability: step.capability,
-            input: step.input
+            input: step.input,
+            outcome
           });
           history.setStatus(scope, threadId, 'waiting');
-          const outcome = waitingOutcome(scope, threadId, plan, digest, { capability: step.capability });
           return Object.freeze({
             status: 'waiting',
             threadId,
@@ -352,6 +404,20 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
         if (info.sideEffect === 'write' && !approved) {
           return fail(scope, threadId, step.id, 'WRITE_REQUIRES_APPROVAL');
         }
+        // The last gate before the handler runs.
+        //
+        // The action is re-checked against the goal here, immediately before
+        // dispatch, and not only when the approval was asked for. The plan is
+        // bound to the digest the approval was granted against, so the action
+        // cannot have changed since; what this proves is that the action the
+        // person said yes to is the action that would really run — the same
+        // amount, the same target, and nothing the goal forbade. A mismatch
+        // ends the run with the handler never called.
+        const check = checkActionScope(goalScope(scope, threadId), {
+          capability: step.capability,
+          input: step.input
+        });
+        if (!check.ok) return fail(scope, threadId, step.id, check.code);
         expected = step.capability;
       } else {
         // step.kind === 'tool' — validation has already excluded anything else.
@@ -496,9 +562,11 @@ export function createMuse({ store, gateway, executor, memory = null, clock = Da
     if (input.confirmation !== 'DENY ' + notice.body.approvalId) deny('INVALID_CONFIRMATION');
 
     history.transition(scope, threadId, 'waiting', 'running');
-    append(scope, threadId, 'system', 'notice', { reason: 'APPROVAL_DENIED', stepId: notice.body.stepId, approvalId: notice.body.approvalId });
-    history.setStatus(scope, threadId, 'failed');
     const outcome = failedOutcome('APPROVAL_DENIED');
+    // The refusal carries its outcome, so the thread keeps saying what
+    // happened when it is reopened, listed or exported.
+    append(scope, threadId, 'system', 'notice', { reason: 'APPROVAL_DENIED', stepId: notice.body.stepId, approvalId: notice.body.approvalId, outcome });
+    history.setStatus(scope, threadId, 'failed');
     const memoryRecorded = await recordEpisodeSafe(scope, threadId, { status: 'failed', outcome: 'APPROVAL_DENIED' });
     return Object.freeze({
       status: 'failed',

@@ -69,25 +69,62 @@ export function openPreviewMuse({ threadsPath = null, memoryPath = null, planner
   // The turns of a thread are the record: the plan, the receipts, the
   // approval notice. The UI renders this and nothing else.
   //
-  // The outcome of the run is read from the thread's own outcome turn, so a
-  // thread that is reopened or listed shows the verdict that was recorded
-  // when it ran, not a fresh opinion about it.
+  // The outcome of the run is read from the thread, so a thread that is
+  // reopened or listed shows the verdict that was recorded when it ran, not a
+  // fresh opinion about it. A run that is waiting, that failed or that was
+  // refused records its outcome on the turn that says so, and the last
+  // recorded outcome is the one the thread is left with.
+  function recordedOutcome(turns) {
+    let found = null;
+    for (const turn of turns) {
+      const outcome = turn.body?.outcome;
+      if (outcome && typeof outcome === 'object' && typeof outcome.verdict === 'string') found = outcome;
+    }
+    return found;
+  }
+
+  // An approval is only offered while it can still be used: a thread that is
+  // waiting, with an approval nobody has granted or refused yet. A refused or
+  // consumed approval is inactive — the controls are not restored for it.
+  function pendingApproval(turns, status) {
+    const notices = turns.filter(turn => turn.kind === 'notice');
+    const asked = [...notices].reverse().find(turn => turn.body?.reason === 'APPROVAL_REQUIRED');
+    if (!asked) return null;
+    const settled = notices.some(turn =>
+      (turn.body?.reason === 'APPROVAL_GRANTED' || turn.body?.reason === 'APPROVAL_DENIED') &&
+      turn.body?.approvalId === asked.body?.approvalId);
+    if (settled || status !== 'waiting') return null;
+    return asked;
+  }
+
   function describe(scope, threadId) {
     const found = threads.thread(scope, threadId);
     if (!found) return null;
     const turns = threads.turns(scope, threadId);
     const plan = [...turns].reverse().find(turn => turn.kind === 'plan');
-    const approval = [...turns].reverse().find(turn => turn.kind === 'notice' && turn.body?.reason === 'APPROVAL_REQUIRED');
+    const asked = [...turns].reverse().find(turn => turn.kind === 'notice' && turn.body?.reason === 'APPROVAL_REQUIRED');
+    const live = pendingApproval(turns, found.status);
     const outcome = [...turns].reverse().find(turn => turn.kind === 'outcome');
     const receipts = turns.filter(turn => turn.kind === 'tool').map(turn => turn.body);
-    const recorded = outcome?.body?.outcome ?? null;
+    const recorded = recordedOutcome(turns);
     return {
       threadId,
       status: found.status,
       objective: found.objective,
       updatedAt: found.updatedAt,
       plan: plan ? { objective: plan.body.objective, steps: plan.body.steps, digest: plan.body.digest } : null,
-      approval: approval ? { approvalId: approval.body.approvalId, stepId: approval.body.stepId, question: approval.body.question, risk: approval.body.risk } : null,
+      // The approval, and whether it is still open. A refused or consumed
+      // approval is reported as inactive rather than offered again.
+      approval: asked
+        ? {
+            approvalId: asked.body.approvalId,
+            stepId: asked.body.stepId,
+            question: asked.body.question,
+            risk: asked.body.risk,
+            action: asked.body.action ?? null,
+            pending: live !== null
+          }
+        : null,
       // The agent's own words, kept as the claim and never as the outcome.
       outcome: outcome ? outcome.body.text : null,
       // The verdict: what was achieved, what remains, and what can be done
@@ -95,6 +132,7 @@ export function openPreviewMuse({ threadsPath = null, memoryPath = null, planner
       // verdict, and a missing verdict is not a success.
       verdict: recorded ? recorded.verdict : null,
       summary: recorded ? recorded.summary : null,
+      reason: recorded ? recorded.reason : null,
       satisfied: recorded ? recorded.satisfied : [],
       outstanding: recorded ? recorded.outstanding : [],
       contradictions: recorded ? recorded.contradictions : [],

@@ -55,7 +55,8 @@
 // whether the goal itself was a good idea, and it cannot verify an effect in
 // a system that gives no read-back.
 import { verifyLocalReceipt } from '../core.mjs';
-import { verifyConnectorReceipt } from './connectors.mjs';
+import { verifyConnectorReceipt, contentDigest } from './connectors.mjs';
+import { deriveScope, actionScope } from './scope.mjs';
 
 export const OUTCOME_SCHEMA = 'eternyx-muse-outcome-v1';
 export const CONTRACT_SCHEMA = 'eternyx-muse-contract-v1';
@@ -64,17 +65,6 @@ export const VERDICTS = Object.freeze(['answered', 'verified', 'partial', 'waiti
 const deny = code => { throw Error(code); };
 const record = v => v !== null && typeof v === 'object' && Object.getPrototypeOf(v) === Object.prototype && !Array.isArray(v);
 const plainText = (v, max) => typeof v === 'string' && v.length <= max && v.isWellFormed() && !v.includes('\0');
-
-// The side effects a goal can name. The rule is reviewed input: the mapping
-// from a word a person used to the capability that would carry it out. It is
-// used to *name* a missing capability honestly, never to grant one.
-const EFFECT_RULES = Object.freeze([
-  Object.freeze({ id: 'draft-save', capability: 'draft.save', pattern: /\b(drafts?|saves?|saved|saving)\b/i, statement: 'the draft is saved' }),
-  Object.freeze({ id: 'record-delete', capability: 'record.delete', pattern: /\b(deletes?|deleted|deletion|removes?|removed|erases?|erased)\b/i, statement: 'the record is deleted' }),
-  Object.freeze({ id: 'mail-send', capability: 'mail.send', pattern: /\b(e-?mails?|sends?|sent|messages?)\b/i, statement: 'the message is sent' }),
-  Object.freeze({ id: 'calendar-create', capability: 'calendar.create', pattern: /\b(schedul\w*|meetings?|books?|booked|appointments?)\b/i, statement: 'the appointment is booked' }),
-  Object.freeze({ id: 'docs-publish', capability: 'docs.publish', pattern: /\b(publish\w*|published|posts?|posted)\b/i, statement: 'the document is published' })
-]);
 
 // A reply that states a result is checked sentence by sentence, and only in a
 // sentence that talks about a result. A sentence that merely mentions a
@@ -114,40 +104,68 @@ function quotedTextIn(objective) {
 // closed set of rules — a number the goal named, a text the goal quoted, an
 // effect the goal asked for — because a contract that a model could author
 // would be a bar the model could move.
+//
+// The scope (scope.mjs) reads the goal's own words: the numbers it named, the
+// target it named, the actions it forbade and whether it was a question at
+// all. The contract is the scope written as requirements.
 export function deriveContract(objective) {
   if (!plainText(objective, 2000) || objective.trim().length === 0) deny('INVALID_MUSE_OBJECTIVE');
   const raw = objective.trim();
   const lower = raw.toLowerCase();
-  const numbers = numbersIn(raw);
+  const scope = deriveScope(raw);
   const requirements = [];
 
   const asksToCount = /\b(count|counts|how many|number of)\b/.test(lower);
   const asksToAdd = /\b(add|adds|sum|sums|total|totals|plus|altogether|combined)\b/.test(lower);
   const asksToSummarise = /\b(average|mean|median|largest|smallest|minimum|maximum|min|max|highest|lowest)\b/.test(lower);
 
-  if (asksToAdd && numbers.length >= 2) {
-    requirements.push(Object.freeze({
-      id: 'sum',
-      kind: 'value',
-      tool: 'math.sum',
-      statement: `the sum of ${numbers.join(' and ')} is ${sumOf(numbers)}`,
-      inputs: Object.freeze({ values: Object.freeze(numbers) }),
-      expected: Object.freeze({ sum: sumOf(numbers) })
-    }));
+  // The numbers the goal named, read exactly. A decimal is a decimal: it is
+  // never split into two integers, because that would answer a different
+  // question. The local tools sum whole numbers, so a goal that needs a
+  // decimal is reported as an unsupported format rather than answered with a
+  // number nobody computed.
+  const exact = scope.numbers.every(item => item.exact);
+  const values = scope.numbers.map(item => item.value);
+
+  if (asksToAdd && values.length >= 2) {
+    if (!exact) {
+      requirements.push(Object.freeze({
+        id: 'sum',
+        kind: 'value',
+        tool: 'math.sum',
+        supported: false,
+        statement: `the sum of ${values.join(' and ')} cannot be computed by the local tools, which sum whole numbers`,
+        inputs: Object.freeze({ values: Object.freeze(values) }),
+        expected: null
+      }));
+    } else {
+      requirements.push(Object.freeze({
+        id: 'sum',
+        kind: 'value',
+        tool: 'math.sum',
+        supported: true,
+        statement: `the sum of ${values.join(' and ')} is ${sumOf(values)}`,
+        inputs: Object.freeze({ values: Object.freeze(values) }),
+        expected: Object.freeze({ sum: sumOf(values) })
+      }));
+    }
   }
-  if (asksToSummarise && numbers.length >= 1) {
+  if (asksToSummarise && values.length >= 1) {
     requirements.push(Object.freeze({
       id: 'summary',
       kind: 'value',
       tool: 'math.summary',
-      statement: `the summary of ${numbers.join(', ')} counts ${numbers.length} and sums to ${sumOf(numbers)}`,
-      inputs: Object.freeze({ values: Object.freeze(numbers) }),
-      expected: Object.freeze({
-        count: numbers.length,
-        sum: sumOf(numbers),
-        min: Math.min(...numbers),
-        max: Math.max(...numbers)
-      })
+      supported: exact,
+      statement: exact
+        ? `the summary of ${values.join(', ')} counts ${values.length} and sums to ${sumOf(values)}`
+        : `the summary of ${values.join(', ')} cannot be computed by the local tools, which summarise whole numbers`,
+      inputs: Object.freeze({ values: Object.freeze(values) }),
+      expected: exact ? Object.freeze({
+        count: values.length,
+        sum: sumOf(values),
+        min: Math.min(...values),
+        max: Math.max(...values)
+      }) : null
     }));
   }
   const text = asksToCount ? quotedTextIn(raw) : null;
@@ -157,6 +175,7 @@ export function deriveContract(objective) {
       id: 'words',
       kind: 'value',
       tool: 'text.stats',
+      supported: true,
       statement: `the text has ${words} word${words === 1 ? '' : 's'}`,
       inputs: Object.freeze({ text }),
       expected: Object.freeze({ words })
@@ -168,6 +187,7 @@ export function deriveContract(objective) {
       id: 'characters',
       kind: 'value',
       tool: 'text.stats',
+      supported: true,
       statement: `the text has ${characters} character${characters === 1 ? '' : 's'}`,
       inputs: Object.freeze({ text }),
       expected: Object.freeze({ characters })
@@ -179,19 +199,21 @@ export function deriveContract(objective) {
       id: 'lines',
       kind: 'value',
       tool: 'text.stats',
+      supported: true,
       statement: `the text has ${lines} line${lines === 1 ? '' : 's'}`,
       inputs: Object.freeze({ text }),
       expected: Object.freeze({ lines })
     }));
   }
-  for (const rule of EFFECT_RULES) {
-    if (!rule.pattern.test(raw)) continue;
+  // The effects the goal asked for. A goal that forbade an action does not
+  // require it, and a goal that was a question does not ask for one.
+  for (const effect of scope.effects) {
     requirements.push(Object.freeze({
-      id: rule.id,
+      id: effect.id,
       kind: 'effect',
-      capability: rule.capability,
-      statement: rule.statement,
-      values: Object.freeze([...numbers])
+      capability: effect.capability,
+      statement: effect.statement,
+      scope: Object.freeze({ numbers: effect.numbers, targets: effect.targets })
     }));
   }
 
@@ -251,24 +273,69 @@ function inputMatches(want, got) {
   return wantKeys.every(key => Object.hasOwn(got, key) && valueEqual(want[key], got[key]));
 }
 
-function containsNumber(value, target) {
-  if (typeof value === 'number') return value === target;
-  if (Array.isArray(value)) return value.some(item => containsNumber(item, target));
-  if (record(value)) return Object.values(value).some(item => containsNumber(item, target));
-  return false;
+// Two sets of numbers are the same when they hold the same numbers. The
+// order of a list of numbers is not part of a sum, so it is not part of the
+// identity.
+function sameNumbers(want, got) {
+  if (!Array.isArray(want) || !Array.isArray(got)) return false;
+  if (want.length !== got.length) return false;
+  const left = [...want].sort((a, b) => a - b);
+  const right = [...got].sort((a, b) => a - b);
+  return left.every((value, index) => value === right[index]);
 }
 
-// A write is only proved when the receipt says what it wrote, where it went,
-// and which version. A receipt that proves nothing but "the handler ran" is
-// not proof that the effect happened.
-function confirmsEffect(output) {
-  if (!record(output)) return false;
-  for (const key of ['artifactId', 'artifact_id', 'id', 'destination', 'receiptId', 'version']) {
-    const value = output[key];
-    if (typeof value === 'string' && value.trim().length > 0) return true;
-    if (typeof value === 'number' && Number.isSafeInteger(value)) return true;
+// Two targets are the same target when they are equal, or when one carries
+// the other ("alice" inside "alice@example.com"). They are never the same
+// when they are simply different people.
+function sameTargets(want, got) {
+  if (!Array.isArray(want) || !Array.isArray(got)) return false;
+  if (want.length !== got.length) return false;
+  const remaining = [...got];
+  for (const value of want) {
+    const at = remaining.findIndex(candidate => {
+      const left = String(value).toLowerCase();
+      const right = String(candidate).toLowerCase();
+      return left === right || left.includes(right) || right.includes(left);
+    });
+    if (at < 0) return false;
+    remaining.splice(at, 1);
   }
-  return false;
+  return true;
+}
+
+// A write is only proved when the receipt says where it went and which
+// revision it wrote — a receipt that proves nothing but "the handler ran" is
+// not proof that the effect happened, and a receipt that names only a version
+// is not proof of anything at all.
+//
+// When the capability declares which argument carries the content it stores,
+// the receipt must also carry the digest of the content that was *read back
+// from the destination*. That is what ties the confirmation to the intended
+// artifact: a handler that stored something else reports a different digest,
+// and the write stays unproved.
+function confirmsWrite(output, { contentField = null, input = null } = {}) {
+  if (!record(output)) return { ok: false, reason: 'THE_WRITE_CONFIRMED_NOTHING' };
+  const destination = firstConfirmation(output, ['destination', 'artifactId', 'artifact_id', 'id', 'receiptId']);
+  if (destination === null) return { ok: false, reason: 'THE_WRITE_DID_NOT_CONFIRM_A_DESTINATION' };
+  const revision = firstConfirmation(output, ['revision', 'version']);
+  if (revision === null) return { ok: false, reason: 'THE_WRITE_DID_NOT_CONFIRM_A_REVISION' };
+  if (contentField !== null) {
+    const intended = record(input) ? input[contentField] : undefined;
+    if (typeof intended !== 'string') return { ok: false, reason: 'THE_INTENT_NAMED_NO_CONTENT_TO_STORE' };
+    if (output.contentHash !== contentDigest(intended)) {
+      return { ok: false, reason: 'THE_STORED_CONTENT_DOES_NOT_MATCH_THE_INTENT' };
+    }
+  }
+  return { ok: true, destination, revision };
+}
+
+function firstConfirmation(output, keys) {
+  for (const key of keys) {
+    const value = output[key];
+    if (typeof value === 'string' && value.trim().length > 0) return value;
+    if (typeof value === 'number' && Number.isSafeInteger(value)) return value;
+  }
+  return null;
 }
 
 function outputNumbers(output) {
@@ -298,6 +365,18 @@ export function assessOutcome({ objective, contract, steps, receipts, respondTex
   const stepById = new Map(steps.map(step => [step?.id, step]));
   const usable = [];
   const rejected = [];
+
+  // What the operator registered, by capability. The catalogue may arrive as
+  // plain capability names or as the registry's own entries; both are read.
+  const capabilityInfo = new Map();
+  for (const entry of capabilities) {
+    if (typeof entry === 'string') { capabilityInfo.set(entry, { sideEffect: 'write', contentField: null }); continue; }
+    if (!record(entry) || typeof entry.capability !== 'string') continue;
+    capabilityInfo.set(entry.capability, {
+      sideEffect: entry.sideEffect === 'read' ? 'read' : 'write',
+      contentField: typeof entry.contentField === 'string' ? entry.contentField : null
+    });
+  }
 
   for (const entry of receipts) {
     if (!record(entry) || entry.status !== 'verified' || !record(entry.receipt)) {
@@ -335,9 +414,13 @@ export function assessOutcome({ objective, contract, steps, receipts, respondTex
         rejected.push({ stepId: entry.stepId, reason: 'RECEIPT_DID_NOT_REVERIFY' });
         continue;
       }
-      if (receipt.sideEffect === 'write' && !confirmsEffect(receipt.output)) {
-        rejected.push({ stepId: entry.stepId, reason: 'EFFECT_WAS_NOT_CONFIRMED_BY_A_DESTINATION' });
-        continue;
+      if (receipt.sideEffect === 'write') {
+        const meta = capabilityInfo.get(step.capability) ?? { contentField: null };
+        const confirmed = confirmsWrite(receipt.output, { contentField: meta.contentField, input: step.input });
+        if (!confirmed.ok) {
+          rejected.push({ stepId: entry.stepId, reason: confirmed.reason });
+          continue;
+        }
       }
       usable.push({ stepId: step.id, tool: step.capability, sideEffect: receipt.sideEffect, input: step.input, output: receipt.output, outputHash: receipt.outputHash });
       continue;
@@ -350,6 +433,17 @@ export function assessOutcome({ objective, contract, steps, receipts, respondTex
 
   for (const requirement of contract.requirements) {
     if (requirement.kind === 'value') {
+      // A requirement the local tools cannot serve at all — a decimal goal,
+      // for instance — is reported as an unsupported format rather than
+      // answered with a number nobody computed.
+      if (requirement.supported === false) {
+        outstanding.push({
+          id: requirement.id,
+          statement: requirement.statement,
+          reason: 'UNSUPPORTED_NUMBER_FORMAT'
+        });
+        continue;
+      }
       const candidates = usable.filter(item => item.tool === requirement.tool);
       if (candidates.length === 0) {
         outstanding.push({ id: requirement.id, statement: requirement.statement, reason: 'NO_EVIDENCE' });
@@ -393,17 +487,28 @@ export function assessOutcome({ objective, contract, steps, receipts, respondTex
     // from inputs that still carry what the goal named.
     const candidates = usable.filter(item => item.tool === requirement.capability);
     if (candidates.length === 0) {
-      const registered = capabilities.includes(requirement.capability);
+      const registered = capabilityInfo.has(requirement.capability);
+      const unconfirmed = rejected.find(entry => entry.reason?.startsWith('THE_WRITE_') || entry.reason?.startsWith('THE_STORED_'));
       outstanding.push({
         id: requirement.id,
         statement: requirement.statement,
-        reason: registered ? 'EFFECT_NOT_PERFORMED' : 'MISSING_CAPABILITY',
+        reason: unconfirmed
+          ? unconfirmed.reason
+          : (registered ? 'EFFECT_NOT_PERFORMED' : 'MISSING_CAPABILITY'),
         capability: requirement.capability
       });
       continue;
     }
-    const missing = requirement.values.filter(value => !containsNumber(candidates[0].input, value));
-    if (missing.length > 0) {
+    // The action must still carry what the goal named: the amount it named
+    // and the target it named. An action that ran on a different amount, or
+    // for a different person, does not prove the goal even though it ran.
+    const wanted = requirement.scope ?? { numbers: [], targets: [] };
+    const matching = candidates.find(item => {
+      const carried = actionScope(item.input);
+      return sameNumbers(wanted.numbers, carried.numbers) && sameTargets(wanted.targets, carried.destination);
+    });
+    if (!matching) {
+      const carried = actionScope(candidates[0].input);
       outstanding.push({
         id: requirement.id,
         statement: requirement.statement,
@@ -417,7 +522,7 @@ export function assessOutcome({ objective, contract, steps, receipts, respondTex
       id: requirement.id,
       statement: requirement.statement,
       tool: requirement.capability,
-      stepId: candidates[0].stepId,
+      stepId: matching.stepId,
       value: null
     });
   }
@@ -474,6 +579,9 @@ export function assessOutcome({ objective, contract, steps, receipts, respondTex
   } else if (outstanding.every(item => item.reason === 'MISSING_CAPABILITY')) {
     verdict = 'blocked';
     reason = 'A_REQUIRED_CAPABILITY_DOES_NOT_EXIST';
+  } else if (outstanding.every(item => item.reason === 'UNSUPPORTED_NUMBER_FORMAT')) {
+    verdict = 'blocked';
+    reason = 'THE_NUMBER_FORMAT_IS_NOT_SUPPORTED';
   } else {
     verdict = 'failed';
     reason = outstanding.some(item => item.reason === 'INPUT_MISMATCH') ? 'THE_WORK_USED_DIFFERENT_INPUTS' : 'THE_GOAL_WAS_NOT_PROVED';
@@ -492,6 +600,11 @@ export function assessOutcome({ objective, contract, steps, receipts, respondTex
       if (item.reason === 'INPUT_MISMATCH') return `${item.statement} — ${item.detail ?? 'the work used different inputs than the goal named'}`;
       if (item.reason === 'EVIDENCE_CONTRADICTS_THE_GOAL') return `${item.statement} — ${item.detail ?? 'the receipt disagrees with the goal'}`;
       if (item.reason === 'NO_EVIDENCE') return `${item.statement} — no receipt proves it`;
+      if (item.reason === 'UNSUPPORTED_NUMBER_FORMAT') return `${item.statement} — the local tools work in whole numbers`;
+      if (item.reason === 'THE_WRITE_DID_NOT_CONFIRM_A_DESTINATION') return `${item.statement} — the write did not say where it landed`;
+      if (item.reason === 'THE_WRITE_DID_NOT_CONFIRM_A_REVISION') return `${item.statement} — the write did not say which revision it wrote`;
+      if (item.reason === 'THE_STORED_CONTENT_DOES_NOT_MATCH_THE_INTENT') return `${item.statement} — what was stored is not what the goal asked to store`;
+      if (item.reason === 'THE_INTENT_NAMED_NO_CONTENT_TO_STORE') return `${item.statement} — the action named no content to store`;
       return `${item.statement} — ${item.reason}`;
     }).join('; ') + '.');
   }
@@ -505,7 +618,9 @@ export function assessOutcome({ objective, contract, steps, receipts, respondTex
   let nextAction = null;
   if (verdict === 'blocked') {
     const capability = outstanding.find(item => item.reason === 'MISSING_CAPABILITY')?.capability;
-    nextAction = capability ? `Register a ${capability} connector, then run the goal again.` : 'Register the missing capability, then run the goal again.';
+    const format = outstanding.find(item => item.reason === 'UNSUPPORTED_NUMBER_FORMAT');
+    if (format) nextAction = 'Ask for whole numbers — the local tools sum whole numbers only.';
+    else nextAction = capability ? `Register a ${capability} connector, then run the goal again.` : 'Register the missing capability, then run the goal again.';
   } else if (verdict === 'partial') {
     nextAction = 'Ask the agent to finish the outstanding part with the inputs the goal named.';
   } else if (verdict === 'failed') {
