@@ -229,7 +229,9 @@ shows it as unproven rather than as a success.
 
 ### Next executable action
 
-Phase 1 is complete. Commit it, then open **Phase 2** — one identity and
+Phase 1 is complete, and the follow-up that closed its four verification gaps
+is open as **PR #316** (branch `feat/muse-scope-verification`, commits
+`5a46efb` and `bded50a`). Merge it, then open **Phase 2** — one identity and
 recoverable missions — by starting with deployment gate **P3 · Durable
 state**: bind threads, goals, personal memory, approvals, evidence and the
 ledger to the approved hosted PostgreSQL path, with tenant ownership,
