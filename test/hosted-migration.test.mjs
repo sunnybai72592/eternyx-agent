@@ -39,6 +39,13 @@ test('account migration is owner bound and grants no API access yet',()=>{
 });
 test('rollback scripts remove the whole schema',()=>{
   for(const item of migrationState()){
+    // A migration that creates no schema has no schema to drop: its rollback
+    // says so, and it must not name a schema it never made.
+    if(item.schema===null||item.schema===undefined){
+      assert.doesNotMatch(item.rollback,/DROP SCHEMA/);
+      assert.match(item.rollback,/created\s+nothing/);
+      continue;
+    }
     assert.match(item.rollback,new RegExp('DROP SCHEMA IF EXISTS '+item.schema+' CASCADE;'));
   }
 });

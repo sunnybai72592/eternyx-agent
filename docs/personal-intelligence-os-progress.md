@@ -281,6 +281,20 @@ entries.
   `docs/mission-plane.md`. P3 itself stays **open**: the memories and the cost
   ledger are still local, and the agent's own deployment is still a preview
   started by hand.
+- The second slice of P3 is done as well: the Agent's schemas are **hardened
+  and proved**. A real privilege leak was found in the rehearsal database and
+  fixed, and the fix exposed a quieter one — the identity and mission
+  candidates revoked the API roles before their tables existed, which is a
+  revoke on nothing. `src/hosted-privilege-audit.mjs` audits the *effective*
+  privileges of every role over every relation, sequence and routine in every
+  Agent schema, with a positive control so a clean audit of an empty database
+  fails rather than passes. `db/privilege-hardening-candidate.sql` is the
+  forward fix for a database migrated before the revocations existed, and it is
+  generated into a hosted migration with its manual rollback beside it. The
+  drill shows the audit sees a privilege granted on purpose and sees it gone
+  after the migration, and proves tenant, account and credential isolation.
+  The release leg is `the-agent-schemas-are-hardened-and-isolated`. See
+  `docs/privilege-hardening.md`. P3 stays **open**.
 - Deployment gate **P2 · Identity** is closed (`00a6496`): one scrypt
   implementation, a reviewed hosted schema, hosted and local identity
   services with the same interface, a hosted drill that survives a reconnect,

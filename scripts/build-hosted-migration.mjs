@@ -8,7 +8,11 @@ const sources=Object.freeze([
   {file:'20260106000300_cross_host_lease.sql',source:'db/hosted-lease-candidate.sql',schema:'eternyx_agent_lease'},
   {file:'20260106000400_tenant_isolation.sql',source:'db/hosted-tenant-candidate.sql',schema:'eternyx_agent_tenant'},
   {file:'20260106000500_agent_identity.sql',source:'db/identity-candidate.sql',schema:'eternyx_agent_identity'},
-  {file:'20260106000600_agent_mission.sql',source:'db/mission-candidate.sql',schema:'eternyx_agent_mission'}
+  {file:'20260106000600_agent_mission.sql',source:'db/mission-candidate.sql',schema:'eternyx_agent_mission'},
+  {file:'20260106000700_agent_privilege_hardening.sql',source:'db/privilege-hardening-candidate.sql',schema:null,
+   rollbackSql:'-- Manual rollback for 20260106000700_agent_privilege_hardening.sql. This migration created nothing:\n' +
+     '-- it only revoked privileges. There is no object to drop, and putting the revoked\n' +
+     '-- privileges back is an operator decision about a database this migration did not create.\n'}
 ]);
 export function migrationDirectory(){return join(root,'supabase','migrations');}
 export function rollbackDirectory(){return join(root,'supabase','rollback');}
@@ -26,7 +30,7 @@ function stripTransactionControl(sql){
     .join('\n').replace(/\n{3,}/g,'\n\n').trim();
 }
 export function buildMigrations(){
-  return sources.map(({file,source,schema})=>{
+  return sources.map(({file,source,schema,rollbackSql})=>{
     const body=stripTransactionControl(readFileSync(join(root,source),'utf8'));
     const sql=[
       '-- Hosted migration for the dedicated Eternyx Agent project only.',
@@ -36,7 +40,7 @@ export function buildMigrations(){
       body,
       ''
     ].join('\n');
-    const rollback=[
+    const rollback=typeof rollbackSql==='string'?rollbackSql:[
       '-- Manual rollback for '+file+'. The schema is private to the Agent, so dropping it',
       '-- removes every object this migration created. Review before running against a',
       '-- hosted project: this is irreversible for the data inside the schema.',

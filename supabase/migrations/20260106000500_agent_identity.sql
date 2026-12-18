@@ -34,6 +34,9 @@
 CREATE SCHEMA eternyx_agent_identity;
 REVOKE ALL ON SCHEMA eternyx_agent_identity FROM PUBLIC;
 ALTER DEFAULT PRIVILEGES IN SCHEMA eternyx_agent_identity REVOKE ALL ON TABLES FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA eternyx_agent_identity REVOKE ALL ON SEQUENCES FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA eternyx_agent_identity REVOKE ALL ON FUNCTIONS FROM PUBLIC;
+ALTER DEFAULT PRIVILEGES IN SCHEMA eternyx_agent_identity REVOKE ALL ON ROUTINES FROM PUBLIC;
 
 DO $$
 DECLARE
@@ -42,8 +45,10 @@ BEGIN
   FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
     IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
       EXECUTE format('REVOKE ALL ON SCHEMA eternyx_agent_identity FROM %I', role_name);
-      EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA eternyx_agent_identity FROM %I', role_name);
-      EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA eternyx_agent_identity FROM %I', role_name);
+      EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA eternyx_agent_identity REVOKE ALL ON TABLES FROM %I', role_name);
+      EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA eternyx_agent_identity REVOKE ALL ON SEQUENCES FROM %I', role_name);
+      EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA eternyx_agent_identity REVOKE ALL ON FUNCTIONS FROM %I', role_name);
+      EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA eternyx_agent_identity REVOKE ALL ON ROUTINES FROM %I', role_name);
     END IF;
   END LOOP;
 END
@@ -146,3 +151,26 @@ BEGIN
   RETURN found;
 END
 $$;
+
+-- The functions above were created after the first revoke block, and a
+-- function is executable by PUBLIC by default. So the objects are revoked
+-- again here, from PUBLIC and from the API roles: a routine nobody outside
+-- the Agent may call is the property the schema promised.
+DO $$
+DECLARE
+  role_name text;
+BEGIN
+  FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+      EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA eternyx_agent_identity FROM %I', role_name);
+      EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA eternyx_agent_identity FROM %I', role_name);
+      EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA eternyx_agent_identity FROM %I', role_name);
+      EXECUTE format('REVOKE ALL ON ALL ROUTINES IN SCHEMA eternyx_agent_identity FROM %I', role_name);
+    END IF;
+  END LOOP;
+END
+$$;
+REVOKE ALL ON ALL FUNCTIONS IN SCHEMA eternyx_agent_identity FROM PUBLIC;
+REVOKE ALL ON ALL ROUTINES IN SCHEMA eternyx_agent_identity FROM PUBLIC;
+REVOKE ALL ON ALL TABLES IN SCHEMA eternyx_agent_identity FROM PUBLIC;
+REVOKE ALL ON ALL SEQUENCES IN SCHEMA eternyx_agent_identity FROM PUBLIC;

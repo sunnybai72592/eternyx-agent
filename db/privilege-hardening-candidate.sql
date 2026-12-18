@@ -1,0 +1,83 @@
+-- Review candidate, not a deployed Supabase migration.
+-- Target: the dedicated Agent development project only, after access and
+-- security review. Never apply to an existing Universe project. This is not a
+-- Supabase CLI migration and is not automatically deployed.
+--
+-- Forward hardening for the schemas that are already applied.
+--
+-- Each Agent schema's own candidate revokes the API roles' privileges on the
+-- objects it creates, and the mission, identity and lease candidates now do
+-- the same for the tables, sequences and views they create. A database that
+-- was migrated *before* those revocations were added still holds the
+-- privileges the platform's default privileges handed out at the time: a
+-- managed database may grant `SELECT` on a new view to `anon`,
+-- `authenticated` and `service_role`, and it may grant privileges on a new
+-- table to the same roles.
+--
+-- This migration is the forward fix for those databases. It is written to be
+-- applied to a database where the schemas already exist:
+--
+--   * every Agent schema is revoked from PUBLIC and from the API roles;
+--   * every table, view, sequence and function in every Agent schema is
+--     revoked from PUBLIC and from the API roles;
+--   * the default privileges of every Agent schema are revoked, so an object
+--     created later does not get the privilege back;
+--   * the Agent's own role keeps everything it owns — nothing here takes a
+--     privilege away from the role the Agent runs as.
+--
+-- The revokes are written so that they are safe on a database whose roles are
+-- not the platform's: a role that does not exist is skipped rather than
+-- failing the migration. PUBLIC is revoked unconditionally, so the privacy
+-- property does not depend on those roles existing.
+--
+-- What this does not close: this migration takes privileges away, it does not
+-- verify that the database was in a bad state before it ran, and it does not
+-- check the HTTP surface in front of the database — the API isolation drill
+-- does both. It does not create the schemas it hardens: a database that has
+-- never been migrated still needs the earlier migrations, and a database whose
+-- schemas do not exist is left alone rather than half-created.
+BEGIN;
+DO $$
+DECLARE
+  schema_name text;
+  role_name text;
+  agent_schemas constant text[] := ARRAY[
+    'eternyx_agent_supervised',
+    'eternyx_agent_account',
+    'eternyx_agent_lease',
+    'eternyx_agent_tenant',
+    'eternyx_agent_identity',
+    'eternyx_agent_mission'
+  ];
+BEGIN
+  FOREACH schema_name IN ARRAY agent_schemas LOOP
+    IF NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = schema_name) THEN
+      CONTINUE;
+    END IF;
+    EXECUTE format('REVOKE ALL ON SCHEMA %I FROM PUBLIC', schema_name);
+    EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA %I FROM PUBLIC', schema_name);
+    EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA %I FROM PUBLIC', schema_name);
+    EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA %I FROM PUBLIC', schema_name);
+    EXECUTE format('REVOKE ALL ON ALL ROUTINES IN SCHEMA %I FROM PUBLIC', schema_name);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE ALL ON TABLES FROM PUBLIC', schema_name);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE ALL ON SEQUENCES FROM PUBLIC', schema_name);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE ALL ON FUNCTIONS FROM PUBLIC', schema_name);
+    EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE ALL ON ROUTINES FROM PUBLIC', schema_name);
+    FOREACH role_name IN ARRAY ARRAY['anon','authenticated','service_role'] LOOP
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = role_name) THEN
+        CONTINUE;
+      END IF;
+      EXECUTE format('REVOKE ALL ON SCHEMA %I FROM %I', schema_name, role_name);
+      EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA %I FROM %I', schema_name, role_name);
+      EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA %I FROM %I', schema_name, role_name);
+      EXECUTE format('REVOKE ALL ON ALL FUNCTIONS IN SCHEMA %I FROM %I', schema_name, role_name);
+      EXECUTE format('REVOKE ALL ON ALL ROUTINES IN SCHEMA %I FROM %I', schema_name, role_name);
+      EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE ALL ON TABLES FROM %I', schema_name, role_name);
+      EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE ALL ON SEQUENCES FROM %I', schema_name, role_name);
+      EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE ALL ON FUNCTIONS FROM %I', schema_name, role_name);
+      EXECUTE format('ALTER DEFAULT PRIVILEGES IN SCHEMA %I REVOKE ALL ON ROUTINES FROM %I', schema_name, role_name);
+    END LOOP;
+  END LOOP;
+END
+$$;
+COMMIT;
