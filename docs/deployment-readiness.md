@@ -352,6 +352,43 @@ verdict *after* the cleanup. The release gate's leg is
 reason `NO_HOSTED_CONNECTION` and never passed when there is no hosted
 connection. `docs/hosted-supervision.md` is the full page.
 
+**What is done, since that slice: the whole mission can be put back.** Six
+planes hold the state of a mission — the thread, the execution, the memory,
+the money, the lifecycle and the supervision of the work — and a backup of
+one of them is a backup of a part of the Agent. Nothing until now proved that
+the six together could be restored, and nothing proved that the *published*
+rollback actually removes a plane.
+
+`src/muse/hosted-plane-recovery.mjs` states the two rules as pure functions.
+A **restore** is proved by parity: every table of the source plane must be
+present in the restored plane with the same number of rows and the same
+digest over the rows themselves, and the references between the tables must be
+there too — a copy of the rows without the references is a set of loose
+values. A **rollback** is proved by the published files themselves: the
+published migration must create the plane, the published rollback must remove
+it with its rows, and the published migration applied again must bring the
+plane back empty.
+
+The proof is `src/hosted-plane-recovery-drill.mjs`. It puts **one mission**
+into all six planes of the rehearsal database — seventeen rows across the
+thread, the charges, the audit trail, the execution, the approvals, the
+claims, the receipts, the profile, the episode, the money, the lifecycle
+claims and transitions, the work item, the attempt and the supervisor's
+history — and then restores every plane into a second schema and compares the
+two sides table by table: **17 of 17 tables identical**, row for row and byte
+for byte, with the three foreign keys of the mission plane, the three of the
+execution plane and every other reference restored with them. Then the
+**published** rollback is rehearsed on a probe schema the drill owns: the
+published migration creates it, the published rollback removes it together
+with its row, and the published migration applied again brings it back
+**empty**. The migration rehearsal now also asserts that **every** Agent
+schema is gone after the rollbacks, not only the first four. The drill deletes
+only its own rows, drops only its own schemas, verifies the counts are zero,
+and computes its verdict *after* the cleanup. The release gate's leg is
+`a-whole-mission-can-be-restored-and-the-rollback-is-rehearsed`, skipped with
+the reason `NO_HOSTED_CONNECTION` and never passed when there is no hosted
+connection. `docs/hosted-plane-recovery.md` is the full page.
+
 **What is not done, and keeps the gate open.**
 
 - The ledger records what the agent *claimed* it spent. Nothing compares it
@@ -371,6 +408,13 @@ connection. `docs/hosted-supervision.md` is the full page.
   fleet: the drill starts the next attempt, there is no heartbeat daemon, and
   a worker that is slow rather than dead keeps its item until its lease runs
   out.
+- **A restore is not yet a runtime that can be pointed at the restored copy.**
+  The stores name their own schema in their own code, so a restored plane
+  under another name cannot be operated on by that same code until the runtime
+  is told where to look. The parity proof says the bytes are the bytes; it
+  does not say the agent can be run against them. And no backup is scheduled
+  and no backup is kept: the drill captures one and throws it away, so there
+  is still no retention policy and no second copy held elsewhere.
 
 ## How the gates are worked
 
@@ -395,8 +439,10 @@ looks right.
   mission's threads, evidence, charges and audit entries do live in a hosted
   database now — that is the first slice of P3 — and so do a person's memory,
   the money, one derived status for the mission itself and the supervision
-  of a worker that died; P3 stays open while the agent is still not deployed
-  and the ledger still settles only what the agent claimed.
+  of a worker that died; the seven slices of P3 now also restore the whole
+  mission and rehearse the published rollback. P3 stays open while the agent
+  is still not deployed and the ledger still settles only what the agent
+  claimed.
 - **An identity store is not a hosted identity provider.** The accounts and
   sessions are real and the proof is against a real database, but there is no
   email confirmation, no recovery channel, no multi-factor step and no

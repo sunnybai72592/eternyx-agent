@@ -425,6 +425,32 @@ entries.
   `a-dead-worker-is-noticed-and-the-work-is-not-done-twice`. See
   `docs/hosted-supervision.md`. P3 stays **open**: the fleet is still not run
   by anything, and the effect is still a file rather than a provider.
+- The eighth slice of P3 is done as well: the **whole mission can be put back**,
+  and the published rollback is rehearsed. Six planes hold the state of a
+  mission — the thread, the execution, the memory, the money, the lifecycle
+  and the supervision of the work — and a backup of one of them is a backup of
+  a part of the Agent. `src/muse/hosted-plane-recovery.mjs` states the two
+  rules: a **restore** is proved by *parity* (every table of the source plane
+  present in the restored plane, with the same rows and the same digest over
+  the rows, and the references between the tables restored with them), and a
+  **rollback** is proved by the *published files themselves* (the published
+  migration creates the plane, the published rollback removes it with its
+  rows, and the published migration applied again brings it back empty).
+  `src/hosted-plane-recovery-drill.mjs` puts one mission into all six planes
+  of the rehearsal database — seventeen rows — restores every plane into a
+  second schema, and compares the two sides table by table: **17 of 17 tables
+  identical**, with every foreign key restored. It then rehearses the
+  **published** rollback on a probe schema the drill owns, and the migration
+  rehearsal now asserts that **every** Agent schema is gone after the
+  rollbacks, not only the first four. The drill deletes only its own rows,
+  drops only its own schemas, verifies the counts are zero, and computes its
+  verdict *after* the cleanup. The release leg is
+  `a-whole-mission-can-be-restored-and-the-rollback-is-rehearsed`. See
+  `docs/hosted-plane-recovery.md`. All seven of P3's sub-requirements are now
+  independently proved, but P3 itself stays **open**: a restored plane cannot
+  yet be operated on by the runtime that names its own schema, no backup is
+  scheduled or kept, the ledger still settles only what the agent claimed, and
+  the fleet is still not run by anything.
 - Deployment gate **P2 · Identity** is closed (`00a6496`): one scrypt
   implementation, a reviewed hosted schema, hosted and local identity
   services with the same interface, a hosted drill that survives a reconnect,
@@ -460,17 +486,23 @@ entries.
   and answer what it did with it. Nothing here runs the fleet, and a worker
   that is slow rather than dead keeps its item until the lease runs out. The
   supervision plane's own page says so.
+- The plane recovery proof ran against the rehearsal database: the restored
+  copy is proved byte for byte, but the runtime still names its own schema in
+  its own code, so it cannot be pointed at the restored copy without a change.
+  No backup is scheduled and none is kept, so a restore is a procedure rather
+  than a recovery time. The plane recovery page says so.
 
 ### Next executable action
 
-Continue P3 · Durable state with **integrated recovery, restore and rollback**
-(P3.7): the recovery drill proves one mission can be finished by another
-process, the supervision drill proves a dead worker is noticed and its work
-is not done twice, and the lifecycle drill proves every host agrees on the
-mission's status. What is still missing is the one path that ties them
-together — the plan and the evidence for restoring and rolling back the
-hosted planes together, and for proving that a restored database is the
-database the system was talking to.
+P3's seven slices are now all proved, so the next action is the **P3 exit
+review**: decide, with the evidence on the page, whether the gate closes on
+what has been proved or stays open on the three named risks — the runtime
+cannot yet be pointed at a restored plane, no backup is scheduled or kept,
+and the ledger still settles only what the agent claimed. If it closes, the
+next gate is P4 · The hosted service; if it does not, the next slice is
+whatever the review names. Either way the gate's own page has to say which
+of the two it is, and `productionReady` stays false until the deployment
+itself is real.
 
 ---
 
