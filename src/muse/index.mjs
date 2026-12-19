@@ -7,6 +7,8 @@ export { createLocalToolExecutor, createNullExecutor } from './executor.mjs';
 export { defineConnector, createConnectorRegistry, verifyConnectorReceipt, SIDE_EFFECTS, MAX_CONNECTORS, MAX_CAPABILITIES } from './connectors.mjs';
 export { openMuseMemory, MAX_PROFILE, MAX_EPISODES } from './memory.mjs';
 export { createHostedMemoryStore, MEMORY_SCHEMA, MEMORY_TABLES } from './hosted-memory-store.mjs';
+export { createHostedCostLedger, LEDGER_SCHEMA, LEDGER_TABLES } from './hosted-cost-ledger.mjs';
+export { reconcileHostedCost } from './hosted-cost-reconciliation.mjs';
 export { defineTrigger, openTriggerEngine, TRIGGER_KINDS, TRIGGER_MODES, MAX_TRIGGERS, MAX_FIRED } from './triggers.mjs';
 export { createMusePlanner } from './model-planner.mjs';
 export { createLocalPlanner } from './local-planner.mjs';

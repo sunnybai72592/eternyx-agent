@@ -132,6 +132,7 @@ Every subsystem has a design document under `docs/`. Start with:
 - [Privilege hardening](docs/privilege-hardening.md) — the effective-privilege audit over every Agent schema, and the forward migration that clears a legacy leak
 - [Hosted recovery](docs/hosted-recovery.md) — the execution plane, and the drill that kills a host and lets another one finish the mission
 - [Hosted personal memory](docs/hosted-memory.md) — the memory plane, and the drill where a second process reads back what the first one wrote
+- [Hosted cost ledger](docs/hosted-ledger.md) — the money plane, and the drill where the ledger reconciles with the mission's own charges
 - [Deployment readiness](docs/deployment-readiness.md) — the production gates, the two closed so far and the ones still open
 - [Personal Intelligence OS progress](docs/personal-intelligence-os-progress.md) — the seven-phase roadmap, its acceptance criteria and the evidence so far
 

@@ -64,6 +64,7 @@ import {runHostedMissionDrill} from './hosted-mission-drill.mjs';
 import {runHostedPrivilegeDrill} from './hosted-privilege-drill.mjs';
 import {runHostedRecoveryDrill} from './hosted-recovery-drill.mjs';
 import {runHostedMemoryDrill} from './hosted-memory-drill.mjs';
+import {runHostedLedgerDrill} from './hosted-ledger-drill.mjs';
 import {readOperatorEnvironment} from './operator-environment.mjs';
 import {runHostedSuite} from './hosted-suite-drill.mjs';
 import {runHostedPoolDrill} from './hosted-pool-drill.mjs';
@@ -1404,7 +1405,7 @@ export async function acceptLocalRelease(){
      // safe to point at a real instance: the plan is complete, and the
      // boundaries are refused rather than crossed.
      const plan=migrationPlan('rehearsal');
-      assert.equal(plan.migrations.length,9);
+      assert.equal(plan.migrations.length,10);
      assert.ok(plan.verify.includes('db/hosted-tenant-acceptance.sql'));
      assert.ok(plan.verify.includes('db/hosted-lease-acceptance.sql'));
      assert.ok(plan.verify.includes('db/supervised-acceptance.sql'));
@@ -1419,6 +1420,8 @@ export async function acceptLocalRelease(){
       assert.ok(plan.migrations.some(m=>m.includes('20260106000800_agent_execution')));
       // The memory plane is a hosted migration like the others.
       assert.ok(plan.migrations.some(m=>m.includes('20260106000900_agent_memory')));
+      // The ledger plane is a hosted migration like the others.
+      assert.ok(plan.migrations.some(m=>m.includes('20260106001000_agent_ledger')));
      // The canonical project is never given the disposable platform stand-in,
      // and the stand-in is never applied to the canonical host.
      assert.throws(()=>applyHostedMigrations({target:'supabase',url:'postgresql://u:p@db.example.test:5432/agent',confirm:CONFIRMATIONS.supabase}),/CANONICAL_TARGET_REQUIRED/);
@@ -4223,6 +4226,75 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       // And the drill cleaned up only its own rows, and verified it.
       assert.equal(drill.cleanup,'complete');
       pass('the-personal-memory-is-a-hosted-record-that-a-second-process-reads-back',t);
+     }
+    }
+    // The hosted cost ledger.
+    //
+    // This leg proves that the money is a hosted record: the first host opens
+    // a mission's money, reserves against it and settles part of it, and a
+    // second, independent process reads the same money back — the same
+    // ceiling, the same settlement, the same trail. The settlement reconciles
+    // against the mission plane's own charges, the ceiling holds, and two
+    // hosts racing for one ceiling cannot both pass it. It does not set
+    // `hostedDatabaseVerified`: that flag's evidence is the hosted suite, and
+    // a drill of another subsystem is not that suite.
+    {
+     let t=start();
+     const ledgerSource=readFileSync(join(root,'src','muse','ledger-host.mjs'),'utf8');
+     assert.match(ledgerSource,/What this does not close/);
+     const ledgerDoc=readFileSync(join(root,'docs','hosted-ledger.md'),'utf8');
+     assert.match(ledgerDoc,/What this does not close/);
+     // The ledger plane is a reviewed candidate with its revocations.
+     const ledgerCandidate=readFileSync(join(root,'db','ledger-candidate.sql'),'utf8');
+     assert.match(ledgerCandidate,/REVOKE ALL ON SCHEMA eternyx_agent_ledger FROM PUBLIC/);
+     assert.match(ledgerCandidate,/REVOKE ALL ON ALL TABLES IN SCHEMA eternyx_agent_ledger FROM PUBLIC/);
+     assert.match(ledgerCandidate,/What this does not close/);
+     // The credential never reaches a command line.
+     assert.ok(!ledgerSource.includes("url: { type: 'string' }"));
+     const operatorEnv=readOperatorEnvironment();
+     const databaseUrl=process.env.DATABASE_URL||operatorEnv.DATABASE_URL||null;
+     if(databaseUrl===null){
+      checks.push({id:'the-money-is-a-hosted-record-that-reconciles-with-the-mission',state:'skipped',reason:'NO_HOSTED_CONNECTION'});
+     }else{
+      const drill=await runHostedLedgerDrill({databaseUrl,target:'rehearsal'});
+      assert.equal(drill.status,'passed',JSON.stringify(drill.reasons));
+      assert.equal(drill.hostedVerified,true);
+      // The second, separate process read the same money back.
+      assert.equal(drill.readBack.state.ceilingMicro,1000000);
+      assert.equal(drill.readBack.state.settledMicro,400000);
+      assert.equal(drill.readBack.state.reservedMicro,0);
+      assert.equal(drill.readBack.charges.length,2);
+      assert.equal(drill.readBack.charges[0].kind,'reserved');
+      assert.equal(drill.readBack.charges[1].kind,'settled');
+      // And it reconciles against the mission's own charges.
+      assert.equal(drill.reconciliation.reconciled,true);
+      assert.equal(drill.reconciliation.differenceMicro,0);
+      assert.equal(drill.reconciliation.missionChargedMicro,400000);
+      // The ceiling holds, and it can never be raised.
+      assert.equal(drill.ceiling.refused,'COST_LIMIT_EXCEEDED');
+      assert.equal(drill.ceiling.ceilingAfterAttempt,1000000);
+      // A settlement above the reservation is refused.
+      assert.equal(drill.settlement.refused,'SETTLEMENT_EXCEEDS_RESERVATION');
+      // Two hosts, one ceiling: the money is reserved once.
+      assert.equal(drill.race.reserved,1);
+      assert.equal(drill.race.refused,1);
+      assert.equal(drill.race.reservedMicro,600000);
+      // Closing a mission settles the cost and releases the remainder.
+      assert.equal(drill.release.state,'settled');
+      assert.equal(drill.release.settledMicro,400);
+      assert.equal(drill.release.reservedMicro,0);
+      assert.equal(drill.release.charges.length,3);
+      // The isolation: tenant, account, a mismatched account and a revoked
+      // session.
+      assert.equal(drill.isolation.tenant.state,null);
+      assert.equal(drill.isolation.tenant.totals.missions,0);
+      assert.equal(drill.isolation.account.state,null);
+      assert.equal(drill.isolation.account.totals.missions,0);
+      assert.equal(drill.isolation.accountMismatch.error,'ACCOUNT_MISMATCH');
+      assert.equal(drill.isolation.revoked.error,'ACCESS_REVOKED');
+      // And the drill cleaned up only its own rows, and verified it.
+      assert.equal(drill.cleanup,'complete');
+      pass('the-money-is-a-hosted-record-that-reconciles-with-the-mission',t);
      }
     }
     // The hosted provider path.

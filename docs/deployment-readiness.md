@@ -220,11 +220,46 @@ computes its verdict *after* the cleanup. The release gate's leg is
 skipped with the reason `NO_HOSTED_CONNECTION` and never passed when there is
 no hosted connection. `docs/hosted-memory.md` is the full page.
 
+**What is done, since that slice: the money is a hosted record.** The local
+ledger (`src/cost-ledger.mjs`) was one SQLite file on one machine. It enforced
+the financial limits outside model control — which is the part that matters —
+but only that machine could enforce them, while the mission's own charges
+lived in a hosted database and the two were reconciled by a comparison rather
+than by one table.
+
+`src/muse/hosted-cost-ledger.mjs` keeps the local ledger's rules exactly: the
+ceiling is established once and can never be raised, a reservation past it is
+refused in the same transaction that would have created it, a settlement above
+the reservation is refused, a charge can never exceed what was reserved, and
+closing a mission settles the cost and releases the remainder with both
+recorded. The account is **bound to the ledger** at creation, so the money
+belongs to a person and not to a tenant. The state changes happen under a row
+lock inside a transaction, so two hosts reserving against one ceiling cannot
+both pass it. `src/muse/hosted-cost-reconciliation.mjs` compares the ledger's
+settlement with the mission plane's charges — two records written by different
+code — and reports the difference in micro-USD when they do not agree.
+
+The proof is `src/hosted-ledger-drill.mjs`. Host A opens a mission's money,
+reserves against it and settles part of it; Host B, a **separate, independent**
+process, reads back the same ceiling, the same settlement and the same
+two-entry trail. The settlement reconciles against the mission's own charges
+with a difference of zero. The ceiling holds and can never be raised, a
+settlement above the reservation is refused, and two hosts racing for one
+ceiling produce one reservation and one refusal. Another tenant sees nothing,
+another account in the same tenant sees nothing, a mismatched account is
+refused with `ACCOUNT_MISMATCH` and a revoked session with `ACCESS_REVOKED`.
+The drill deletes only its own rows, verifies the counts are zero, and
+computes its verdict *after* the cleanup. The release gate's leg is
+`the-money-is-a-hosted-record-that-reconciles-with-the-mission`, skipped with
+the reason `NO_HOSTED_CONNECTION` and never passed when there is no hosted
+connection. `docs/hosted-ledger.md` is the full page.
+
 **What is not done, and keeps the gate open.**
 
-- The **cost ledger** in `src/cost-ledger.mjs` is still local; the mission's
-  charges here are the mission's own record, not the ledger's settlement, and
-  the two are reconciled by `reconcileMissionCost` rather than by one table.
+- The ledger records what the agent *claimed* it spent. Nothing compares it
+  with a provider's bill, so a drift between the claim and an invoice is
+  outside the ledger, and a reconciliation is a comparison rather than a
+  repair.
 - The hosted memory is a place to keep the memory, not the thing that
   remembers: nothing yet decides what is worth remembering, and the memory
   rows are not encrypted at rest and have no retention or purge policy.
@@ -254,9 +289,9 @@ looks right.
   runtime is still a sandboxed preview with one local SQLite file for its
   working state, and the planning still runs on a laptop's model. The
   mission's threads, evidence, charges and audit entries do live in a hosted
-  database now — that is the first slice of P3 — and a person's memory does
-  too; P3 stays open while the cost ledger is still local and the agent is
-  still not deployed.
+  database now — that is the first slice of P3 — and so do a person's memory
+  and the money; P3 stays open while the agent is still not deployed and the
+  ledger still settles only what the agent claimed.
 - **An identity store is not a hosted identity provider.** The accounts and
   sessions are real and the proof is against a real database, but there is no
   email confirmation, no recovery channel, no multi-factor step and no

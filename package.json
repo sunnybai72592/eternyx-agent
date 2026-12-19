@@ -123,6 +123,8 @@
     "hosted:recovery:rehearsal": "node src/hosted-recovery-cli.mjs --target=rehearsal",
     "hosted:recovery:supabase": "node src/hosted-recovery-cli.mjs --target=supabase",
     "hosted:memory:rehearsal": "node src/hosted-memory-cli.mjs --target=rehearsal",
-    "hosted:memory:supabase": "node src/hosted-memory-cli.mjs --target=supabase"
+    "hosted:memory:supabase": "node src/hosted-memory-cli.mjs --target=supabase",
+    "hosted:ledger:rehearsal": "node src/hosted-ledger-cli.mjs --target=rehearsal",
+    "hosted:ledger:supabase": "node src/hosted-ledger-cli.mjs --target=supabase"
   }
 }
