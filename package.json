@@ -121,6 +121,8 @@
     "hosted:privilege:rehearsal": "node src/hosted-privilege-cli.mjs --target=rehearsal",
     "hosted:privilege:supabase": "node src/hosted-privilege-cli.mjs --target=supabase",
     "hosted:recovery:rehearsal": "node src/hosted-recovery-cli.mjs --target=rehearsal",
-    "hosted:recovery:supabase": "node src/hosted-recovery-cli.mjs --target=supabase"
+    "hosted:recovery:supabase": "node src/hosted-recovery-cli.mjs --target=supabase",
+    "hosted:memory:rehearsal": "node src/hosted-memory-cli.mjs --target=rehearsal",
+    "hosted:memory:supabase": "node src/hosted-memory-cli.mjs --target=supabase"
   }
 }

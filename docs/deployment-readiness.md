@@ -186,12 +186,48 @@ finish, exactly once. The release gate's leg is
 skipped with the reason `NO_HOSTED_CONNECTION` and never passed when there is
 no hosted connection. `docs/hosted-recovery.md` is the full page.
 
+**What is done, since that slice: a person's memory is a hosted record.** The
+local memory was one SQLite file on one machine, so the agent that was meant to
+remember a person across sessions had to be the same process that wrote the
+memory down.
+
+`src/muse/hosted-memory-store.mjs` is the hosted plane. It keeps the *model*
+identical to the local store — the same canonical body, the same hash rule and
+the same deterministic lexical recall, shared in `src/muse/memory-chain.mjs`, so
+the two memories cannot drift into being two different memories. It keeps a
+mutable **profile** (the current facts about a person, bounded at 64) and an
+append-only, hash-chained list of **episodes** (what a past run actually did,
+bounded at 512). The account is **bound to the store** at creation rather than
+passed in with each call, so a memory belongs to a person and not to a tenant:
+two accounts in the same tenant do not share a profile. The sequence numbers
+are assigned under a transaction and an advisory lock, so two hosts appending
+at once cannot claim the same number and a missing episode is a gap in the
+chain.
+
+The proof is `src/hosted-memory-drill.mjs`. It starts Host A as its own
+operating-system process, and Host B as a **separate, independent** process, and
+Host B reads back the memory Host A wrote: the same profile facts with their
+sources, the same episodes, a chain that still verifies, and a recall that
+ranks the relevant episode first. A third host repeats the recall and gets the
+same order and the same scores. The first episode written again is one
+duplicate and not two rows. Another tenant sees nothing; another account in the
+same tenant sees nothing; a host that names an account it does not hold the
+session for is refused with `ACCOUNT_MISMATCH`; a revoked session reads
+nothing. The profile ceiling of 64 facts is real and the next fact is refused.
+The drill then deletes only its own rows, verifies the counts are zero, and
+computes its verdict *after* the cleanup. The release gate's leg is
+`the-personal-memory-is-a-hosted-record-that-a-second-process-reads-back`,
+skipped with the reason `NO_HOSTED_CONNECTION` and never passed when there is
+no hosted connection. `docs/hosted-memory.md` is the full page.
+
 **What is not done, and keeps the gate open.**
 
-- The **memories** the agent recalls are still in a local SQLite file.
 - The **cost ledger** in `src/cost-ledger.mjs` is still local; the mission's
   charges here are the mission's own record, not the ledger's settlement, and
   the two are reconciled by `reconcileMissionCost` rather than by one table.
+- The hosted memory is a place to keep the memory, not the thing that
+  remembers: nothing yet decides what is worth remembering, and the memory
+  rows are not encrypted at rest and have no retention or purge policy.
 - The **agent's own deployment** — a scheduler, a supervisor, a rollout — is
   still a preview started by hand. The recovery drill proves a mission can be
   finished by another process; it does not start that process, notice that
@@ -216,10 +252,11 @@ looks right.
 
 - **Two gates are closed, five are not.** P3 to P7 are named, not done. The
   runtime is still a sandboxed preview with one local SQLite file for its
-  memories, and the planning still runs on a laptop's model. The mission's
-  threads, evidence, charges and audit entries do live in a hosted database
-  now — that is the first slice of P3, and P3 stays open while the memories
-  and the ledger are still local.
+  working state, and the planning still runs on a laptop's model. The
+  mission's threads, evidence, charges and audit entries do live in a hosted
+  database now — that is the first slice of P3 — and a person's memory does
+  too; P3 stays open while the cost ledger is still local and the agent is
+  still not deployed.
 - **An identity store is not a hosted identity provider.** The accounts and
   sessions are real and the proof is against a real database, but there is no
   email confirmation, no recovery channel, no multi-factor step and no

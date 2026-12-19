@@ -30,6 +30,14 @@
 -- failing the migration. PUBLIC is revoked unconditionally, so the privacy
 -- property does not depend on those roles existing.
 --
+-- The list of schemas is **read from the database** rather than written down
+-- here. A hard-coded list is a list that goes stale: a schema added later is
+-- created with its own revocations, but a database that already held it
+-- before those revocations existed would keep them, and this migration — the
+-- forward fix — would not reach it. Reading the catalogue means every Agent
+-- schema that is present is hardened, including the ones that did not exist
+-- when this file was written.
+--
 -- What this does not close: this migration takes privileges away, it does not
 -- verify that the database was in a bad state before it ran, and it does not
 -- check the HTTP surface in front of the database — the API isolation drill
@@ -41,19 +49,10 @@ DO $$
 DECLARE
   schema_name text;
   role_name text;
-  agent_schemas constant text[] := ARRAY[
-    'eternyx_agent_supervised',
-    'eternyx_agent_account',
-    'eternyx_agent_lease',
-    'eternyx_agent_tenant',
-    'eternyx_agent_identity',
-    'eternyx_agent_mission'
-  ];
 BEGIN
-  FOREACH schema_name IN ARRAY agent_schemas LOOP
-    IF NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = schema_name) THEN
-      CONTINUE;
-    END IF;
+  FOR schema_name IN
+    SELECT nspname FROM pg_namespace WHERE nspname LIKE 'eternyx\_agent\_%' ORDER BY nspname
+  LOOP
     EXECUTE format('REVOKE ALL ON SCHEMA %I FROM PUBLIC', schema_name);
     EXECUTE format('REVOKE ALL ON ALL TABLES IN SCHEMA %I FROM PUBLIC', schema_name);
     EXECUTE format('REVOKE ALL ON ALL SEQUENCES IN SCHEMA %I FROM PUBLIC', schema_name);

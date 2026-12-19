@@ -172,8 +172,30 @@ test('the hardening is applied from the migration an operator would apply', asyn
   const result = await applyPrivilegeHardening(client);
   assert.equal(result.applied, true);
   assert.equal(result.migration, 'supabase/migrations/20260106000700_agent_privilege_hardening.sql');
-  const applied = client.calls.find(call => call.text.includes('eternyx_agent_mission'));
-  assert.ok(applied, 'the hardening must reach the Agent schemas');
+  // The forward fix reads the Agent schemas from the catalogue rather than
+  // from a list written down when it was authored, so a schema added later is
+  // hardened too.
+  const applied = client.calls.find(call => call.text.includes('pg_namespace'));
+  assert.ok(applied, 'the hardening must read the Agent schemas from the catalogue');
+  assert.ok(
+    applied.text.includes(AGENT_SCHEMA_PREFIX.replace(/_/g, '\\_')),
+    'the hardening must reach the Agent schemas: ' + applied.text
+  );
+  // And the prefix it reads must reach every Agent schema this project
+  // creates — the mission plane, the execution plane and the memory plane
+  // included.
+  const plan = readFileSync(join(root, 'scripts', 'build-hosted-migration.mjs'), 'utf8');
+  const schemas = [...plan.matchAll(/schema:\s*'([^']+)'/g)].map(match => match[1]);
+  assert.ok(schemas.length > 0, 'the migration plan must name its schemas');
+  for (const schema of schemas) {
+    assert.ok(
+      schema.startsWith(AGENT_SCHEMA_PREFIX),
+      'the Agent schema ' + schema + ' is outside the prefix the hardening reads'
+    );
+  }
+  assert.ok(schemas.includes('eternyx_agent_mission'));
+  assert.ok(schemas.includes('eternyx_agent_execution'));
+  assert.ok(schemas.includes('eternyx_agent_memory'));
 });
 
 test('the drill separates a new schema from a legacy one and checks isolation', () => {
