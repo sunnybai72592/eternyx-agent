@@ -67,6 +67,8 @@ import {runHostedMemoryDrill} from './hosted-memory-drill.mjs';
 import {runHostedLedgerDrill} from './hosted-ledger-drill.mjs';
 import {runHostedLifecycleDrill} from './hosted-lifecycle-drill.mjs';
 import {runHostedSupervisionDrill} from './hosted-supervision-drill.mjs';
+import {runHostedPlaneRecoveryDrill} from './hosted-plane-recovery-drill.mjs';
+import {AGENT_PLANES} from './muse/hosted-plane-recovery.mjs';
 import {readOperatorEnvironment} from './operator-environment.mjs';
 import {runHostedSuite} from './hosted-suite-drill.mjs';
 import {runHostedPoolDrill} from './hosted-pool-drill.mjs';
@@ -4436,6 +4438,52 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       // And the drill cleaned up only its own rows, and verified it.
       assert.equal(drill.cleanup,'complete');
       pass('a-dead-worker-is-noticed-and-the-work-is-not-done-twice',t);
+     }
+    }
+    // The hosted plane recovery.
+    //
+    // This leg proves that the state of a whole mission — every plane of it —
+    // can be restored into a second schema and compared with the source row by
+    // row, and that the *published* rollback removes a plane and the published
+    // migration brings it back empty.
+    {
+     let t=start();
+     const recoverySource=readFileSync(join(root,'src','muse','hosted-plane-recovery.mjs'),'utf8');
+     assert.match(recoverySource,/What this does not close/);
+     const recoveryDoc=readFileSync(join(root,'docs','hosted-plane-recovery.md'),'utf8');
+     assert.match(recoveryDoc,/What this does not close/);
+     // The six planes of the Agent are named, so a plane added later cannot
+     // be left out of a restore by accident.
+     assert.equal(AGENT_PLANES.length,6);
+     // The rollback rehearsal asserts that *every* Agent schema is gone after
+     // the rollbacks, not only the first four.
+     const rehearsalSource=readFileSync(join(root,'scripts','rehearse-hosted-migration.mjs'),'utf8');
+     for(const plane of AGENT_PLANES)assert.ok(rehearsalSource.includes(plane.schema),'the rehearsal does not assert '+plane.schema);
+     const operatorEnv=readOperatorEnvironment();
+     const databaseUrl=process.env.DATABASE_URL||operatorEnv.DATABASE_URL||null;
+     if(databaseUrl===null){
+      checks.push({id:'a-whole-mission-can-be-restored-and-the-rollback-is-rehearsed',state:'skipped',reason:'NO_HOSTED_CONNECTION'});
+     }else{
+      const drill=await runHostedPlaneRecoveryDrill({databaseUrl,target:'rehearsal'});
+      assert.equal(drill.status,'passed',JSON.stringify(drill.reasons));
+      assert.equal(drill.hostedVerified,true);
+      // Every plane was restored, and every table of every plane matched.
+      assert.equal(drill.restore.state,'restored');
+      assert.equal(drill.restore.planes,6);
+      assert.equal(drill.restore.identical,drill.restore.tables);
+      assert.ok(drill.restore.tables>0);
+      assert.deepEqual(drill.restore.mismatches,[]);
+      // The references between the tables came back with the rows.
+      for(const plane of Object.values(drill.planes))assert.equal(plane.restoredForeignKeys,plane.foreignKeys);
+      // The published rollback removed the plane, and the published migration
+      // brought it back empty.
+      assert.equal(drill.rollback.state,'rehearsed');
+      assert.equal(drill.rollback.rowsAfterReapply,0);
+      assert.ok(drill.rollback.published.migration.includes('supabase/migrations/'));
+      assert.ok(drill.rollback.published.rollback.includes('supabase/rollback/'));
+      // And the drill cleaned up only its own rows, and verified it.
+      assert.equal(drill.cleanup,'complete');
+      pass('a-whole-mission-can-be-restored-and-the-rollback-is-rehearsed',t);
      }
     }
     // The hosted provider path.

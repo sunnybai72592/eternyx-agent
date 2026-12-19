@@ -28,6 +28,18 @@ export {
   ATTEMPT_OUTCOMES
 } from './hosted-supervisor.mjs';
 export { superviseAttempt, SUPERVISION_OUTCOMES } from './supervision-runner.mjs';
+export {
+  AGENT_PLANES,
+  planForeignKeyQuery,
+  planParityStatement,
+  planRestoreStatements,
+  planRollbackProbe,
+  planSchemaExistsQuery,
+  planTableListQuery,
+  probeSchemaFor,
+  readParity,
+  restoreSchemaFor
+} from './hosted-plane-recovery.mjs';
 export { defineTrigger, openTriggerEngine, TRIGGER_KINDS, TRIGGER_MODES, MAX_TRIGGERS, MAX_FIRED } from './triggers.mjs';
 export { createMusePlanner } from './model-planner.mjs';
 export { createLocalPlanner } from './local-planner.mjs';

@@ -129,6 +129,8 @@
     "hosted:lifecycle:rehearsal": "node src/hosted-lifecycle-cli.mjs --target=rehearsal",
     "hosted:lifecycle:supabase": "node src/hosted-lifecycle-cli.mjs --target=supabase",
     "hosted:supervision:rehearsal": "node src/hosted-supervision-cli.mjs --target=rehearsal",
-    "hosted:supervision:supabase": "node src/hosted-supervision-cli.mjs --target=supabase"
+    "hosted:supervision:supabase": "node src/hosted-supervision-cli.mjs --target=supabase",
+    "hosted:restore:rehearsal": "node src/hosted-plane-recovery-cli.mjs --target=rehearsal",
+    "hosted:restore:supabase": "node src/hosted-plane-recovery-cli.mjs --target=supabase"
   }
 }
