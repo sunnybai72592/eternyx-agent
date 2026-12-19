@@ -98,7 +98,7 @@ never passed. `docs/identity.md` is the full page.
 
 ## P3 · Durable state, in progress
 
-The gate is still **open**, and the work so far is six vertical slices of it.
+The gate is still **open**, and the work so far is seven vertical slices of it.
 
 **What is done.** A mission is now a hosted record. `src/muse/hosted-thread-store.mjs`
 keeps the thread, its hash-chained turns, the mission's charges and the
@@ -301,6 +301,57 @@ verdict *after* the cleanup. The release gate's leg is
 reason `NO_HOSTED_CONNECTION` and never passed when there is no hosted
 connection. `docs/hosted-lifecycle.md` is the full page.
 
+**What is done, since that slice: a dead worker is noticed, and the work is
+not done twice.** The recovery drill proved a mission could be *finished* by
+another process. It did not start that process, notice that one died, or
+decide whether the dead work may be attempted again — and that decision is
+the whole problem. "It crashed" and "it crashed *after* it did the thing"
+lead to opposite answers, and guessing is how one piece of work happens
+twice.
+
+`src/muse/hosted-supervisor.mjs` is the supervision plane. A **work item**
+carries the state, the attempt count and the **fence** of the attempt that
+owns it; an **attempt** carries the phase it reached (`claimed`,
+`effect_started`, `effect_done`) and how it ended; a **supervisor event** is
+the append-only history of what the supervisor was asked to do. The phase is
+what makes a crash decidable: the host writes `effect_started` *before* the
+effect happens, so an attempt that died at `claimed` certainly did not
+perform it, and an attempt that died later *may* have.
+
+`src/muse/supervision-runner.mjs` is the supervisor's loop: it starts an
+attempt, watches it, and when the attempt dies it takes the item over — which
+raises the fence and locks the dead worker out — and then **reads the effect
+back**. A keyed effect that is there means the work is done and is never
+attempted again; a keyed effect that is not there means the work may be
+attempted again after a backoff; an effect that cannot be read back leaves
+the outcome unknown, and the item goes to `reconciliation` and waits. **An
+interruption whose outcome is unknown is never retried.** Whether a failure
+is retryable at all is the shared retry policy's answer
+(`src/retry-policy.mjs`), so a supervision retry and a scheduler retry cannot
+disagree about the same code.
+
+The proof is `src/hosted-supervision-drill.mjs`. It **kills** real processes
+with `SIGKILL` — the kernel takes them, with no handler and no flush — and
+checks four things. A worker that performed its effect and was then killed is
+noticed; the effect is read back and found; the work settles and is **never
+attempted again** — one attempt, one effect. A worker killed *before* its
+effect is rescheduled after a real backoff — a claim before the backoff
+expires is refused with `WORK_ITEM_NOT_DUE` — and the second attempt does the
+work: two attempts, still **one effect**. A worker that is **displaced** while
+it is still running keeps its live lease (`WORK_ITEM_HELD`), the lease
+expires, the second host takes the item with a higher fence, and the displaced
+host cannot come back (`SUPERVISION_FENCE_LOST`) — and the effect still
+happened once. A failure the shared policy calls **terminal** ends the item
+at `failed`, is not retried, and cannot be run again
+(`WORK_ITEM_NOT_RUNNABLE`). Another tenant sees nothing, another account in
+the same tenant sees nothing, a mismatched account is refused with
+`ACCOUNT_MISMATCH` and a revoked session with `ACCESS_REVOKED`. The drill
+deletes only its own rows, verifies the counts are zero, and computes its
+verdict *after* the cleanup. The release gate's leg is
+`a-dead-worker-is-noticed-and-the-work-is-not-done-twice`, skipped with the
+reason `NO_HOSTED_CONNECTION` and never passed when there is no hosted
+connection. `docs/hosted-supervision.md` is the full page.
+
 **What is not done, and keeps the gate open.**
 
 - The ledger records what the agent *claimed* it spent. Nothing compares it
@@ -315,9 +366,11 @@ connection. `docs/hosted-lifecycle.md` is the full page.
   status and the others are read, so a mission can be read in the middle of a
   move.
 - The **agent's own deployment** — a scheduler, a supervisor, a rollout — is
-  still a preview started by hand. The recovery drill proves a mission can be
-  finished by another process; it does not start that process, notice that
-  one died, or reschedule the mission.
+  still a preview started by hand. The supervision plane notices that a
+  worker died and decides what may happen next, but nothing here *runs* the
+  fleet: the drill starts the next attempt, there is no heartbeat daemon, and
+  a worker that is slow rather than dead keeps its item until its lease runs
+  out.
 
 ## How the gates are worked
 
@@ -341,9 +394,9 @@ looks right.
   working state, and the planning still runs on a laptop's model. The
   mission's threads, evidence, charges and audit entries do live in a hosted
   database now — that is the first slice of P3 — and so do a person's memory,
-  the money and one derived status for the mission itself; P3 stays open while
-  the agent is still not deployed and the ledger still settles only what the
-  agent claimed.
+  the money, one derived status for the mission itself and the supervision
+  of a worker that died; P3 stays open while the agent is still not deployed
+  and the ledger still settles only what the agent claimed.
 - **An identity store is not a hosted identity provider.** The accounts and
   sessions are real and the proof is against a real database, but there is no
   email confirmation, no recovery channel, no multi-factor step and no
