@@ -339,6 +339,32 @@ entries.
   `the-personal-memory-is-a-hosted-record-that-a-second-process-reads-back`.
   See `docs/hosted-memory.md`. P3 stays **open**: the cost ledger is still
   local, and the agent's own deployment is still a preview started by hand.
+- The fifth slice of P3 is done: the **money is a hosted record**. The local
+  ledger was one SQLite file on one machine, so only that machine could
+  enforce the financial limits. `src/muse/hosted-cost-ledger.mjs` keeps the
+  local rules exactly — the ceiling is established once and can never be
+  raised, a reservation past it is refused in the same transaction that would
+  have created it, a settlement above the reservation is refused, a charge
+  can never exceed what was reserved, and closing a mission settles the cost
+  and releases the remainder with both recorded — with the account **bound to
+  the ledger** at creation, and the state changes under a row lock so two
+  hosts cannot both pass one ceiling.
+  `src/muse/hosted-cost-reconciliation.mjs` compares the ledger's settlement
+  with the mission plane's charges — two records written by different code —
+  and reports the difference rather than hiding it.
+  `src/hosted-ledger-drill.mjs` starts Host A as its own operating-system
+  process and Host B as a **separate, independent** one: Host B reads back the
+  same ceiling, the same settlement and the same two-entry trail, the
+  settlement reconciles against the mission's charges with a difference of
+  zero, the ceiling holds and can never be raised, a settlement above the
+  reservation is refused, and two hosts racing for one ceiling produce one
+  reservation and one refusal. Another tenant and another account in the same
+  tenant see nothing, a mismatched account is refused with `ACCOUNT_MISMATCH`
+  and a revoked session with `ACCESS_REVOKED`. The release leg is
+  `the-money-is-a-hosted-record-that-reconciles-with-the-mission`. See
+  `docs/hosted-ledger.md`. P3 stays **open**: the ledger settles only what the
+  agent claimed, and the agent's own deployment is still a preview started by
+  hand.
 - Deployment gate **P2 · Identity** is closed (`00a6496`): one scrypt
   implementation, a reviewed hosted schema, hosted and local identity
   services with the same interface, a hosted drill that survives a reconnect,
@@ -361,13 +387,17 @@ entries.
 - The hosted memory proof ran against the rehearsal database, not against a
   managed provider, and the memory rows are not encrypted at rest and have no
   retention or purge policy. The memory plane's own page says so.
+- The hosted ledger proof ran against the rehearsal database, and it settles
+  what the agent claimed to have spent: nothing compares it with a provider's
+  bill. The ledger plane's own page says so.
 
 ### Next executable action
 
-Continue P3 · Durable state with the **hosted cost ledger and reconciliation**
-(P3.4): the mission's charges live in a hosted database, but the ledger that
-settles them in `src/cost-ledger.mjs` is still local, and the two are
-reconciled by `reconcileMissionCost` rather than by one table.
+Continue P3 · Durable state with the **unified mission lifecycle** (P3.5):
+the thread, the execution state, the memory and the ledger are four hosted
+records, and a mission's lifecycle — opened, running, waiting, settled — is
+still spread across them rather than being one thing that can be read back and
+advanced by any host.
 
 ---
 
