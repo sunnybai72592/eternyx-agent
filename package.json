@@ -127,6 +127,8 @@
     "hosted:ledger:rehearsal": "node src/hosted-ledger-cli.mjs --target=rehearsal",
     "hosted:ledger:supabase": "node src/hosted-ledger-cli.mjs --target=supabase",
     "hosted:lifecycle:rehearsal": "node src/hosted-lifecycle-cli.mjs --target=rehearsal",
-    "hosted:lifecycle:supabase": "node src/hosted-lifecycle-cli.mjs --target=supabase"
+    "hosted:lifecycle:supabase": "node src/hosted-lifecycle-cli.mjs --target=supabase",
+    "hosted:supervision:rehearsal": "node src/hosted-supervision-cli.mjs --target=rehearsal",
+    "hosted:supervision:supabase": "node src/hosted-supervision-cli.mjs --target=supabase"
   }
 }

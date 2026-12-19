@@ -392,6 +392,39 @@ entries.
   leg is `the-mission-has-one-status-that-every-host-agrees-on`. See
   `docs/hosted-lifecycle.md`. P3 stays **open**: the records still do not move
   together, and the agent's own deployment is still a preview started by hand.
+- The seventh slice of P3 is done: a dead worker is **noticed**, and the work is
+  not done twice. The recovery drill proved a mission could be finished by
+  another process; it did not start that process, notice that one died, or
+  decide whether the dead work may be attempted again.
+  `src/muse/hosted-supervisor.mjs` is the supervision plane: a **work item**
+  with a monotonic **fence**, an **attempt** with the phase it reached
+  (`claimed`, `effect_started`, `effect_done`) and how it ended, and an
+  append-only history of the supervisor's decisions. The phase is what makes a
+  crash decidable, because the host writes `effect_started` *before* the effect
+  happens. `src/muse/supervision-runner.mjs` is the loop: it starts an attempt,
+  watches it, and when the attempt dies it takes the item over — raising the
+  fence and locking the dead worker out — and **reads the effect back**. A
+  keyed effect that is there means the work is done and is never attempted
+  again; one that is not there means the work may be tried again after a
+  backoff; an effect that cannot be read back leaves the outcome unknown, and
+  the item goes to `reconciliation` and waits — an interruption whose outcome
+  is unknown is never retried. Whether a failure is retryable at all is the
+  shared retry policy's answer, so a supervision retry and a scheduler retry
+  cannot disagree. `src/hosted-supervision-drill.mjs` **kills real processes**
+  with `SIGKILL` and proves: a worker killed after its effect leaves one
+  attempt and one effect and is never attempted again; a worker killed before
+  its effect is rescheduled after a real backoff (a claim before it is due is
+  refused with `WORK_ITEM_NOT_DUE`) and the second attempt does the work, so
+  two attempts and still one effect; a displaced worker keeps its live lease
+  (`WORK_ITEM_HELD`), the takeover gets a higher fence, and the displaced
+  host's stale completion is refused with `SUPERVISION_FENCE_LOST`, and the
+  effect still happened once; and a terminal failure ends the item at `failed`
+  without a retry. Another tenant and another account in the same tenant see
+  nothing, a mismatched account is refused with `ACCOUNT_MISMATCH` and a
+  revoked session with `ACCESS_REVOKED`. The release leg is
+  `a-dead-worker-is-noticed-and-the-work-is-not-done-twice`. See
+  `docs/hosted-supervision.md`. P3 stays **open**: the fleet is still not run
+  by anything, and the effect is still a file rather than a provider.
 - Deployment gate **P2 · Identity** is closed (`00a6496`): one scrypt
   implementation, a reviewed hosted schema, hosted and local identity
   services with the same interface, a hosted drill that survives a reconnect,
@@ -408,9 +441,9 @@ entries.
 - P3–P7 are open, so the hosted path is not yet the product path.
 - The hosted mission proof ran against the rehearsal database, not against a
   managed provider. The mission plane's own page says so.
-- The recovery proof killed a real process, but nothing in it *starts* a host
-  or notices that one died: the supervisor that would do that is still a later
-  gate.
+- The supervision proof notices a dead worker and starts the next attempt only
+  in the drill: nothing in it runs the fleet, and there is no scheduler
+  behind it yet.
 - The hosted memory proof ran against the rehearsal database, not against a
   managed provider, and the memory rows are not encrypted at rest and have no
   retention or purge policy. The memory plane's own page says so.
@@ -421,14 +454,23 @@ entries.
   not make a mission's records move together: an advance touches the record
   that owns the status and the others are read. The lifecycle plane's own page
   says so.
+- The hosted supervision proof ran against the rehearsal database, and the
+  effect it supervises is a file rather than a provider: for the result to
+  hold in production, the external system has to accept an idempotency key
+  and answer what it did with it. Nothing here runs the fleet, and a worker
+  that is slow rather than dead keeps its item until the lease runs out. The
+  supervision plane's own page says so.
 
 ### Next executable action
 
-Continue P3 · Durable state with **reliable hosted execution and supervision**
-(P3.6): nothing yet *starts* a host, notices that one died and reschedules the
-mission. The recovery drill proves a mission can be finished by another
-process, and the lifecycle drill proves every host agrees on the mission's
-status — but the supervisor that would act on a dead host is still to come.
+Continue P3 · Durable state with **integrated recovery, restore and rollback**
+(P3.7): the recovery drill proves one mission can be finished by another
+process, the supervision drill proves a dead worker is noticed and its work
+is not done twice, and the lifecycle drill proves every host agrees on the
+mission's status. What is still missing is the one path that ties them
+together — the plan and the evidence for restoring and rolling back the
+hosted planes together, and for proving that a restored database is the
+database the system was talking to.
 
 ---
 

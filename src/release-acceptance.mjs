@@ -66,6 +66,7 @@ import {runHostedRecoveryDrill} from './hosted-recovery-drill.mjs';
 import {runHostedMemoryDrill} from './hosted-memory-drill.mjs';
 import {runHostedLedgerDrill} from './hosted-ledger-drill.mjs';
 import {runHostedLifecycleDrill} from './hosted-lifecycle-drill.mjs';
+import {runHostedSupervisionDrill} from './hosted-supervision-drill.mjs';
 import {readOperatorEnvironment} from './operator-environment.mjs';
 import {runHostedSuite} from './hosted-suite-drill.mjs';
 import {runHostedPoolDrill} from './hosted-pool-drill.mjs';
@@ -1406,7 +1407,7 @@ export async function acceptLocalRelease(){
      // safe to point at a real instance: the plan is complete, and the
      // boundaries are refused rather than crossed.
      const plan=migrationPlan('rehearsal');
-      assert.equal(plan.migrations.length,11);
+      assert.equal(plan.migrations.length,12);
      assert.ok(plan.verify.includes('db/hosted-tenant-acceptance.sql'));
      assert.ok(plan.verify.includes('db/hosted-lease-acceptance.sql'));
      assert.ok(plan.verify.includes('db/supervised-acceptance.sql'));
@@ -1425,6 +1426,8 @@ export async function acceptLocalRelease(){
      assert.ok(plan.migrations.some(m=>m.includes('20260106001000_agent_ledger')));
      // The lifecycle plane is a hosted migration like the others.
      assert.ok(plan.migrations.some(m=>m.includes('20260106001100_agent_lifecycle')));
+     // The supervision plane is a hosted migration like the others.
+     assert.ok(plan.migrations.some(m=>m.includes('20260106001200_agent_supervision')));
      // The canonical project is never given the disposable platform stand-in,
      // and the stand-in is never applied to the canonical host.
      assert.throws(()=>applyHostedMigrations({target:'supabase',url:'postgresql://u:p@db.example.test:5432/agent',confirm:CONFIRMATIONS.supabase}),/CANONICAL_TARGET_REQUIRED/);
@@ -4364,6 +4367,75 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       // And the drill cleaned up only its own rows, and verified it.
       assert.equal(drill.cleanup,'complete');
       pass('the-mission-has-one-status-that-every-host-agrees-on',t);
+     }
+    }
+    // The hosted supervision plane.
+    //
+    // This leg proves that a worker that dies is noticed, that the fence
+    // moves so that the dead worker is locked out, and that the work is
+    // attempted again *only* when the effect can be shown not to have
+    // happened: one effect, one attempt, when the effect is there — and one
+    // effect, two attempts, when the worker died before it.
+    // It does not set `hostedDatabaseVerified`: that flag's evidence is the
+    // hosted suite, and a drill of another subsystem is not that suite.
+    {
+     let t=start();
+     const supervisionSource=readFileSync(join(root,'src','muse','supervisor-host.mjs'),'utf8');
+     assert.match(supervisionSource,/What this does not close/);
+     const supervisionDoc=readFileSync(join(root,'docs','hosted-supervision.md'),'utf8');
+     assert.match(supervisionDoc,/What this does not close/);
+     // The supervision plane is a reviewed candidate with its revocations.
+     const supervisionCandidate=readFileSync(join(root,'db','hosted-supervision-candidate.sql'),'utf8');
+     assert.match(supervisionCandidate,/REVOKE ALL ON SCHEMA eternyx_agent_supervision FROM PUBLIC/);
+     assert.match(supervisionCandidate,/REVOKE ALL ON ALL TABLES IN SCHEMA eternyx_agent_supervision FROM PUBLIC/);
+     assert.match(supervisionCandidate,/What this does not close/);
+     // The credential never reaches a command line.
+     assert.ok(!supervisionSource.includes("url: { type: 'string' }"));
+     const operatorEnv=readOperatorEnvironment();
+     const databaseUrl=process.env.DATABASE_URL||operatorEnv.DATABASE_URL||null;
+     if(databaseUrl===null){
+      checks.push({id:'a-dead-worker-is-noticed-and-the-work-is-not-done-twice',state:'skipped',reason:'NO_HOSTED_CONNECTION'});
+     }else{
+      const drill=await runHostedSupervisionDrill({databaseUrl,target:'rehearsal'});
+      assert.equal(drill.status,'passed',JSON.stringify(drill.reasons));
+      assert.equal(drill.hostedVerified,true);
+      // The worker really was killed: the kernel took it, with no handler.
+      assert.equal(drill.performed.exitSignal,'SIGKILL');
+      // The effect was there, so the work settled and was never attempted
+      // again: one attempt, one effect.
+      assert.equal(drill.performed.outcome,'succeeded');
+      assert.equal(drill.performed.state,'succeeded');
+      assert.equal(drill.performed.attempts,1);
+      assert.equal(drill.performed.effectFiles,1);
+      assert.equal(drill.performed.effectPresent,true);
+      // The worker died before its effect, so the work was rescheduled after
+      // a real backoff, and the item was refused until it was due.
+      assert.equal(drill.rescheduled.outcome,'rescheduled');
+      assert.ok(drill.rescheduled.delayMs>0);
+      assert.equal(drill.rescheduled.earlyClaimRefused,'WORK_ITEM_NOT_DUE');
+      assert.equal(drill.rescheduled.state,'succeeded');
+      assert.equal(drill.rescheduled.attempts,2);
+      assert.equal(drill.rescheduled.effectFiles,1);
+      // A live lease is not taken away from a worker that is still working,
+      // and the worker that was displaced cannot come back and finish it.
+      assert.equal(drill.displaced.liveLeaseRefused,'WORK_ITEM_HELD');
+      assert.equal(drill.displaced.staleFenceRefused,'SUPERVISION_FENCE_LOST');
+      assert.ok(drill.displaced.takeoverFence>drill.displaced.firstFence);
+      assert.equal(drill.displaced.state,'succeeded');
+      assert.equal(drill.displaced.effectFiles,1);
+      // A failure the shared retry policy calls terminal is not retried.
+      assert.equal(drill.terminal.state,'failed');
+      assert.equal(drill.terminal.retry,false);
+      assert.equal(drill.terminal.rerunRefused,'WORK_ITEM_NOT_RUNNABLE');
+      // The isolation: tenant, account, a mismatched account and a revoked
+      // session.
+      assert.equal(drill.isolation.tenant.found,false);
+      assert.equal(drill.isolation.account.found,false);
+      assert.equal(drill.isolation.accountMismatch.error,'ACCOUNT_MISMATCH');
+      assert.equal(drill.isolation.revoked.error,'ACCESS_REVOKED');
+      // And the drill cleaned up only its own rows, and verified it.
+      assert.equal(drill.cleanup,'complete');
+      pass('a-dead-worker-is-noticed-and-the-work-is-not-done-twice',t);
      }
     }
     // The hosted provider path.
