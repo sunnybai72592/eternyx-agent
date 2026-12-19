@@ -314,9 +314,31 @@ entries.
   key is **not** repeated: the mission enters `reconciliation_required`
   instead. The release leg is
   `a-mission-survives-the-death-of-its-host-and-is-finished-by-another`. See
-  `docs/hosted-recovery.md`. P3 stays **open**: the memories and the cost
-  ledger are still local, and the agent's own deployment is still a preview
-  started by hand.
+  `docs/hosted-recovery.md`. P3 stays **open**: the cost ledger is still local,
+  and the agent's own deployment is still a preview started by hand.
+- The fourth slice of P3 is done: a person's **memory is a hosted record**. The
+  local memory was one SQLite file on one machine, so the agent that was meant
+  to remember a person across sessions had to be the same process that wrote
+  it down. `src/muse/hosted-memory-store.mjs` keeps the same model as the
+  local store — the same canonical body, hash rule and deterministic lexical
+  recall, shared in `src/muse/memory-chain.mjs` — as a mutable profile (bounded
+  at 64 facts) and an append-only, hash-chained list of episodes (bounded at
+  512), under sequence numbers assigned under a transaction and an advisory
+  lock. The account is **bound to the store** at creation rather than passed in
+  with each call, so a memory belongs to a person and not to a tenant.
+  `src/hosted-memory-drill.mjs` starts Host A as its own operating-system
+  process and Host B as a **separate, independent** one, and Host B reads back
+  exactly what Host A wrote: the same profile facts and sources, the same
+  episodes, a chain that still verifies, and a recall that ranks the relevant
+  episode first. A third host repeats the recall and gets the same order and
+  the same scores; the same write replayed is one duplicate and not two rows;
+  another tenant sees nothing, another account in the same tenant sees
+  nothing, a mismatched account is refused with `ACCOUNT_MISMATCH` and a
+  revoked session with `ACCESS_REVOKED`; and the profile ceiling of 64 facts is
+  real. The release leg is
+  `the-personal-memory-is-a-hosted-record-that-a-second-process-reads-back`.
+  See `docs/hosted-memory.md`. P3 stays **open**: the cost ledger is still
+  local, and the agent's own deployment is still a preview started by hand.
 - Deployment gate **P2 · Identity** is closed (`00a6496`): one scrypt
   implementation, a reviewed hosted schema, hosted and local identity
   services with the same interface, a hosted drill that survives a reconnect,
@@ -336,13 +358,16 @@ entries.
 - The recovery proof killed a real process, but nothing in it *starts* a host
   or notices that one died: the supervisor that would do that is still a later
   gate.
+- The hosted memory proof ran against the rehearsal database, not against a
+  managed provider, and the memory rows are not encrypted at rest and have no
+  retention or purge policy. The memory plane's own page says so.
 
 ### Next executable action
 
-Continue P3 · Durable state with the **hosted personal memory** (P3.3): the
-memories the agent recalls are still in a local SQLite file, and they have to
-become a hosted record with the same tenant and account ownership the mission
-plane now has.
+Continue P3 · Durable state with the **hosted cost ledger and reconciliation**
+(P3.4): the mission's charges live in a hosted database, but the ledger that
+settles them in `src/cost-ledger.mjs` is still local, and the two are
+reconciled by `reconcileMissionCost` rather than by one table.
 
 ---
 

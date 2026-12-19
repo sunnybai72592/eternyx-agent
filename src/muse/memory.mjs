@@ -1,7 +1,13 @@
 import { DatabaseSync } from 'node:sqlite';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
 import { lstatSync } from 'node:fs';
+import {
+  MEMORY_GENESIS as GENESIS,
+  canonicalMemoryBody as canon,
+  memoryEpisodeHash as episodeHash,
+  memoryStems as stems
+} from './memory-chain.mjs';
 
 // Personalization for the Muse-class loop: a scoped profile and episodic recall.
 //
@@ -38,8 +44,6 @@ const label = v => typeof v === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(v);
 const capability = v => typeof v === 'string' && /^[A-Za-z0-9]+(?:\.[A-Za-z0-9]+){1,4}$/.test(v);
 const integer = (v, min, max) => Number.isSafeInteger(v) && v >= min && v <= max;
 const scopeOK = v => exact(v, ['actor', 'tenant']) && label(v.actor) && label(v.tenant);
-const sha = v => createHash('sha256').update(v).digest('hex');
-const GENESIS = 'GENESIS';
 const PROFILE_KEY = /^[a-z][a-z0-9_.-]{0,63}$/;
 
 function plainText(v, max) {
@@ -47,45 +51,6 @@ function plainText(v, max) {
 }
 function nonEmptyText(v, max) {
   return plainText(v, max) && v.trim().length > 0;
-}
-
-function canon(v) {
-  if (v === null || typeof v === 'string' || typeof v === 'boolean') return v;
-  if (typeof v === 'number') {
-    if (!Number.isFinite(v)) deny('INVALID_MEMORY_BODY');
-    return v;
-  }
-  if (Array.isArray(v)) return v.map(canon);
-  if (record(v)) {
-    const out = {};
-    for (const key of Object.keys(v).sort()) out[key] = canon(v[key]);
-    return out;
-  }
-  deny('INVALID_MEMORY_BODY');
-}
-
-const STOP = new Set('a an and are as at be by for from in is it of on or that the this to was were with we i our you your they their he she them us but not no if then than so such can could will would shall should may might must do does did done have has had having about into over under again once here there when where why how all any both each few more most other some only own same too very just run goal thing'.split(' '));
-
-function stem(word) {
-  if (word.length > 4 && word.endsWith('ies')) return word.slice(0, -3) + 'y';
-  if (word.length > 4 && word.endsWith('es')) return word.slice(0, -2);
-  if (word.length > 4 && word.endsWith('s') && !word.endsWith('ss')) return word.slice(0, -1);
-  if (word.length > 5 && word.endsWith('ing')) return word.slice(0, -3);
-  if (word.length > 4 && word.endsWith('ed')) return word.slice(0, -2);
-  return word;
-}
-function stems(text) {
-  const raw = text.normalize('NFKC').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
-  const out = new Set();
-  for (const word of raw) {
-    if (word.length < 2 || STOP.has(word)) continue;
-    out.add(stem(word));
-  }
-  return out;
-}
-
-function episodeHash(prevHash, { seq, episodeId, at, body }) {
-  return sha(prevHash + '\n' + seq + '\n' + episodeId + '\n' + at + '\n' + body);
 }
 
 export function openMuseMemory(path, { clock = Date.now } = {}) {

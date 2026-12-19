@@ -63,6 +63,7 @@ import {runHostedIdentityDrill} from './hosted-identity-drill.mjs';
 import {runHostedMissionDrill} from './hosted-mission-drill.mjs';
 import {runHostedPrivilegeDrill} from './hosted-privilege-drill.mjs';
 import {runHostedRecoveryDrill} from './hosted-recovery-drill.mjs';
+import {runHostedMemoryDrill} from './hosted-memory-drill.mjs';
 import {readOperatorEnvironment} from './operator-environment.mjs';
 import {runHostedSuite} from './hosted-suite-drill.mjs';
 import {runHostedPoolDrill} from './hosted-pool-drill.mjs';
@@ -1403,7 +1404,7 @@ export async function acceptLocalRelease(){
      // safe to point at a real instance: the plan is complete, and the
      // boundaries are refused rather than crossed.
      const plan=migrationPlan('rehearsal');
-     assert.equal(plan.migrations.length,8);
+      assert.equal(plan.migrations.length,9);
      assert.ok(plan.verify.includes('db/hosted-tenant-acceptance.sql'));
      assert.ok(plan.verify.includes('db/hosted-lease-acceptance.sql'));
      assert.ok(plan.verify.includes('db/supervised-acceptance.sql'));
@@ -1415,7 +1416,9 @@ export async function acceptLocalRelease(){
      // existed is a hosted migration like the others.
      assert.ok(plan.migrations.some(m=>m.includes('20260106000700_agent_privilege_hardening')));
      // The execution plane is a hosted migration like the others.
-     assert.ok(plan.migrations.some(m=>m.includes('20260106000800_agent_execution')));
+      assert.ok(plan.migrations.some(m=>m.includes('20260106000800_agent_execution')));
+      // The memory plane is a hosted migration like the others.
+      assert.ok(plan.migrations.some(m=>m.includes('20260106000900_agent_memory')));
      // The canonical project is never given the disposable platform stand-in,
      // and the stand-in is never applied to the canonical host.
      assert.throws(()=>applyHostedMigrations({target:'supabase',url:'postgresql://u:p@db.example.test:5432/agent',confirm:CONFIRMATIONS.supabase}),/CANONICAL_TARGET_REQUIRED/);
@@ -4159,6 +4162,67 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       assert.equal(drill.interruption.after.charges,1);
       assert.equal(drill.cleanup,'complete');
       pass('a-mission-survives-the-death-of-its-host-and-is-finished-by-another',t);
+     }
+    }
+    // The hosted personal memory.
+    //
+    // This leg proves that a person's memory is a hosted record: the first
+    // host writes it as its own operating-system process, a second,
+    // independent process reads it back from the database alone, the recall
+    // is deterministic, the chain verifies, and neither another tenant nor
+    // another account in the same tenant can see it. It does not set
+    // `hostedDatabaseVerified`: that flag's evidence is the hosted suite, and
+    // a drill of another subsystem is not that suite.
+    {
+     let t=start();
+     const memorySource=readFileSync(join(root,'src','muse','memory-host.mjs'),'utf8');
+     assert.match(memorySource,/What this does not close/);
+     const memoryDoc=readFileSync(join(root,'docs','hosted-memory.md'),'utf8');
+     assert.match(memoryDoc,/What this does not close/);
+     // The memory plane is a reviewed candidate with its revocations.
+     const memoryCandidate=readFileSync(join(root,'db','memory-candidate.sql'),'utf8');
+     assert.match(memoryCandidate,/REVOKE ALL ON SCHEMA eternyx_agent_memory FROM PUBLIC/);
+     assert.match(memoryCandidate,/REVOKE ALL ON ALL TABLES IN SCHEMA eternyx_agent_memory FROM PUBLIC/);
+     assert.match(memoryCandidate,/What this does not close/);
+     // The credential never reaches a command line.
+     assert.ok(!memorySource.includes("url: { type: 'string' }"));
+     const operatorEnv=readOperatorEnvironment();
+     const databaseUrl=process.env.DATABASE_URL||operatorEnv.DATABASE_URL||null;
+     if(databaseUrl===null){
+      checks.push({id:'the-personal-memory-is-a-hosted-record-that-a-second-process-reads-back',state:'skipped',reason:'NO_HOSTED_CONNECTION'});
+     }else{
+      const drill=await runHostedMemoryDrill({databaseUrl,target:'rehearsal'});
+      assert.equal(drill.status,'passed',JSON.stringify(drill.reasons));
+      assert.equal(drill.hostedVerified,true);
+      // The first host wrote the profile and the episodes.
+      assert.equal(drill.wrote.facts,2);
+      assert.equal(drill.wrote.episodes,2);
+      // The second, separate process read the same memory back.
+      assert.equal(drill.readBack.profile.length,2);
+      assert.equal(drill.readBack.episodes,2);
+      assert.equal(drill.readBack.chain.ok,true);
+      assert.equal(drill.readBack.chain.episodes,2);
+      assert.equal(drill.readBack.recallTop,'summarise the quarterly budget');
+      // The recall is deterministic across hosts.
+      assert.equal(drill.determinism.sameOrder,true);
+      assert.equal(drill.determinism.sameScores,true);
+      // The same write replayed is one episode, not two.
+      assert.equal(drill.replay.duplicates,1);
+      assert.equal(drill.replay.episodes,2);
+      // The isolation: tenant, account, a mismatched account and a revoked
+      // session.
+      assert.equal(drill.isolation.tenant.profile,0);
+      assert.equal(drill.isolation.tenant.episodes,0);
+      assert.equal(drill.isolation.account.profile,0);
+      assert.equal(drill.isolation.account.episodes,0);
+      assert.equal(drill.isolation.accountMismatch.error,'ACCOUNT_MISMATCH');
+      assert.equal(drill.isolation.revoked.error,'ACCESS_REVOKED');
+      // The profile ceiling is real.
+      assert.equal(drill.limits.profileFacts,64);
+      assert.equal(drill.limits.profile,'PROFILE_LIMIT_REACHED');
+      // And the drill cleaned up only its own rows, and verified it.
+      assert.equal(drill.cleanup,'complete');
+      pass('the-personal-memory-is-a-hosted-record-that-a-second-process-reads-back',t);
      }
     }
     // The hosted provider path.
