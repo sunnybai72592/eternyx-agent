@@ -98,7 +98,7 @@ never passed. `docs/identity.md` is the full page.
 
 ## P3 · Durable state, in progress
 
-The gate is still **open**, and the work so far is one vertical slice of it.
+The gate is still **open**, and the work so far is six vertical slices of it.
 
 **What is done.** A mission is now a hosted record. `src/muse/hosted-thread-store.mjs`
 keeps the thread, its hash-chained turns, the mission's charges and the
@@ -254,6 +254,53 @@ computes its verdict *after* the cleanup. The release gate's leg is
 the reason `NO_HOSTED_CONNECTION` and never passed when there is no hosted
 connection. `docs/hosted-ledger.md` is the full page.
 
+**What is done, since that slice: a mission has one status that every host
+agrees on.** The mission plane kept the thread, the execution plane kept the
+state, and the ledger kept the money — three hosted records, three places to
+look, and no single answer to "where is this mission?". Two hosts reading at
+different moments could answer differently, and a supervisor that believes a
+mission is running while another host cancelled it would do work nobody wants
+done.
+
+`src/muse/mission-lifecycle.mjs` is the rule: a mission's status is **derived**
+from the records and never stored. The precedence is deliberate — a cancelled
+mission is cancelled whatever else says; an effect that cannot be read back is
+`reconciliation_required`; the thread's own status is the mission's status,
+because the orchestrator already sets it to `waiting` when a mission pauses for
+a person; and a mission whose work is done is `settled` only once its money has
+been settled too. The moves are a **table**, not a sequence: a done mission
+cannot become running again, and a cancelled mission cannot be resumed. Each
+status has exactly one **owner** — the thread owns `running`, `waiting`, `done`
+and `failed`, the ledger owns `settled`, the execution plane owns `cancelled` —
+and an advance writes to the owner and to nothing else.
+
+`src/muse/hosted-mission-lifecycle.mjs` holds what the records cannot answer:
+a **claim** on the mission with a monotonic **fence**, so a live claim by
+another worker is refused, a takeover raises the fence, and a displaced host
+that comes back with its old token is locked out rather than merely slow. Every
+transition is appended to a history table, after the move, so the history says
+what was asked for and the record it points at is the truth. The account
+boundary is the ledger's row — the one account-bound record in this plane — so
+another account in the same tenant sees neither the mission nor its history.
+
+The proof is `src/hosted-lifecycle-drill.mjs`. Host A opens a mission; Host B,
+a **separate, independent** process, reads back the same status from the same
+records and the same three sources. The status is derived, not stored: no
+record holds a copy of it, and no claim existed before any host claimed. A
+second host is refused a live claim, the takeover gets a higher fence, and the
+displaced host's stale advance is refused with `LIFECYCLE_FENCE_LOST`. The
+allowed moves are the ones the table allows and each writes the record that
+owns the status — `done` moves the thread, `settled` moves the ledger,
+`cancelled` moves the execution — while a settled mission cannot be running
+again (`LIFECYCLE_TRANSITION_REFUSED`). Another tenant sees nothing, another
+account in the same tenant sees nothing, a mismatched account is refused with
+`ACCOUNT_MISMATCH` and a revoked session with `ACCESS_REVOKED`. The drill
+deletes only its own rows, verifies the counts are zero, and computes its
+verdict *after* the cleanup. The release gate's leg is
+`the-mission-has-one-status-that-every-host-agrees-on`, skipped with the
+reason `NO_HOSTED_CONNECTION` and never passed when there is no hosted
+connection. `docs/hosted-lifecycle.md` is the full page.
+
 **What is not done, and keeps the gate open.**
 
 - The ledger records what the agent *claimed* it spent. Nothing compares it
@@ -263,6 +310,10 @@ connection. `docs/hosted-ledger.md` is the full page.
 - The hosted memory is a place to keep the memory, not the thing that
   remembers: nothing yet decides what is worth remembering, and the memory
   rows are not encrypted at rest and have no retention or purge policy.
+- The unified lifecycle gives a mission one status, but the records behind it
+  still do not move **together**: an advance touches the record that owns the
+  status and the others are read, so a mission can be read in the middle of a
+  move.
 - The **agent's own deployment** — a scheduler, a supervisor, a rollout — is
   still a preview started by hand. The recovery drill proves a mission can be
   finished by another process; it does not start that process, notice that
@@ -289,9 +340,10 @@ looks right.
   runtime is still a sandboxed preview with one local SQLite file for its
   working state, and the planning still runs on a laptop's model. The
   mission's threads, evidence, charges and audit entries do live in a hosted
-  database now — that is the first slice of P3 — and so do a person's memory
-  and the money; P3 stays open while the agent is still not deployed and the
-  ledger still settles only what the agent claimed.
+  database now — that is the first slice of P3 — and so do a person's memory,
+  the money and one derived status for the mission itself; P3 stays open while
+  the agent is still not deployed and the ledger still settles only what the
+  agent claimed.
 - **An identity store is not a hosted identity provider.** The accounts and
   sessions are real and the proof is against a real database, but there is no
   email confirmation, no recovery channel, no multi-factor step and no

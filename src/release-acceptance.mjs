@@ -65,6 +65,7 @@ import {runHostedPrivilegeDrill} from './hosted-privilege-drill.mjs';
 import {runHostedRecoveryDrill} from './hosted-recovery-drill.mjs';
 import {runHostedMemoryDrill} from './hosted-memory-drill.mjs';
 import {runHostedLedgerDrill} from './hosted-ledger-drill.mjs';
+import {runHostedLifecycleDrill} from './hosted-lifecycle-drill.mjs';
 import {readOperatorEnvironment} from './operator-environment.mjs';
 import {runHostedSuite} from './hosted-suite-drill.mjs';
 import {runHostedPoolDrill} from './hosted-pool-drill.mjs';
@@ -1405,7 +1406,7 @@ export async function acceptLocalRelease(){
      // safe to point at a real instance: the plan is complete, and the
      // boundaries are refused rather than crossed.
      const plan=migrationPlan('rehearsal');
-      assert.equal(plan.migrations.length,10);
+      assert.equal(plan.migrations.length,11);
      assert.ok(plan.verify.includes('db/hosted-tenant-acceptance.sql'));
      assert.ok(plan.verify.includes('db/hosted-lease-acceptance.sql'));
      assert.ok(plan.verify.includes('db/supervised-acceptance.sql'));
@@ -1420,8 +1421,10 @@ export async function acceptLocalRelease(){
       assert.ok(plan.migrations.some(m=>m.includes('20260106000800_agent_execution')));
       // The memory plane is a hosted migration like the others.
       assert.ok(plan.migrations.some(m=>m.includes('20260106000900_agent_memory')));
-      // The ledger plane is a hosted migration like the others.
-      assert.ok(plan.migrations.some(m=>m.includes('20260106001000_agent_ledger')));
+     // The ledger plane is a hosted migration like the others.
+     assert.ok(plan.migrations.some(m=>m.includes('20260106001000_agent_ledger')));
+     // The lifecycle plane is a hosted migration like the others.
+     assert.ok(plan.migrations.some(m=>m.includes('20260106001100_agent_lifecycle')));
      // The canonical project is never given the disposable platform stand-in,
      // and the stand-in is never applied to the canonical host.
      assert.throws(()=>applyHostedMigrations({target:'supabase',url:'postgresql://u:p@db.example.test:5432/agent',confirm:CONFIRMATIONS.supabase}),/CANONICAL_TARGET_REQUIRED/);
@@ -4294,7 +4297,73 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       assert.equal(drill.isolation.revoked.error,'ACCESS_REVOKED');
       // And the drill cleaned up only its own rows, and verified it.
       assert.equal(drill.cleanup,'complete');
-      pass('the-money-is-a-hosted-record-that-reconciles-with-the-mission',t);
+       pass('the-money-is-a-hosted-record-that-reconciles-with-the-mission',t);
+      }
+     }
+    // The unified mission lifecycle.
+    //
+    // This leg proves that a mission has one status and that every host
+    // agrees on it: the first host opens the mission, a second, independent
+    // process reads the same status from the same records, the status is
+    // derived rather than stored, only the host holding the lifecycle may
+    // move the mission, and each move writes the record that owns the status.
+    // It does not set `hostedDatabaseVerified`: that flag's evidence is the
+    // hosted suite, and a drill of another subsystem is not that suite.
+    {
+     let t=start();
+     const lifecycleSource=readFileSync(join(root,'src','muse','lifecycle-host.mjs'),'utf8');
+     assert.match(lifecycleSource,/What this does not close/);
+     const lifecycleDoc=readFileSync(join(root,'docs','hosted-lifecycle.md'),'utf8');
+     assert.match(lifecycleDoc,/What this does not close/);
+     // The lifecycle plane is a reviewed candidate with its revocations.
+     const lifecycleCandidate=readFileSync(join(root,'db','hosted-lifecycle-candidate.sql'),'utf8');
+     assert.match(lifecycleCandidate,/REVOKE ALL ON SCHEMA eternyx_agent_lifecycle FROM PUBLIC/);
+     assert.match(lifecycleCandidate,/REVOKE ALL ON ALL TABLES IN SCHEMA eternyx_agent_lifecycle FROM PUBLIC/);
+     assert.match(lifecycleCandidate,/What this does not close/);
+     // The credential never reaches a command line.
+     assert.ok(!lifecycleSource.includes("url: { type: 'string' }"));
+     const operatorEnv=readOperatorEnvironment();
+     const databaseUrl=process.env.DATABASE_URL||operatorEnv.DATABASE_URL||null;
+     if(databaseUrl===null){
+      checks.push({id:'the-mission-has-one-status-that-every-host-agrees-on',state:'skipped',reason:'NO_HOSTED_CONNECTION'});
+     }else{
+      const drill=await runHostedLifecycleDrill({databaseUrl,target:'rehearsal'});
+      assert.equal(drill.status,'passed',JSON.stringify(drill.reasons));
+      assert.equal(drill.hostedVerified,true);
+      // The second, separate process read the same status from the same
+      // records.
+      assert.equal(drill.readBack.status,'running');
+      assert.equal(drill.readBack.sources.thread,'running');
+      assert.equal(drill.readBack.sources.execution,'approved');
+      assert.equal(drill.readBack.sources.ledger,'open');
+      // The status is derived, never stored.
+      assert.equal(drill.agreement.derivedNotStored,true);
+      assert.equal(drill.agreement.claimsBeforeAnyClaim,true);
+      // Only one host holds the lifecycle, and the fence is monotonic.
+      assert.equal(drill.claim.firstFence,1);
+      assert.equal(drill.claim.liveClaimRefused,'LIFECYCLE_CLAIMED');
+      assert.equal(drill.claim.takeoverFence,2);
+      // The displaced host cannot come back with its old fence.
+      assert.equal(drill.refusals.staleFence,'LIFECYCLE_FENCE_LOST');
+      // Each move wrote the record that owns the status.
+      assert.equal(drill.moves.length,3);
+      assert.equal(drill.moves[0].to,'done');
+      assert.equal(drill.moves[0].owner,'thread');
+      assert.equal(drill.moves[1].to,'settled');
+      assert.equal(drill.moves[1].owner,'ledger');
+      assert.equal(drill.moves[2].to,'cancelled');
+      assert.equal(drill.moves[2].owner,'execution');
+      // A settled mission cannot be running again.
+      assert.equal(drill.refusals.settledToRunning,'LIFECYCLE_TRANSITION_REFUSED');
+      // The isolation: tenant, account, a mismatched account and a revoked
+      // session.
+      assert.equal(drill.isolation.tenant.status,'unknown');
+      assert.equal(drill.isolation.account.status,'unknown');
+      assert.equal(drill.isolation.accountMismatch.error,'ACCOUNT_MISMATCH');
+      assert.equal(drill.isolation.revoked.error,'ACCESS_REVOKED');
+      // And the drill cleaned up only its own rows, and verified it.
+      assert.equal(drill.cleanup,'complete');
+      pass('the-mission-has-one-status-that-every-host-agrees-on',t);
      }
     }
     // The hosted provider path.
