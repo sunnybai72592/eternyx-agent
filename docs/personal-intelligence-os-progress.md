@@ -365,6 +365,33 @@ entries.
   `docs/hosted-ledger.md`. P3 stays **open**: the ledger settles only what the
   agent claimed, and the agent's own deployment is still a preview started by
   hand.
+- The sixth slice of P3 is done: a mission has **one status that every host
+  agrees on**. The thread, the execution state and the ledger are three hosted
+  records, and "where is this mission?" had three answers.
+  `src/muse/mission-lifecycle.mjs` is the rule: the status is **derived** from
+  the records and never stored — a cancelled mission is cancelled whatever else
+  says, an effect that cannot be read back is `reconciliation_required`, the
+  thread's own status is the mission's status, and a mission is `settled` only
+  once its money is settled too. The moves are a **table**, not a sequence, and
+  each status has exactly one **owner**: the thread owns `running`, `waiting`,
+  `done` and `failed`, the ledger owns `settled`, the execution plane owns
+  `cancelled`, so an advance writes to the owner and to nothing else.
+  `src/muse/hosted-mission-lifecycle.mjs` adds the **claim** and its monotonic
+  **fence** — a live claim by another worker is refused, a takeover raises the
+  fence, and a displaced host that returns with its old token is locked out —
+  and appends every transition to a history table after the move.
+  `src/hosted-lifecycle-drill.mjs` starts Host A as its own operating-system
+  process and Host B as a **separate, independent** one: Host B reads back the
+  same status from the same records, no record holds a copy of it, a live claim
+  is refused and the takeover gets a higher fence, the displaced host's stale
+  advance is refused with `LIFECYCLE_FENCE_LOST`, the allowed moves are the ones
+  the table allows and each writes the record that owns the status, and a
+  settled mission cannot be running again. Another tenant and another account
+  in the same tenant see nothing, a mismatched account is refused with
+  `ACCOUNT_MISMATCH` and a revoked session with `ACCESS_REVOKED`. The release
+  leg is `the-mission-has-one-status-that-every-host-agrees-on`. See
+  `docs/hosted-lifecycle.md`. P3 stays **open**: the records still do not move
+  together, and the agent's own deployment is still a preview started by hand.
 - Deployment gate **P2 · Identity** is closed (`00a6496`): one scrypt
   implementation, a reviewed hosted schema, hosted and local identity
   services with the same interface, a hosted drill that survives a reconnect,
@@ -390,14 +417,18 @@ entries.
 - The hosted ledger proof ran against the rehearsal database, and it settles
   what the agent claimed to have spent: nothing compares it with a provider's
   bill. The ledger plane's own page says so.
+- The hosted lifecycle proof ran against the rehearsal database, and it does
+  not make a mission's records move together: an advance touches the record
+  that owns the status and the others are read. The lifecycle plane's own page
+  says so.
 
 ### Next executable action
 
-Continue P3 · Durable state with the **unified mission lifecycle** (P3.5):
-the thread, the execution state, the memory and the ledger are four hosted
-records, and a mission's lifecycle — opened, running, waiting, settled — is
-still spread across them rather than being one thing that can be read back and
-advanced by any host.
+Continue P3 · Durable state with **reliable hosted execution and supervision**
+(P3.6): nothing yet *starts* a host, notices that one died and reschedules the
+mission. The recovery drill proves a mission can be finished by another
+process, and the lifecycle drill proves every host agrees on the mission's
+status — but the supervisor that would act on a dead host is still to come.
 
 ---
 

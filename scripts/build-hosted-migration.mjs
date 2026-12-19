@@ -15,7 +15,8 @@ const sources=Object.freeze([
      '-- privileges back is an operator decision about a database this migration did not create.\n'},
   {file:'20260106000800_agent_execution.sql',source:'db/execution-candidate.sql',schema:'eternyx_agent_execution'},
   {file:'20260106000900_agent_memory.sql',source:'db/memory-candidate.sql',schema:'eternyx_agent_memory'},
-  {file:'20260106001000_agent_ledger.sql',source:'db/ledger-candidate.sql',schema:'eternyx_agent_ledger'}
+  {file:'20260106001000_agent_ledger.sql',source:'db/ledger-candidate.sql',schema:'eternyx_agent_ledger'},
+  {file:'20260106001100_agent_lifecycle.sql',source:'db/hosted-lifecycle-candidate.sql',schema:'eternyx_agent_lifecycle'}
 ]);
 export function migrationDirectory(){return join(root,'supabase','migrations');}
 export function rollbackDirectory(){return join(root,'supabase','rollback');}
