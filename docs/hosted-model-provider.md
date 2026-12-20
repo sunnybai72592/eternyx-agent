@@ -8,6 +8,25 @@ P4 · A real model.
 > Drill: *a drill that plans a goal through the hosted provider and shows the
 > plan was validated by the same closed schema before anything ran.*
 
+## Status: BLOCKED
+
+**P4 is BLOCKED — no eligible fresh inference route.** The freshness
+safeguards are implemented and tested; a fresh hosted generation has not been
+obtained, and nothing in this document claims otherwise.
+
+| | |
+| --- | --- |
+| Milestone | P4 hosted-model-plane, blocked closeout |
+| Blocked on | the provider (its published identifier is refused) and the operator (no eligible credential) |
+| Fresh inference verified | **no** |
+| Release decision | P4 stays open; no production-readiness claim is permitted |
+
+The blocker summary, the verification snapshot and the reopening criteria are
+in [the milestone record](#p4-blocked-milestone-record) below. The
+investigation behind them is in
+[Provider compatibility, checked on 2026-12-20](#provider-compatibility-checked-on-2026-12-20)
+and in [Zero-cost alternatives that were checked](#zero-cost-alternatives-that-were-checked).
+
 ## What this is
 
 A plan is the only artifact a model may author, so the model that authors it
