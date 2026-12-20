@@ -536,15 +536,53 @@ sanitised label rather than disappearing into a status code. Regression tests
 cover the cached answer, the provider error, the timeout and the missing
 credential.
 
+**The provider's own model table was read, and it contradicts itself.** The
+provider supports model discovery, and both of its catalogue endpoints were
+used rather than guessed:
+
+- `GET https://text.pollinations.ai/models` → one model, `openai-fast`,
+  `tier: "anonymous"`, aliases `openai`, `gpt-oss`, `gpt-oss-20b`,
+  `ovh-reasoning`;
+- `GET https://text.pollinations.ai/openai/models` → the OpenAI-shaped list
+  with that same single id.
+
+Every identifier the provider itself names was then tried against the Classic
+API, one request per 45 seconds so the anonymous rate limit never masked a
+result: the catalogue id and all four aliases answer `400 Invalid model or
+alias: "openai/gpt-6-luna:classic"`; the id in that error, the `model` field of
+the provider's own answer (`gpt-6-luna-classic`), the provider's registry entry
+marked *"Classic API only … Answer free Classic API requests"*
+(`nvidia/nemotron-3.5-lightning:classic`, `paidOnly: false`) and that entry's
+public id and alias, and the provider's `gpt-5-nano` / `gpt-5.4-nano` aliases
+all answer `404 … isn't on the Classic API`. The same `400` came back on
+`POST /openai`, `POST /openai/chat/completions` and both `GET` forms, so it is
+neither a method nor a path problem.
+
+**So the configured alias is not wrong and no configuration change can fix
+it.** `openai-fast` is the provider's only published id; the provider's alias
+table resolves it to an id the same API does not carry. That is the provider's
+defect, and the identifier that would work cannot be derived from anything the
+provider publishes. The client is left configured as documented.
+
+The provider's own public source agrees: in `shared/registry/text.ts` the
+alias `openai-fast` belongs to `openai/gpt-5-nano` and `gpt-oss*` to
+`openai/gpt-oss-20b` (both `paidOnly: true`), the only Classic-specific entry
+is `nvidia/nemotron-3.5-lightning:classic` (`paidOnly: false`, *"Answer free
+Classic API requests"*, and answered `404` anyway), and the id the live Classic
+resolver insists on — `openai/gpt-6-luna:classic` — appears nowhere in the
+provider's registry at all. The Classic API is not refusing a valid name; it
+is refusing a name its own registry does not contain.
+
 **No zero-cost hosted route was found.** The alternatives were checked rather
 than assumed, and none of them is an OpenAI-shaped endpoint reachable without a
 paid key: the provider's current API (`gen.pollinations.ai`) requires an
 account key and meters usage; GitHub Models' inference hosts are a placeholder
-and a name that does not resolve; AI Horde's anonymous tier has no eligible
-worker and no OpenAI-shaped chat endpoint; and every other keyless provider
-probe answered `401` or `402`. No credential was requested, no account was
-created, and nothing was spent. **P4 therefore remains open**: the gate's live
-leg is still skipped with the reason `No operator asked for a live hosted model
+and a name that does not resolve; AI Horde's anonymous tier has no
+OpenAI-shaped chat endpoint and, when a job was submitted, queued it at
+position ≈ 1000 with a wait of ≈ 1500 seconds; and every other keyless
+provider probe answered `401` or `402`. No credential was requested, no account
+was created, and nothing was spent. **P4 therefore remains open**: the gate's
+live leg is still skipped with the reason `No operator asked for a live hosted model
 call`, and the criterion's *credential the operator holds* is still missing.
 
 ## How the gates are worked

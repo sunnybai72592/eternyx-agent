@@ -506,6 +506,19 @@ entries.
   (`lastErrorDetail`) instead of disappearing into a status code. Regression
   tests cover the cached answer, the provider error, the timeout and the
   missing credential.
+- **The provider's compatibility was investigated, and the blocker is the
+  provider's.** The provider supports model discovery; its Classic API
+  publishes exactly one id (`openai-fast`, with four aliases) and rejects every
+  one of them with its own `Invalid model or alias:
+  "openai/gpt-6-luna:classic"`, while every other identifier the provider
+  names — including the one in that error, the registry entry marked *"Classic
+  API only"*, and the aliases of its other published models — answers `404`.
+  The configured alias is therefore correct as documented, and no
+  configuration change can make the call succeed. Every keyless candidate was
+  checked (GitHub Models, AI Horde, and fifteen other OpenAI-shaped APIs):
+  each is either a placeholder, an incompatible protocol with a quarter-hour
+  queue, or `401`/`402`. No key was requested, no account was created, nothing
+  was spent, and no implementation change was made.
 - Deployment gate **P2 · Identity** is closed (`00a6496`): one scrypt
   implementation, a reviewed hosted schema, hosted and local identity
   services with the same interface, a hosted drill that survives a reconnect,

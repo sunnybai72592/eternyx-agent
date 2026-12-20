@@ -98,6 +98,103 @@ capped at 240 characters:
 The detail is a label for the operator. It is never treated as content, never
 echoed into a plan, and it never contains the credential.
 
+## Provider compatibility, checked on 2026-12-20
+
+The configured provider is Pollinations' **Classic API**, and the configured
+model is the one the provider itself publishes:
+
+| Setting | Value | Where it comes from |
+| --- | --- | --- |
+| Base URL | `https://text.pollinations.ai/openai` | `DEFAULT_HOSTED_BASE_URL` in `src/hosted-provider.mjs` |
+| Model | `openai-fast` | `DEFAULT_HOSTED_MODEL`, and the **only** entry in the provider's catalogue |
+| Allow-listed host | `text.pollinations.ai` | `DEFAULT_HOSTED_HOSTS` |
+
+The provider supports **model discovery**, and it was used rather than
+guessed:
+
+- `GET https://text.pollinations.ai/models` → one model, `openai-fast`,
+  description *"GPT-6 Luna, no reasoning (Azure)"*, `tier: "anonymous"`,
+  aliases `openai`, `gpt-oss`, `gpt-oss-20b`, `ovh-reasoning`;
+- `GET https://text.pollinations.ai/openai/models` → the OpenAI-shaped list,
+  `{"object":"list","data":[{"id":"openai-fast",…}]}`.
+
+Every identifier that the provider itself names was then tried against the
+Classic API, one request per 45 seconds so the anonymous rate limit (1 reply
+per 45 s per network, 100 replies per day) never masked the result:
+
+| Identifier tried | Source of the name | Result |
+| --- | --- | --- |
+| `openai-fast` | the catalogue's only id | `400 Invalid model or alias: "openai/gpt-6-luna:classic"` |
+| `openai` | published alias | `400 Invalid model or alias: "openai/gpt-6-luna:classic"` |
+| `gpt-oss`, `gpt-oss-20b`, `ovh-reasoning` | published aliases | `400 Invalid model or alias: "openai/gpt-6-luna:classic"` |
+| `openai/gpt-6-luna` | the id in the provider's own error | `404 … isn't on the Classic API` |
+| `openai/gpt-6-luna:classic` | the id in the provider's own error | `404 … isn't on the Classic API` |
+| `gpt-6-luna`, `gpt-6-luna-classic` | the `model` field of the provider's own answer | `404 … isn't on the Classic API` |
+| `nvidia/nemotron-3.5-lightning:classic` | the provider's registry entry marked *"Classic API only … Answer free Classic API requests"*, `paidOnly: false` | `404 … isn't on the Classic API` |
+| `nvidia/nemotron-3.5-lightning`, `nemotron-3.5-lightning` | the same entry's public id and alias | `404 … isn't on the Classic API` |
+| `gpt-5-nano`, `gpt-5.4-nano`, `gpt-5-nano-2025-08-07` | the provider's registry aliases | `404 … isn't on the Classic API` |
+| no `model` field at all | — | `400 Invalid model or alias: "openai/gpt-6-luna:classic"` |
+
+The same `400` came back on `POST /openai`, `POST /openai/chat/completions`,
+`GET /openai?model=…&prompt=…` and `GET /openai/<prompt>`, so it is not a
+method or path problem.
+
+**Conclusion: the configured alias is not wrong, and no configuration change
+can fix it.** The Classic API publishes exactly one model id and rejects every
+one of its names with the provider's own resolution error; the id its alias
+table resolves to (`openai/gpt-6-luna:classic`) is one the same API does not
+carry. That is a defect in the provider's alias table, not in this client, and
+the identifier that *would* work cannot be derived from anything the provider
+publishes. The request shape is provably correct: the one body the provider
+did serve came back as a valid OpenAI-shaped `chat.completion` — from its
+shared cache, dated 2026-12-10, which is exactly the case the transport now
+refuses.
+
+### The provider's own registry says the same thing
+
+The provider's public source was read to see which identifiers exist at all
+(`shared/registry/text.ts` and `gen.pollinations.ai/src/text/availableModels.ts`):
+
+- in that registry the alias `openai-fast` belongs to **`openai/gpt-5-nano`**,
+  and `gpt-oss`, `gpt-oss-20b` and `ovh-reasoning` belong to
+  **`openai/gpt-oss-20b`** — both marked `paidOnly: true`;
+- the only Classic-specific entry is
+  **`nvidia/nemotron-3.5-lightning:classic`** (`paidOnly: false`, described as
+  *"Answer free Classic API requests"*), and the Classic API answers `404` for
+  it as well;
+- **`openai/gpt-6-luna:classic` — the id the live Classic resolver insists on —
+  exists nowhere in the provider's registry.** A code search across the
+  provider's repository for that string, and for the `gpt-6-luna-classic` name
+  its own answers carry, returns nothing.
+
+So the Classic API is not merely refusing a valid name: its alias table points
+at a model the provider does not publish, and it disagrees with the provider's
+own registry about what `openai-fast` is. The provider's public documentation
+now covers only the keyed API (`gen.pollinations.ai`); the Classic text route
+appears in no current document. The client stays configured as the provider's
+catalogue describes it; the failure belongs to the provider.
+
+### Zero-cost alternatives that were checked
+
+Only routes that are legitimately free *and* reachable without an account were
+eligible. The results:
+
+| Candidate | Identity | Result | Why it is excluded |
+| --- | --- | --- | --- |
+| Pollinations Classic | `text.pollinations.ai` | `400` on every identifier | the provider rejects its own catalogue |
+| Pollinations current API | `gen.pollinations.ai` | `401` without an `sk_` key | account key required, usage metered in pollen |
+| GitHub Models | `models.github.ai` | `200 text/plain "OK"` for every path, including malformed bodies | the host answers everything with a placeholder; the Azure host `models.inference.ai.azure.com` does not resolve |
+| AI Horde | `aihorde.net` | `202` accepted, `eligible_workers: 3`, `queue_position ≈ 1000`, `wait_time ≈ 1500 s` | no OpenAI-shaped endpoint exists (`/v1/chat/completions` → `404`); it needs an async prompt-and-poll protocol, which is a new transport, and a quarter-hour queue |
+| Groq, OpenRouter, Hugging Face, Together, Cerebras, DeepInfra, Mistral, Fireworks, Chutes, SiliconFlow, Cohere, Z.ai, Moonshot | their official APIs | `401` (missing or invalid key) | an account key is required, which the gate's criterion wants and the zero-cost rule excludes |
+| Airforce | `api.airforce` | `402 requires an active subscription or a positive balance` | paid |
+| Venice | `api.venice.ai` | `402 Authentication required` (x402) | paid |
+| SambaNova | `api.sambanova.ai` | model list readable, inference `401` | a key is required to infer |
+| Local model servers | Ollama on loopback | reachable | P4 asks for a provider on another network |
+
+Nothing was spent, no account was created, and no key was requested. The only
+keyless, genuinely free, OpenAI-shaped route this repository has is the one the
+provider is currently refusing to serve.
+
 ## The credential truth
 
 The drill reports the credential it used, and the two are different claims:
@@ -132,6 +229,11 @@ live call in this environment runs on the provider's anonymous free tier,
 whose quota, identity and terms are the provider's and are not verified
 here. A credential cannot be written into the repository, so this boundary is
 an operator's to close, not this code's.
+
+As of 2026-12-20 there is a second, external blocker in front of that one:
+the provider's Classic API rejects every identifier it publishes, so the live
+call fails before it can reach a model at all. No change in this repository
+can make that call succeed, and the drill reports it as the failure it is.
 
 It also does not close:
 
