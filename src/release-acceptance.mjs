@@ -4562,15 +4562,21 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      assert.throws(()=>createModelRouter({mode:'hosted-candidate',providers:[{id:'local',adapter:{generate:async()=>''},maxActive:1}],routes:{chat:'local'}}),{message:'LOCAL_PROVIDER_IN_HOSTED_MODE'});
      // A live hosted call happens only when an operator asks for it, and then
      // it is recorded as having happened.
-     if(process.env.ETERNYX_HOSTED_LIVE==='1'){
-      const live=createHostedProviderAdapter({
-       enabled:true,
-       baseUrl:DEFAULT_HOSTED_BASE_URL,
-       allowedHosts:[...DEFAULT_HOSTED_HOSTS],
-       screener:createHostedProviderScreener(),
-       fetcher:globalThis.fetch,
-       timeoutMs:60000
-      });
+      if(process.env.ETERNYX_HOSTED_LIVE==='1'){
+       // The provider is the operator's choice, so the gate reads the same
+       // environment the drill and the preview runtime read. A host that is
+       // not allow-listed is still refused, and the credential is still only
+       // used for the request.
+       const live=createHostedProviderAdapter({
+        enabled:true,
+        baseUrl:process.env.ETERNYX_HOSTED_BASE_URL||DEFAULT_HOSTED_BASE_URL,
+        model:process.env.ETERNYX_HOSTED_MODEL||DEFAULT_HOSTED_MODEL,
+        allowedHosts:(process.env.ETERNYX_HOSTED_ALLOWED_HOSTS||DEFAULT_HOSTED_HOSTS.join(',')).split(',').map(value=>value.trim()).filter(Boolean),
+        apiKey:process.env.ETERNYX_HOSTED_API_KEY||null,
+        screener:createHostedProviderScreener(),
+        fetcher:globalThis.fetch,
+        timeoutMs:60000
+       });
        const answer=await live.generate({system:'You are a hosted-path probe. Answer with the requested token only.',objective:'Reply with exactly: HOSTED_OK'});
        assert.equal(typeof answer,'string');
        assert.ok(answer.length>0);

@@ -195,6 +195,49 @@ Nothing was spent, no account was created, and no key was requested. The only
 keyless, genuinely free, OpenAI-shaped route this repository has is the one the
 provider is currently refusing to serve.
 
+## Closing P4 from the operator side
+
+The gate needs *a provider with a credential the operator holds*. That is an
+operator's boundary to close, and it needs no code change: the transport, the
+drill, the preview runtime and the release gate all read the same four
+variables.
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `ETERNYX_HOSTED_BASE_URL` | the OpenAI-shaped endpoint | `https://text.pollinations.ai/openai` |
+| `ETERNYX_HOSTED_MODEL` | the model id the provider publishes | `openai-fast` |
+| `ETERNYX_HOSTED_ALLOWED_HOSTS` | comma-separated hosts the transport may reach | `text.pollinations.ai` |
+| `ETERNYX_HOSTED_API_KEY` | the operator-held credential, used for the request and dropped | none (anonymous tier) |
+
+```bash
+# The operator's provider, with the operator's key.
+export ETERNYX_HOSTED_BASE_URL="https://gen.pollinations.ai/v1/chat/completions"
+export ETERNYX_HOSTED_MODEL="openai/gpt-6-luna"
+export ETERNYX_HOSTED_ALLOWED_HOSTS="gen.pollinations.ai"
+export ETERNYX_HOSTED_API_KEY="…"
+
+# The drill, on the real provider.
+node src/hosted-model-cli.mjs --live
+
+# The release gate, on the same provider.
+ETERNYX_HOSTED_LIVE=1 npm run accept:release-local
+```
+
+Three things hold no matter which provider is chosen:
+
+- **the host must be allow-listed.** A base URL whose host is not in
+  `ETERNYX_HOSTED_ALLOWED_HOSTS` is refused with
+  `HOSTED_PROVIDER_HOST_NOT_ALLOWED`; the transport cannot be pointed
+  anywhere by its input;
+- **the key is never printed, written or logged.** It is read from the
+  environment, used for the request, and dropped;
+- **a cached answer is still refused.** `requireFresh` and the cache-evidence
+  check apply to every provider, so a provider that answers from a shared
+  cache cannot be recorded as a fresh call.
+
+Publisher-qualified model ids (`openai/gpt-6-luna`) are accepted: a model id
+is a name inside a JSON body, and the publisher segment is part of the name.
+
 ## The credential truth
 
 The drill reports the credential it used, and the two are different claims:

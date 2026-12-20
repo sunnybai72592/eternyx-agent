@@ -581,9 +581,22 @@ and a name that does not resolve; AI Horde's anonymous tier has no
 OpenAI-shaped chat endpoint and, when a job was submitted, queued it at
 position ≈ 1000 with a wait of ≈ 1500 seconds; and every other keyless
 provider probe answered `401` or `402`. No credential was requested, no account
-was created, and nothing was spent. **P4 therefore remains open**: the gate's
-live leg is still skipped with the reason `No operator asked for a live hosted model
+was created, and nothing was spent. **P4 therefore remains open**: the gate's live
+leg is still skipped with the reason `No operator asked for a live hosted model
 call`, and the criterion's *credential the operator holds* is still missing.
+
+**The operator's side of the gate was made complete, so the only thing left is
+the credential.** The transport, the drill, the preview runtime and the
+release gate now read the same four variables — `ETERNYX_HOSTED_BASE_URL`,
+`ETERNYX_HOSTED_MODEL`, `ETERNYX_HOSTED_ALLOWED_HOSTS` and
+`ETERNYX_HOSTED_API_KEY` — so an operator can point the agent at a provider
+they hold a key for without touching a line of code. The release gate's live
+leg previously pinned the default provider; it now reads the operator's
+configuration like every other path does. Publisher-qualified model ids
+(`openai/gpt-6-luna`) are accepted, because the transport could not address a
+namespaced model at all before. The allow-list, the screen, the cache refusal
+and the credential handling are unchanged: a host that is not allow-listed is
+still refused, and a cached answer is still not a call.
 
 ## How the gates are worked
 

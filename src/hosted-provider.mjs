@@ -51,6 +51,10 @@ const MAX_RESPONSE_BYTES = 1048576;
 const MAX_ERROR_DETAIL_CHARS = 240;
 const deny = code => { throw new Error(code); };
 const label = value => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,64}$/.test(value);
+// A model id is a name inside a JSON body, never a path and never a URL, so
+// a publisher segment ("openai/gpt-6-luna") is part of the name. The
+// characters allowed are still only those a name is made of.
+const modelLabel = value => typeof value === 'string' && /^[A-Za-z0-9._:\/-]{1,64}$/.test(value);
 const hostLabel = value => typeof value === 'string' && /^[a-z0-9.-]{1,253}$/.test(value);
 const integer = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
 
@@ -147,7 +151,7 @@ export function createHostedProviderAdapter({
   if (!Array.isArray(allowedHosts) || allowedHosts.length < 1 || allowedHosts.length > 8 ||
       !allowedHosts.every(hostLabel)) deny('INVALID_HOSTED_ALLOWED_HOSTS');
   const url = parseBaseUrl(baseUrl, allowedHosts);
-  if (!label(model)) deny('INVALID_HOSTED_MODEL');
+  if (!modelLabel(model)) deny('INVALID_HOSTED_MODEL');
   if (apiKey !== null && (typeof apiKey !== 'string' || apiKey.length < 8 || apiKey.length > 4096)) deny('INVALID_HOSTED_API_KEY');
   if (!integer(timeoutMs, 1000, 120000)) deny('INVALID_HOSTED_TIMEOUT');
   if (!integer(maxTokens, 1, 4096)) deny('INVALID_HOSTED_MAX_TOKENS');

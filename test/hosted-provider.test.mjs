@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync, readdirSync } from 'node:fs';
 import {
   createHostedProviderAdapter,
   createHostedProviderScreener,
@@ -235,3 +236,72 @@ test('a fresh generation can be asked for, and the request that leaves is not th
   assert.match(bodies[0].messages[1].content,/Request id: /);
   assert.equal(provider.status().nonceApplied,true);
 });
+
+// The provider is the operator's choice. Pointing the transport at another
+// provider must need no code change — and a host that is not allow-listed
+// must still be refused.
+test('the operator can point the transport at another provider, and the allow-list still holds',async()=>{
+  let seen=null;
+  const provider=adapter({
+    baseUrl:'https://gen.pollinations.ai/v1/chat/completions',
+    model:'openai/gpt-6-luna',
+    allowedHosts:['gen.pollinations.ai'],
+    apiKey:'operator-secret-key-1234',
+    fetcher:async(url,options)=>{seen={url,options};return answer('OK');}
+  });
+  await provider.generate({system:'probe',objective:'hello'});
+  assert.equal(seen.url,'https://gen.pollinations.ai/v1/chat/completions');
+  assert.equal(seen.options.headers.Authorization,'Bearer operator-secret-key-1234');
+  assert.equal(JSON.parse(seen.options.body).model,'openai/gpt-6-luna');
+  assert.equal(provider.status().endpoint,'https://gen.pollinations.ai/v1/chat/completions');
+  assert.throws(
+    ()=>adapter({baseUrl:'https://gen.pollinations.ai/v1/chat/completions',allowedHosts:['text.pollinations.ai']}),
+    {message:'HOSTED_PROVIDER_HOST_NOT_ALLOWED'}
+  );
+  // A publisher-qualified model id is a name, not a path or a URL.
+  assert.doesNotThrow(()=>adapter({baseUrl:'https://gen.pollinations.ai/v1/chat/completions',model:'openai/gpt-6-luna',allowedHosts:['gen.pollinations.ai']}));
+  assert.throws(()=>adapter({model:'not a model'}),{message:'INVALID_HOSTED_MODEL'});
+  assert.throws(()=>adapter({model:'openai/gpt-6-luna?x=1'}),{message:'INVALID_HOSTED_MODEL'});
+  assert.throws(()=>adapter({model:'x'.repeat(65)}),{message:'INVALID_HOSTED_MODEL'});
+});
+
+// Every entry point that can reach a provider must read the same operator
+// configuration, or the operator's choice would apply to one path and not to
+// the gate that records it.
+test('every hosted entry point reads the operator\'s provider configuration',()=>{
+  const sources=[
+    'src/hosted-model-cli.mjs',
+    'src/hosted-provider-cli.mjs',
+    'src/preview-runtime-cli.mjs',
+    'src/release-acceptance.mjs',
+    'src/hosted-model-drill.mjs'
+  ];
+  for(const file of sources){
+    const source=readFileSync(new URL(`../${file}`,import.meta.url),'utf8');
+    assert.match(source,/ETERNYX_HOSTED_BASE_URL|baseUrl/,file);
+  }
+  for(const file of ['src/hosted-model-cli.mjs','src/hosted-provider-cli.mjs','src/preview-runtime-cli.mjs','src/release-acceptance.mjs']){
+    const source=readFileSync(new URL(`../${file}`,import.meta.url),'utf8');
+    assert.match(source,/ETERNYX_HOSTED_ALLOWED_HOSTS/,file);
+  }
+});
+
+// The freshness refusal is a property of the whole system, not of one call
+// site: no production path may turn it off.
+test('no production path turns the freshness refusal off',()=>{
+  const dir=new URL('../src/',import.meta.url);
+  const offenders=[];
+  const walk=url=>{
+    for(const entry of readdirSync(url,{withFileTypes:true})){
+      const path=new URL(`${entry.name}${entry.isDirectory()?'/':''}`,url);
+      if(entry.isDirectory())walk(path);
+      else if(entry.name.endsWith('.mjs')){
+        const source=readFileSync(path,'utf8');
+        if(/requireFresh\s*:\s*false/.test(source))offenders.push(entry.name);
+      }
+    }
+  };
+  walk(dir);
+  assert.deepEqual(offenders,[]);
+});
+

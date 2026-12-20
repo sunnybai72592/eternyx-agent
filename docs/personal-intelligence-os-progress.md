@@ -518,7 +518,16 @@ entries.
   checked (GitHub Models, AI Horde, and fifteen other OpenAI-shaped APIs):
   each is either a placeholder, an incompatible protocol with a quarter-hour
   queue, or `401`/`402`. No key was requested, no account was created, nothing
-  was spent, and no implementation change was made.
+  was spent, and no implementation change was made to the model alias.
+- **The operator's side of P4 was completed, so only the credential is
+  missing.** The transport, the drill, the preview runtime and the release gate
+  now read the same `ETERNYX_HOSTED_BASE_URL` / `ETERNYX_HOSTED_MODEL` /
+  `ETERNYX_HOSTED_ALLOWED_HOSTS` / `ETERNYX_HOSTED_API_KEY` configuration — the
+  release gate's live leg no longer pins the default provider — and
+  publisher-qualified model ids (`openai/gpt-6-luna`) are now accepted, which
+  they were not before. The allow-list, the screen, the cache refusal and the
+  credential handling are unchanged: an unlisted host is still refused, and a
+  cached answer is still not a call.
 - Deployment gate **P2 · Identity** is closed (`00a6496`): one scrypt
   implementation, a reviewed hosted schema, hosted and local identity
   services with the same interface, a hosted drill that survives a reconnect,
