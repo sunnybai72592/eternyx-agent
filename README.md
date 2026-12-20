@@ -136,6 +136,7 @@ Every subsystem has a design document under `docs/`. Start with:
 - [Unified mission lifecycle](docs/hosted-lifecycle.md) — the one status a mission has, derived from the records, and the drill where every host agrees on it
 - [Reliable hosted execution and supervision](docs/hosted-supervision.md) — the supervision plane, and the drill where a killed worker is noticed and the work is not done twice
 - [Hosted plane recovery and rollback](docs/hosted-plane-recovery.md) — the whole mission across every plane, restored and compared row by row, and the published rollback rehearsed
+- [Hosted model plane](docs/hosted-model-provider.md) — a goal planned by a provider on another network, the plan checked by the same closed schema, and the credential truth named
 - [Deployment readiness](docs/deployment-readiness.md) — the production gates, the three closed so far and the ones still open
 - [Personal Intelligence OS progress](docs/personal-intelligence-os-progress.md) — the seven-phase roadmap, its acceptance criteria and the evidence so far
 

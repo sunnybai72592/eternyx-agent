@@ -42,7 +42,9 @@ import {acceptAssuranceEndToEnd} from './assurance-acceptance.mjs';
 import {createOsSandbox} from './os-sandbox.mjs';
 import {startPreviewRuntime} from './preview-runtime.mjs';
 import {createModelRouter} from './model-router.mjs';
-import {createHostedProviderAdapter,createHostedProviderScreener,DEFAULT_HOSTED_BASE_URL,DEFAULT_HOSTED_HOSTS} from './hosted-provider.mjs';
+import {createHostedProviderAdapter,createHostedProviderScreener,DEFAULT_HOSTED_BASE_URL,DEFAULT_HOSTED_MODEL,DEFAULT_HOSTED_HOSTS} from './hosted-provider.mjs';
+import {runHostedModelDrill} from './hosted-model-drill.mjs';
+import {createHostedModelPlanner} from './muse/hosted-model-planner.mjs';
 import {createChannelTransport,createChannelScreener,DEFAULT_CHANNEL_ENDPOINT,DEFAULT_CHANNEL_HOSTS} from './channel-delivery.mjs';
 import {openEscalationSurface} from './escalation-surface.mjs';
 import {openOperatorIdentity} from './operator-identity.mjs';
@@ -139,7 +141,7 @@ import {fileURLToPath} from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url));
 export async function acceptLocalRelease(){
  const dir=mkdtempSync(join(tmpdir(),'eternyx-release-')),path=join(dir,'objectives.sqlite');
- let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false,hostedExecutionRehearsed=false,hostedCallVerified=false,channelCallVerified=false,auditSinkCallVerified=false,networkPartitionExercised=false,hostedDatabaseVerified=false,tenantIsolationVerified=false,canonicalDeploymentVerified=false,canonicalAuthenticationVerified=false,connectionPoolVerified=false,apiRoleIsolationVerified=false,hostDatabasePartitionVerified=false,pointInTimeRecoveryVerified=false,managedPointInTimeRestoreVerified=false;
+ let queue=null,server=null,checks=[],modelEvaluated=false,realModelEvaluated=false,hostedExecutionRehearsed=false,hostedCallVerified=false,hostedModelCallVerified=false,channelCallVerified=false,auditSinkCallVerified=false,networkPartitionExercised=false,hostedDatabaseVerified=false,tenantIsolationVerified=false,canonicalDeploymentVerified=false,canonicalAuthenticationVerified=false,connectionPoolVerified=false,apiRoleIsolationVerified=false,hostDatabasePartitionVerified=false,pointInTimeRecoveryVerified=false,managedPointInTimeRestoreVerified=false;
  const pass=(id,start)=>checks.push({id,state:'passed',durationMs:Math.round(performance.now()-start)});
  const start=()=>performance.now();
  try{
@@ -4577,6 +4579,61 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      }
      pass('the-hosted-provider-is-bounded-and-screened',t);
     }
+    // The hosted model plane: a goal planned by a provider on another
+    // network, and the plan checked by the same closed schema before
+    // anything ran.
+    //
+    // The offline controls always run, because they are about the seam and
+    // not about any provider's behaviour: an answer the schema rejects never
+    // becomes a plan, an answer that names a tool this agent does not have
+    // loses that step, and an answer the schema accepts arrives with the
+    // digest of the plan that was validated.
+    //
+    // The live call happens only when an operator asks for it, and then it is
+    // recorded as having happened. It is also recorded as *which* credential
+    // it used: an anonymous-tier call is a real call and is not the same
+    // claim as a call against a provider the operator holds a credential for,
+    // so the report names the difference rather than rounding it up.
+    {
+     let t=start();
+     const plannerSource=readFileSync(join(root,'src','muse','hosted-model-planner.mjs'),'utf8');
+     assert.match(plannerSource,/What this does not close/);
+     const plannerDoc=readFileSync(join(root,'docs','hosted-model-provider.md'),'utf8');
+     assert.match(plannerDoc,/What this does not close/);
+     // The offline controls: they are the same controls the drill runs.
+     const offline=await runHostedModelDrill({live:false});
+     assert.equal(offline.status,'passed',JSON.stringify(offline.controls));
+     assert.equal(offline.controls.rejectedAnswerBecomesNoPlan,true);
+     assert.equal(offline.controls.unknownToolStepDropped,true);
+     assert.equal(offline.controls.acceptedPlanIsValidated,true);
+     assert.equal(offline.controls.acceptedPlanHasDigest,true);
+     // The planner refuses a local adapter, so a loopback model can never
+     // put `remote` into the record an operator reads.
+     assert.throws(()=>createHostedModelPlanner({adapter:{locality:'local',generate:async()=>''}}),{message:'HOSTED_MODEL_ADAPTER_NOT_REMOTE'});
+     // The live call. It is skipped, never passed, when no operator asked
+     // for it.
+     if(process.env.ETERNYX_HOSTED_LIVE==='1'){
+      const live=await runHostedModelDrill({
+       live:true,
+       baseUrl:process.env.ETERNYX_HOSTED_BASE_URL||DEFAULT_HOSTED_BASE_URL,
+       model:process.env.ETERNYX_HOSTED_MODEL||DEFAULT_HOSTED_MODEL,
+       apiKey:process.env.ETERNYX_HOSTED_API_KEY||null,
+       allowedHosts:(process.env.ETERNYX_HOSTED_ALLOWED_HOSTS||DEFAULT_HOSTED_HOSTS.join(',')).split(',').map(v=>v.trim()).filter(Boolean),
+       timeoutMs:60000
+      });
+      assert.equal(live.status,'passed',JSON.stringify({error:live.call?live.call.error:null,httpStatus:live.call?live.call.httpStatus:null}));
+      // The plan that came back is a plan the closed schema accepts, and it
+      // carries the digest of exactly those bytes.
+      assert.ok(live.call.plan.steps.length>0);
+      assert.match(live.call.digest,/^[0-9a-f]{64}$/);
+      // The credential truth is recorded as it is, not rounded up.
+      assert.ok(live.credential.source==='operator-held-key'||live.credential.source==='provider-anonymous-tier');
+      hostedModelCallVerified=true;
+      pass('a-goal-is-planned-by-a-hosted-model-and-the-plan-is-validated',t);
+     }else{
+      checks.push({id:'a-goal-is-planned-by-a-hosted-model-and-the-plan-is-validated',state:'skipped',reason:'No operator asked for a live hosted model call'});
+     }
+    }
      // The external channel path.
      //
      // This leg proves that the transport that actually sends is narrow and
@@ -5433,6 +5490,6 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      // managed provider's restore console, which needs provider-issued
      // credentials this sandbox does not hold.
      const readiness=deriveReadiness({hostedDatabaseVerified,tenantIsolationVerified,canonicalDeploymentVerified,canonicalAuthenticationVerified,connectionPoolVerified,apiRoleIsolationVerified,hostDatabasePartitionVerified,pointInTimeRecoveryVerified,managedPointInTimeRestoreVerified});
-     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,channelCallVerified:channelCallVerified,auditSinkCallVerified:auditSinkCallVerified,networkPartitionExercised:networkPartitionExercised,hostedDatabaseVerified:hostedDatabaseVerified,tenantIsolationVerified:tenantIsolationVerified,canonicalDeploymentVerified:canonicalDeploymentVerified,canonicalAuthenticationVerified:canonicalAuthenticationVerified,connectionPoolVerified:connectionPoolVerified,apiRoleIsolationVerified:apiRoleIsolationVerified,hostDatabasePartitionVerified:hostDatabasePartitionVerified,pointInTimeRecoveryVerified:pointInTimeRecoveryVerified,managedPointInTimeRestoreVerified:managedPointInTimeRestoreVerified,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:readiness.productionReady,readiness,externalActions:(hostedCallVerified||channelCallVerified||auditSinkCallVerified||managedPointInTimeRestoreVerified)};
+     return {schema:'eternyx-local-release-acceptance-v1',state:'passed',checks,actualModelEvaluated:modelEvaluated,actualRealModelEvaluated:realModelEvaluated,hostedExecutionVerified:false,hostedCallVerified:hostedCallVerified,hostedModelCallVerified:hostedModelCallVerified,channelCallVerified:channelCallVerified,auditSinkCallVerified:auditSinkCallVerified,networkPartitionExercised:networkPartitionExercised,hostedDatabaseVerified:hostedDatabaseVerified,tenantIsolationVerified:tenantIsolationVerified,canonicalDeploymentVerified:canonicalDeploymentVerified,canonicalAuthenticationVerified:canonicalAuthenticationVerified,connectionPoolVerified:connectionPoolVerified,apiRoleIsolationVerified:apiRoleIsolationVerified,hostDatabasePartitionVerified:hostDatabasePartitionVerified,pointInTimeRecoveryVerified:pointInTimeRecoveryVerified,managedPointInTimeRestoreVerified:managedPointInTimeRestoreVerified,hostedExecutionRehearsed:hostedExecutionRehearsed,externalActionSurfaceRehearsed:true,productionReady:readiness.productionReady,readiness,externalActions:(hostedCallVerified||channelCallVerified||auditSinkCallVerified||managedPointInTimeRestoreVerified)};
  }finally{try{await server?.close();}finally{queue?.close();rmSync(dir,{recursive:true,force:true});}}
 }

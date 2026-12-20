@@ -63,17 +63,17 @@ const assets=new Map([
 // local tools, and the planning model is the offline Ollama model on IPv4
 // loopback.
 //
-// Chat may be served by a hosted provider instead. That is an operator's
-// choice, made with one environment variable, and the session reports the
-// locality so the operator and the person at the keyboard both know which
-// one is in use. The hosted path is the only thing in this runtime that can
-// leave the machine.
+// Chat may be served by a hosted provider instead, and so may the agent's
+// planning. Both are an operator's choice, made with one environment
+// variable, and the session reports the locality so the operator and the
+// person at the keyboard both know which one is in use. The hosted paths are
+// the only things in this runtime that can leave the machine.
 //
 // What this does not close: this is a sandboxed preview, not a production
 // deployment. The account store is one local SQLite file with no recovery, no
 // email confirmation and no password reset. Sessions live in one process and
-// are lost when it stops. Planning stays local, so the hosted inference path
-// covers chat only, and no external channel was contacted at all.
+// are lost when it stops. Planning is local unless an operator turns on the
+// hosted planning route, and no external channel was contacted at all.
 export async function startPreviewRuntime({
   port=4000,
   host='0.0.0.0',
@@ -85,10 +85,19 @@ export async function startPreviewRuntime({
   museMemoryPath=null,
   modelRouter=null,
   modelName=null,
-  chatRouter=null,
-  chatModelName=null,
-  chatLocality='local',
-  allowRegistration=true,
+ chatRouter=null,
+ chatModelName=null,
+ chatLocality='local',
+ // Planning may be served by the hosted provider instead of the local model.
+ // Planning is the step that proposes what the machine will do, so it is the
+ // step an operator is most likely to want on a real model — and it is the
+ // step that is read and reviewed by a person before anything runs. It is
+ // off unless an operator asks for it, and the session reports its locality
+ // rather than the operator remembering it.
+ planningRouter=null,
+ planningModelName=null,
+ planningLocality='local',
+ allowRegistration=true,
   maxModelCallsPerHour=MAX_MODEL_CALLS_PER_HOUR,
   // The identity the preview uses. When a hosted connection is named, the
   // accounts and the sessions live in that database; otherwise they live in
@@ -114,21 +123,32 @@ export async function startPreviewRuntime({
  if(chatRouter!==null&&typeof chatRouter.adapter!=='function')deny('INVALID_MODEL_CONFIG');
  if(chatLocality!=='local'&&chatLocality!=='remote')deny('INVALID_INFERENCE_LOCALITY');
  if(chatRouter!==null&&chatModelName===null)deny('INVALID_MODEL_CONFIG');
+ if(planningRouter!==null&&typeof planningRouter.adapter!=='function')deny('INVALID_MODEL_CONFIG');
+ if(planningLocality!=='local'&&planningLocality!=='remote')deny('INVALID_INFERENCE_LOCALITY');
+ if(planningRouter!==null&&planningModelName===null)deny('INVALID_MODEL_CONFIG');
   const memory=memoryPath===null?null:openMemoryStore(memoryPath,{clock});
  const history=historyPath===null?null:openPreviewMissionHistory({path:historyPath,clock});
  // A purpose the router does not serve leaves its surface off, and says so
  // in the session instead of failing at the first request.
  //
- // Chat may be served by a second router. The planner stays on the local
- // router: planning is the step that proposes what the machine will do, and
- // that proposal is read and reviewed by a person, so it is computed where
- // the operator can see it. Chat is the surface that can leave the machine,
- // so the operator turns that on deliberately and the session says so.
- function purpose(name){
-  const router=name==='chat'&&chatRouter!==null?chatRouter:modelRouter;
-  if(router===null)return null;
-  try{return router.adapter(name);}catch{return null;}
- }
+  // Chat may be served by a second router. The planner stays on the local
+  // router: planning is the step that proposes what the machine will do, and
+  // that proposal is read and reviewed by a person, so it is computed where
+  // the operator can see it. Chat is the surface that can leave the machine,
+  // so the operator turns that on deliberately and the session says so.
+  function purpose(name){
+   const router=name==='chat'&&chatRouter!==null?chatRouter:modelRouter;
+   if(router===null)return null;
+   try{return router.adapter(name);}catch{return null;}
+  }
+  // The agent's own planner may be served by the hosted provider. The agent's
+  // plan is the closed plan schema, and the hosted model planner produces
+  // exactly that shape, so this is the surface that a real model can be
+  // pointed at without changing what a plan is.
+  const agentPlanningAdapter=(()=>{
+   if(planningRouter===null)return purpose('planning');
+   try{return planningRouter.adapter('planning');}catch{return null;}
+  })();
   const planner=(()=>{const adapter=purpose('planning');return adapter===null?null:createPlanner(adapter);})();
   const conversation=(()=>{const adapter=purpose('chat');return adapter===null?null:createConversation(adapter,{locality:chatLocality});})();
   // The agent. It is a separate surface from the planner above: the planner
@@ -138,7 +158,7 @@ export async function startPreviewRuntime({
   const muse=openPreviewMuse({
    threadsPath:museThreadsPath,
    memoryPath:museMemoryPath,
-   plannerAdapter:purpose('planning'),
+   plannerAdapter:agentPlanningAdapter,
    clock
   });
  const content=new Map([...assets].map(([route,[file,type]])=>[route,{type,body:readFileSync(new URL('../web/'+file,import.meta.url))}]));
@@ -263,7 +283,7 @@ export async function startPreviewRuntime({
     const route=(req.url||'/').split('?')[0];
     if(route==='/api/session'){
      const session=await sessionFor(req);
-      return json(200,{mode:'preview-rehearsal',banner:'Preview rehearsal. Local sandbox runtime, not a production deployment.',authenticated:!!session,account:session?session.account:null,planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,historyEnabled:!!history,museEnabled:muse.enabled,musePlannerEnabled:muse.plannerEnabled,model:modelName,chatModel:chatModelName,chatLocality,tools:catalog,registrationEnabled:allowRegistration,...(session?{modelQuota:quotaStatus(session.account.id)}:{})});
+      return json(200,{mode:'preview-rehearsal',banner:'Preview rehearsal. Local sandbox runtime, not a production deployment.',authenticated:!!session,account:session?session.account:null,planningEnabled:!!planner,chatEnabled:!!conversation,memoryEnabled:!!memory,historyEnabled:!!history,museEnabled:muse.enabled,musePlannerEnabled:muse.plannerEnabled,model:modelName,chatModel:chatModelName,chatLocality,planningModel:planningRouter!==null?planningModelName:modelName,planningLocality:planningRouter!==null?planningLocality:'local',tools:catalog,registrationEnabled:allowRegistration,...(session?{modelQuota:quotaStatus(session.account.id)}:{})});
     }
     // The two questions a service is asked before anything else is.
     //

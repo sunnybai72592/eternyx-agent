@@ -441,6 +441,71 @@ closing.
   and no backup is kept: the drill captures one and throws it away, so there
   is still no retention policy and no second copy held elsewhere.
 
+## P4 · A real model, open
+
+The gate is **open**, and the work done so far is one slice that moves it
+without closing it.
+
+The criterion says two things: what it closes — "planning and chat run
+against a chosen provider with a credential the operator holds, not against a
+laptop's model server" — and how it is proved: "a drill that plans a goal
+through the hosted provider and shows the plan was validated by the same
+closed schema before anything ran". The second half is now proved. The first
+half is not, and the difference is a credential.
+
+**What is done: the agent's plan can be authored by a hosted model.** A plan
+is the only artifact a model may author, so the model that authors it does not
+change what a plan is. `src/muse/hosted-model-planner.mjs` points the *same*
+planner at a provider on another network and keeps every rule that already
+applied: the answer is normalised by the same planner, so a step that names a
+tool this agent does not have is dropped rather than granted; the plan is
+validated by the same closed schema; and the plan that is recorded is the
+plan that was validated, with its digest. What is added is provenance: the
+provider, the model it claims to be, and `locality: 'remote'`. The planner
+**refuses an adapter that is not remote**, so a loopback model can never put
+`remote` into the record an operator later reads.
+
+The proof is `src/hosted-model-drill.mjs`, and it has two halves. The
+**offline controls** always run, because they are about the seam and not
+about any provider's behaviour: an answer the schema rejects never becomes a
+plan, an answer naming a tool this agent does not have loses that step, and
+an answer the schema accepts arrives with the digest of the plan that was
+validated. The **live call** happens only when an operator asks for it
+(`--live`, or `ETERNYX_HOSTED_LIVE=1`), and then it is recorded as having
+happened: one request, one plan, one digest. The release gate's leg is
+`a-goal-is-planned-by-a-hosted-model-and-the-plan-is-validated`, skipped with
+the reason `No operator asked for a live hosted model call` and never passed
+when nobody did. `docs/hosted-model-provider.md` is the full page.
+
+The preview runtime can plan on the hosted provider too
+(`ETERNYX_PREVIEW_HOSTED_PLANNING=1`), and the session then reports
+`planningLocality: 'remote'` and the model it is planning on, so the operator
+and the person at the keyboard both know that a goal left the machine. The
+switch is off by default.
+
+**What is not done, and keeps the gate open.** The criterion asks for a
+provider **with a credential the operator holds**. The live call in this
+environment runs on the provider's anonymous free tier, whose quota,
+identity and terms are the provider's and are not verified here. A credential
+cannot be written into the repository, so this boundary is an operator's to
+close, not this code's. The drill names which credential it used —
+`operator-held-key` or `provider-anonymous-tier` — so the two are never
+rounded up into the same claim. Beyond the credential:
+
+- **A plan that passed the closed schema is a shape, not a correctness
+  proof.** It says the model proposed steps this agent can express. It does
+  not say the steps are the ones a person wanted, and the digest proves which
+  plan was authorised, not that it was a good plan.
+- **Nothing here is proved about the provider.** The client cannot attest
+  what the provider retains, logs or trains on, nor its uptime, terms or data
+  handling.
+- **Only the agent's planner was pointed at the hosted provider.** The
+  separate mission planner (`src/planner.mjs`) still runs on the local model,
+  and the chat route was already hosted-capable before this slice.
+- **The local path is unchanged.** Nothing here replaces the offline model; a
+  deployment that must not send a goal off the machine keeps
+  `planningLocality: 'local'`.
+
 ## How the gates are worked
 
 Each gate is a vertical slice, in the same order as every other slice in
@@ -460,7 +525,7 @@ looks right.
 
 - **Three gates are closed, four are not.** P4 to P7 are named, not done. The
   runtime is still a sandboxed preview with one local SQLite file for its
-  working state, and the planning still runs on a laptop's model. The
+  working state, and the planning still runs on a laptop's model by default. The
   mission's threads, evidence, charges and audit entries live in a hosted
   database, and so do a person's memory, the money, one derived status for the
   mission itself, the supervision of a worker that died, and the restore of
@@ -489,10 +554,14 @@ looks right.
 - **The request log is not observability.** One JSON line per request is a
   record, not a metric, not a trace and not an alert. Nothing here pages
   anybody at three in the morning.
-- **The planning still runs on a laptop's model.** The hosted provider path
-  covers chat only, and it is opt-in. Production planning needs a chosen
-  provider and a credential, which is P4 and which this repository does not
-  do.
-- **Nothing here was proved against a provider.** The drills in this
-  repository run against local stores and a local model. A condition that
-  needs a provider's credential is recorded as not proved, not as passed.
+- **The planning still runs on a laptop's model by default.** The hosted
+  provider path covers chat and — since this slice — the agent's planning,
+  and both are opt-in. Production planning needs a chosen provider **and a
+  credential the operator holds**, which is P4 and which this repository does
+  not do: the live call runs on the provider's anonymous tier, and the drill
+  says so rather than rounding it up.
+- **Nothing here was proved against a provider's credential.** The drills in
+  this repository run against local stores and a local model, and the hosted
+  call that does leave the machine runs on an anonymous tier. A condition
+  that needs a provider's credential is recorded as not proved, not as
+  passed.
