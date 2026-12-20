@@ -1,6 +1,6 @@
 # Making ETERNYX production ready
 
-Status: **the plan, and the first two gates closed.** The repository already has
+Status: **the plan, and the first three gates closed.** The repository already has
 the agent's governance spine, the tool protocol, the memory, the evidence
 chain and a release gate that proves them, and
 [the production-readiness verdict](production-readiness.md) computes whether the
@@ -19,7 +19,7 @@ section says plainly what is still open.
 | --- | --- | --- | --- |
 | **P1 · The service** | The runtime runs as a service: it binds where it is told, it answers liveness and readiness, it records every request with an id, and it drains on a stop signal. | A live runtime on a real port: `/api/health` and `/api/ready` are answered, the reply carries a request id, and one log line per request names the route, the status and the time. | **closed** |
 | **P2 · Identity** | Accounts and sessions are not one hand-rolled row in one local file. Sign-up, sign-in, session lifetime, revocation and password reset are a real identity system on a real database. | A drill that signs up, signs in, restarts the process, signs out everywhere and deletes the account, and shows the session state change is real. | **closed** |
-| **P3 · Durable state** | The threads, the memories, the evidence and the ledger live in a hosted database that survives a restart and is shared by more than one host. | A drill that runs the agent, restarts the process, and reads the same thread back from a second host against the same database. | open |
+| **P3 · Durable state** | The threads, the memories, the evidence and the ledger live in a hosted database that survives a restart and is shared by more than one host. | A drill that runs the agent, restarts the process, and reads the same thread back from a second host against the same database. | **closed** |
 | **P4 · A real model** | Planning and chat run against a chosen provider with a credential the operator holds, not against a laptop's model server. | A drill that plans a goal through the hosted provider and shows the plan was validated by the same closed schema before anything ran. | open |
 | **P5 · Secrets and transport** | No credential is in a file, a log or an image; the link to the outside is TLS, and the answer is keyed to a real identity. | A drill that reads the logs and the images and finds no credential, and that refuses a plaintext connection and a foreign `Host`. | open |
 | **P6 · Observability** | A failure at three in the morning is a page, not a silence: logs, metrics and traces on the paths that matter, with alerts that fire on the real failure. | A drill that breaks the model provider and the database in turn and shows the alert that fired and the trace that named the cause. | open |
@@ -96,9 +96,30 @@ The release gate's leg is `the-identity-system-runs-on-a-real-database`. With
 no hosted connection it is skipped with the reason `NO_HOSTED_CONNECTION` and
 never passed. `docs/identity.md` is the full page.
 
-## P3 · Durable state, in progress
+## P3 · Durable state, closed
 
-The gate is still **open**, and the work so far is seven vertical slices of it.
+The gate is **closed**, and the work behind it is seven vertical slices.
+
+**The exit review.** The gate says two things: what it closes — "the threads,
+the memories, the evidence and the ledger live in a hosted database that
+survives a restart and is shared by more than one host" — and how it is
+proved: "a drill that runs the agent, restarts the process, and reads the same
+thread back from a second host against the same database". Both are now true
+against a real hosted PostgreSQL. The mission drill runs a goal, closes the
+connection that ran it and never reopens it, and a **second host** reads the
+same mission back — the same thread, the same turns, the same verified hash
+chain, the same charges, the same audit entries — and replays the work without
+charging or recording it twice. Six further slices took the state further
+than the criterion asks: the schemas hardened against the privileges a managed
+database hands out by default, the recovery of a mission whose host died, a
+person's memory hosted, the money hosted and reconciled, one status for the
+mission that every host derives the same way, the supervision that notices a
+dead worker and does not do its work twice, and the restore of all six planes
+together with the published rollback rehearsed on a schema the drill owns.
+
+So the gate closes. It closes **on its criterion**, and not on a promise: the
+evidence is the drills, the release gate's legs, and the numbers recorded in
+`docs/personal-intelligence-os-progress.md`.
 
 **What is done.** A mission is now a hosted record. `src/muse/hosted-thread-store.mjs`
 keeps the thread, its hash-chained turns, the mission's charges and the
@@ -389,7 +410,11 @@ and computes its verdict *after* the cleanup. The release gate's leg is
 the reason `NO_HOSTED_CONNECTION` and never passed when there is no hosted
 connection. `docs/hosted-plane-recovery.md` is the full page.
 
-**What is not done, and keeps the gate open.**
+**What is not done, and is carried forward rather than closed with the gate.**
+These are real gaps and they are not closed by this gate closing. They are the
+reason the *product* is not ready — they belong to the gates that come after
+P3 and to the production conditions, and none of them is hidden by the gate
+closing.
 
 - The ledger records what the agent *claimed* it spent. Nothing compares it
   with a provider's bill, so a drift between the claim and an invoice is
@@ -416,6 +441,71 @@ connection. `docs/hosted-plane-recovery.md` is the full page.
   and no backup is kept: the drill captures one and throws it away, so there
   is still no retention policy and no second copy held elsewhere.
 
+## P4 · A real model, open
+
+The gate is **open**, and the work done so far is one slice that moves it
+without closing it.
+
+The criterion says two things: what it closes — "planning and chat run
+against a chosen provider with a credential the operator holds, not against a
+laptop's model server" — and how it is proved: "a drill that plans a goal
+through the hosted provider and shows the plan was validated by the same
+closed schema before anything ran". The second half is now proved. The first
+half is not, and the difference is a credential.
+
+**What is done: the agent's plan can be authored by a hosted model.** A plan
+is the only artifact a model may author, so the model that authors it does not
+change what a plan is. `src/muse/hosted-model-planner.mjs` points the *same*
+planner at a provider on another network and keeps every rule that already
+applied: the answer is normalised by the same planner, so a step that names a
+tool this agent does not have is dropped rather than granted; the plan is
+validated by the same closed schema; and the plan that is recorded is the
+plan that was validated, with its digest. What is added is provenance: the
+provider, the model it claims to be, and `locality: 'remote'`. The planner
+**refuses an adapter that is not remote**, so a loopback model can never put
+`remote` into the record an operator later reads.
+
+The proof is `src/hosted-model-drill.mjs`, and it has two halves. The
+**offline controls** always run, because they are about the seam and not
+about any provider's behaviour: an answer the schema rejects never becomes a
+plan, an answer naming a tool this agent does not have loses that step, and
+an answer the schema accepts arrives with the digest of the plan that was
+validated. The **live call** happens only when an operator asks for it
+(`--live`, or `ETERNYX_HOSTED_LIVE=1`), and then it is recorded as having
+happened: one request, one plan, one digest. The release gate's leg is
+`a-goal-is-planned-by-a-hosted-model-and-the-plan-is-validated`, skipped with
+the reason `No operator asked for a live hosted model call` and never passed
+when nobody did. `docs/hosted-model-provider.md` is the full page.
+
+The preview runtime can plan on the hosted provider too
+(`ETERNYX_PREVIEW_HOSTED_PLANNING=1`), and the session then reports
+`planningLocality: 'remote'` and the model it is planning on, so the operator
+and the person at the keyboard both know that a goal left the machine. The
+switch is off by default.
+
+**What is not done, and keeps the gate open.** The criterion asks for a
+provider **with a credential the operator holds**. The live call in this
+environment runs on the provider's anonymous free tier, whose quota,
+identity and terms are the provider's and are not verified here. A credential
+cannot be written into the repository, so this boundary is an operator's to
+close, not this code's. The drill names which credential it used —
+`operator-held-key` or `provider-anonymous-tier` — so the two are never
+rounded up into the same claim. Beyond the credential:
+
+- **A plan that passed the closed schema is a shape, not a correctness
+  proof.** It says the model proposed steps this agent can express. It does
+  not say the steps are the ones a person wanted, and the digest proves which
+  plan was authorised, not that it was a good plan.
+- **Nothing here is proved about the provider.** The client cannot attest
+  what the provider retains, logs or trains on, nor its uptime, terms or data
+  handling.
+- **Only the agent's planner was pointed at the hosted provider.** The
+  separate mission planner (`src/planner.mjs`) still runs on the local model,
+  and the chat route was already hosted-capable before this slice.
+- **The local path is unchanged.** Nothing here replaces the offline model; a
+  deployment that must not send a goal off the machine keeps
+  `planningLocality: 'local'`.
+
 ## How the gates are worked
 
 Each gate is a vertical slice, in the same order as every other slice in
@@ -433,16 +523,17 @@ looks right.
 
 ## What this does not close
 
-- **Two gates are closed, five are not.** P3 to P7 are named, not done. The
+- **Three gates are closed, four are not.** P4 to P7 are named, not done. The
   runtime is still a sandboxed preview with one local SQLite file for its
-  working state, and the planning still runs on a laptop's model. The
-  mission's threads, evidence, charges and audit entries do live in a hosted
-  database now — that is the first slice of P3 — and so do a person's memory,
-  the money, one derived status for the mission itself and the supervision
-  of a worker that died; the seven slices of P3 now also restore the whole
-  mission and rehearse the published rollback. P3 stays open while the agent
-  is still not deployed and the ledger still settles only what the agent
-  claimed.
+  working state, and the planning still runs on a laptop's model by default. The
+  mission's threads, evidence, charges and audit entries live in a hosted
+  database, and so do a person's memory, the money, one derived status for the
+  mission itself, the supervision of a worker that died, and the restore of
+  all six planes with the published rollback rehearsed — that is P3, and it is
+  closed on its own criterion. It is closed on the *state*, not on the
+  product: the agent is still not deployed, the ledger still settles only what
+  the agent claimed, and a restored plane cannot yet be operated on by the
+  runtime that names its own schema.
 - **An identity store is not a hosted identity provider.** The accounts and
   sessions are real and the proof is against a real database, but there is no
   email confirmation, no recovery channel, no multi-factor step and no
@@ -463,10 +554,14 @@ looks right.
 - **The request log is not observability.** One JSON line per request is a
   record, not a metric, not a trace and not an alert. Nothing here pages
   anybody at three in the morning.
-- **The planning still runs on a laptop's model.** The hosted provider path
-  covers chat only, and it is opt-in. Production planning needs a chosen
-  provider and a credential, which is P4 and which this repository does not
-  do.
-- **Nothing here was proved against a provider.** The drills in this
-  repository run against local stores and a local model. A condition that
-  needs a provider's credential is recorded as not proved, not as passed.
+- **The planning still runs on a laptop's model by default.** The hosted
+  provider path covers chat and — since this slice — the agent's planning,
+  and both are opt-in. Production planning needs a chosen provider **and a
+  credential the operator holds**, which is P4 and which this repository does
+  not do: the live call runs on the provider's anonymous tier, and the drill
+  says so rather than rounding it up.
+- **Nothing here was proved against a provider's credential.** The drills in
+  this repository run against local stores and a local model, and the hosted
+  call that does leave the machine runs on an anonymous tier. A condition
+  that needs a provider's credential is recorded as not proved, not as
+  passed.

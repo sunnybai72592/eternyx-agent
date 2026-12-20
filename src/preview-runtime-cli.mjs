@@ -48,6 +48,11 @@ const modelEnabled=process.env.ETERNYX_PREVIEW_MODEL!=='0'&&available;
 // can leave this machine, so an operator turns it on deliberately and the
 // session reports the locality rather than the operator remembering it.
 const hostedEnabled=process.env.ETERNYX_PREVIEW_HOSTED_CHAT==='1';
+// Planning may also run on the hosted provider. It is a separate switch
+// because planning is the step that proposes what the machine will do: an
+// operator turns it on deliberately, and the session then reports that
+// planning leaves this machine.
+const hostedPlanningEnabled=process.env.ETERNYX_PREVIEW_HOSTED_PLANNING==='1';
 const hostedHosts=(process.env.ETERNYX_HOSTED_ALLOWED_HOSTS||DEFAULT_HOSTED_HOSTS.join(',')).split(',').map(v=>v.trim()).filter(Boolean);
 const hostedModel=process.env.ETERNYX_HOSTED_MODEL||DEFAULT_HOSTED_MODEL;
 const hostedBaseUrl=process.env.ETERNYX_HOSTED_BASE_URL||DEFAULT_HOSTED_BASE_URL;
@@ -64,7 +69,7 @@ const router=modelEnabled?createModelRouter({
 // The hosted router carries a different mode because it is a different
 // locality. It cannot hold the local provider: a router whose status says
 // every provider is remote must not be holding a loopback one.
-const hostedRouter=hostedEnabled?createModelRouter({
+const hostedRouter=(hostedEnabled||hostedPlanningEnabled)?createModelRouter({
  mode:'hosted-candidate',
  providers:[{id:'hosted-candidate',adapter:createHostedProviderAdapter({
   enabled:true,
@@ -74,7 +79,7 @@ const hostedRouter=hostedEnabled?createModelRouter({
   apiKey:hostedApiKey,
   screener:createHostedProviderScreener()
  }),maxActive:2}],
- routes:{chat:'hosted-candidate'},
+ routes:hostedPlanningEnabled?{chat:'hosted-candidate',planning:'hosted-candidate'}:{chat:'hosted-candidate'},
  maxCalls:256,
  maxActive:2,
  maxInputBytes:2097152,
@@ -95,9 +100,12 @@ const runtime=await startPreviewRuntime({
   museMemoryPath,
  modelRouter:router,
  modelName:modelEnabled?model:null,
- chatRouter:hostedRouter,
+ chatRouter:hostedEnabled?hostedRouter:null,
  chatModelName:hostedEnabled?hostedModel:null,
  chatLocality:hostedEnabled?'remote':'local',
+ planningRouter:hostedPlanningEnabled?hostedRouter:null,
+ planningModelName:hostedPlanningEnabled?hostedModel:null,
+ planningLocality:hostedPlanningEnabled?'remote':'local',
  allowRegistration:registrationEnabled
 });
 console.log('ETERNYX live preview on '+runtime.origin);
@@ -105,6 +113,7 @@ console.log('Liveness '+runtime.origin+'/api/health · readiness '+runtime.origi
 console.log(modelEnabled?'Local model '+model+' enabled for planning.':'Local model disabled: no Ollama model server answered on 127.0.0.1:'+ollamaPort+'.');
 console.log(modelEnabled?'The agent is on: it plans a goal, runs the local tools and asks before anything else.':'The agent is off: it needs the local model to plan with.');
 console.log(hostedEnabled?'Hosted chat enabled: chat runs on '+hostedModel+' at '+hostedBaseUrl+'. Messages leave this machine.':'Hosted chat disabled: chat runs on the local model.');
+console.log(hostedPlanningEnabled?'Hosted planning enabled: the agent plans on '+hostedModel+' at '+hostedBaseUrl+'. Goals leave this machine.':'Hosted planning disabled: the agent plans on the local model.');
 console.log('Accounts and memory live in '+root+'.');
 console.log(registrationEnabled?'Account creation is open.':'Account creation is closed: existing accounts can sign in.');
 console.log('Preview rehearsal. Local sandbox runtime, not a production deployment.');

@@ -85,5 +85,6 @@ not close these:
 
 ## Where it sits in the gate
 
-This is the seventh slice of P3 · Durable state. P3 stays **open** until all
-seven of its sub-requirements are independently proved.
+This is the seventh slice of P3 · Durable state. All seven of its
+sub-requirements are now independently proved, and the gate closed on its own
+criterion — the state is durable and shared — not on the product.

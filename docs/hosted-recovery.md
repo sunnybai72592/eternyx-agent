@@ -163,5 +163,5 @@ The identities it creates are drill identities in the rehearsal database, not
 people. It does not encrypt the rows at rest, it does not replicate, and it
 has no retention policy for a mission a person asked to be forgotten. It does
 not prove the hosted memories, the hosted cost ledger or the unified
-lifecycle, so the deployment gate P3 stays open and the release gate still
-reports `productionReady: false`.
+lifecycle, so this slice did not close the deployment gate P3, and the release
+gate still reports `productionReady: false`.
