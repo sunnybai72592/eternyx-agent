@@ -13,25 +13,29 @@ import { createConversation } from '../src/conversation.mjs';
 
 const HOST='text.pollinations.ai';
 
-function stubResponse(body,{status=200,contentType='application/json'}={}){
- return {
-  ok:status>=200&&status<300,
-  status,
-  headers:{get:name=>(name.toLowerCase()==='content-type'?contentType:null)},
-  async text(){return typeof body==='string'?body:JSON.stringify(body);}
- };
+function stubResponse(body,{status=200,contentType='application/json',headers={}}={}){
+  const table={ 'content-type':contentType, ...headers };
+  return {
+    ok:status>=200&&status<300,
+    status,
+    headers:{get:name=>{
+      const key=Object.keys(table).find(k=>k.toLowerCase()===String(name).toLowerCase());
+      return key===undefined?null:table[key];
+    }},
+    async text(){return typeof body==='string'?body:JSON.stringify(body);}
+  };
 }
 
-function answer(content='HOSTED_OK',extra={}){
- return stubResponse({
-  id:'pllns_probe',
-  object:'chat.completion',
-  model:'gpt-6-luna-classic',
-  choices:[{index:0,message:{role:'assistant',content},finish_reason:'stop'}],
-  usage:{prompt_tokens:11,completion_tokens:3,total_tokens:14},
-  ...extra
- });
-}
+function answer(content='HOSTED_OK',extra={},headers={}){
+  return stubResponse({
+   id:'pllns_probe',
+   object:'chat.completion',
+   model:'gpt-6-luna-classic',
+   choices:[{index:0,message:{role:'assistant',content},finish_reason:'stop'}],
+   usage:{prompt_tokens:11,completion_tokens:3,total_tokens:14},
+   ...extra
+  },{headers});
+ }
 
 function adapter(overrides={}){
  return createHostedProviderAdapter({
@@ -152,12 +156,82 @@ test('the hosted chat prompt tells the model it is hosted',async()=>{
 });
 
 test('the live hosted path: one real call and one real provider failure',{skip:process.env.ETERNYX_HOSTED_LIVE!=='1'?'Set ETERNYX_HOSTED_LIVE=1 to dispatch a real hosted request.':false},async()=>{
- const provider=adapter({fetcher:globalThis.fetch,timeoutMs:60000});
- const result=await provider.generate({system:'You are a hosted-path probe. Answer with the requested token only.',objective:'Reply with exactly: HOSTED_OK'});
- assert.equal(typeof result,'string');
- assert.ok(result.length>0);
- assert.equal(provider.status().lastHttpStatus,200);
- const failing=adapter({model:DEFAULT_HOSTED_MODEL+'-no-such-model-probe',fetcher:globalThis.fetch});
- await assert.rejects(()=>failing.generate({system:'probe',objective:'hello'}),{message:'HOSTED_PROVIDER_HTTP_ERROR'});
- assert.ok(failing.status().lastHttpStatus>=400);
+  const provider=adapter({fetcher:globalThis.fetch,timeoutMs:60000});
+  const result=await provider.generate({system:'You are a hosted-path probe. Answer with the requested token only.',objective:'Reply with exactly: HOSTED_OK'});
+  assert.equal(typeof result,'string');
+  assert.ok(result.length>0);
+  assert.equal(provider.status().lastHttpStatus,200);
+  const failing=adapter({model:DEFAULT_HOSTED_MODEL+'-no-such-model-probe',fetcher:globalThis.fetch});
+  await assert.rejects(()=>failing.generate({system:'probe',objective:'hello'}),{message:'HOSTED_PROVIDER_HTTP_ERROR'});
+  assert.ok(failing.status().lastHttpStatus>=400);
+});
+
+// The provider answered this request from its shared cache and the record
+// said so. A cached answer is not a fresh generation and must never be
+// reported as one.
+test('a cached answer is refused rather than reported as a fresh hosted call',async()=>{
+  const provider=adapter({fetcher:async()=>answer('CACHED',{},{'x-cache':'HIT','x-cache-date':'2026-12-13T00:42:29.694Z'})});
+  await assert.rejects(()=>provider.generate({system:'probe',objective:'hello'}),{message:'HOSTED_PROVIDER_CACHED_RESPONSE'});
+  const status=provider.status();
+  assert.equal(status.lastCache.hit,true);
+  assert.equal(status.lastCache.source,'x-cache:HIT');
+  assert.equal(status.lastCache.cacheDate,'2026-12-13T00:42:29.694Z');
+  assert.equal(status.cached,1);
+  assert.equal(status.failed,1);
+  assert.equal(status.lastError,'HOSTED_PROVIDER_CACHED_RESPONSE');
+  assert.equal(status.lastModel,null);
+});
+
+test('a cache miss is not a cache hit, and an explicit opt-in may still take the cached answer',async()=>{
+  const miss=adapter({fetcher:async()=>answer('FRESH',{},{'x-cache':'MISS'})});
+  assert.equal(await miss.generate({system:'probe',objective:'hello'}),'FRESH');
+  assert.equal(miss.status().lastCache.hit,false);
+  assert.equal(miss.status().cached,0);
+  const stale=adapter({fetcher:async()=>answer('STALE',{},{'cf-cache-status':'HIT'})});
+  await assert.rejects(()=>stale.generate({system:'probe',objective:'hello'}),{message:'HOSTED_PROVIDER_CACHED_RESPONSE'});
+  assert.equal(stale.status().lastCache.source,'cf-cache-status:HIT');
+  const aged=adapter({fetcher:async()=>answer('AGED',{},{'age':'3600'})});
+  await assert.rejects(()=>aged.generate({system:'probe',objective:'hello'}),{message:'HOSTED_PROVIDER_CACHED_RESPONSE'});
+  assert.equal(aged.status().lastCache.source,'age:3600');
+  const allowed=adapter({requireFresh:false,fetcher:async()=>answer('CACHED',{},{'x-cache':'HIT'})});
+  assert.equal(await allowed.generate({system:'probe',objective:'hello'}),'CACHED');
+  assert.equal(allowed.status().lastCache.hit,true);
+  assert.equal(allowed.status().cached,0);
+});
+
+test('the provider\'s own refusal is kept as a short, sanitised label',async()=>{
+  const provider=adapter({fetcher:async()=>stubResponse({error:{message:'Invalid model or alias: "openai/gpt-6-luna:classic". Must be a valid model name or alias.',code:'BAD_REQUEST'}},{status:400})});
+  await assert.rejects(()=>provider.generate({system:'probe',objective:'hello'}),{message:'HOSTED_PROVIDER_HTTP_ERROR'});
+  const status=provider.status();
+  assert.equal(status.lastHttpStatus,400);
+  assert.equal(status.failed,1);
+  assert.equal(status.lastError,'HOSTED_PROVIDER_HTTP_ERROR');
+  assert.match(status.lastErrorDetail,/Invalid model or alias/);
+  assert.ok(status.lastErrorDetail.length<=240);
+});
+
+test('a timeout, a missing credential and a fresh request are each refused or sent as told',async()=>{
+  const timedOut=adapter({fetcher:async()=>{const error=new Error('aborted');error.name='AbortError';throw error;}});
+  await assert.rejects(()=>timedOut.generate({system:'probe',objective:'hello'}),{message:'HOSTED_PROVIDER_TIMEOUT'});
+  assert.equal(timedOut.status().failed,1);
+  let seenWithoutKey=null;
+  const noCredential=adapter({fetcher:async(url,options)=>{seenWithoutKey=options.headers;return answer();}});
+  await noCredential.generate({system:'probe',objective:'hello'});
+  assert.equal(seenWithoutKey.Authorization,undefined);
+  assert.equal(noCredential.status().requireFresh,true);
+  let seenWithKey=null;
+  const withKey=adapter({apiKey:'operator-key-1234',fetcher:async(url,options)=>{seenWithKey=options.headers;return answer();}});
+  await withKey.generate({system:'probe',objective:'hello'});
+  assert.equal(seenWithKey.Authorization,'Bearer operator-key-1234');
+});
+
+test('a fresh generation can be asked for, and the request that leaves is not the one before',async()=>{
+  const bodies=[];
+  const provider=adapter({nonce:true,fetcher:async(url,options)=>{bodies.push(JSON.parse(options.body));return answer('OK');}});
+  await provider.generate({system:'probe',objective:'hello'});
+  await provider.generate({system:'probe',objective:'hello'});
+  assert.equal(bodies.length,2);
+  assert.notEqual(bodies[0].messages[1].content,bodies[1].messages[1].content);
+  assert.match(bodies[0].messages[1].content,/Request id: /);
+  assert.equal(provider.status().nonceApplied,true);
 });

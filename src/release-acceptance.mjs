@@ -4571,11 +4571,16 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
        fetcher:globalThis.fetch,
        timeoutMs:60000
       });
-      const answer=await live.generate({system:'You are a hosted-path probe. Answer with the requested token only.',objective:'Reply with exactly: HOSTED_OK'});
-      assert.equal(typeof answer,'string');
-      assert.ok(answer.length>0);
-      assert.equal(live.status().lastHttpStatus,200);
-      hostedCallVerified=true;
+       const answer=await live.generate({system:'You are a hosted-path probe. Answer with the requested token only.',objective:'Reply with exactly: HOSTED_OK'});
+       assert.equal(typeof answer,'string');
+       assert.ok(answer.length>0);
+       assert.equal(live.status().lastHttpStatus,200);
+       // An answer served from a provider's shared cache is not a call that
+       // just happened. The adapter refuses it, and it must not be recorded
+       // as one here either.
+       assert.equal(live.status().lastCache.hit,false);
+       assert.equal(live.status().cached,0);
+       hostedCallVerified=true;
      }
      pass('the-hosted-provider-is-bounded-and-screened',t);
     }
@@ -4607,9 +4612,21 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      assert.equal(offline.controls.unknownToolStepDropped,true);
      assert.equal(offline.controls.acceptedPlanIsValidated,true);
      assert.equal(offline.controls.acceptedPlanHasDigest,true);
-     // The planner refuses a local adapter, so a loopback model can never
-     // put `remote` into the record an operator reads.
-     assert.throws(()=>createHostedModelPlanner({adapter:{locality:'local',generate:async()=>''}}),{message:'HOSTED_MODEL_ADAPTER_NOT_REMOTE'});
+      // The planner refuses a local adapter, so a loopback model can never
+      // put `remote` into the record an operator reads.
+      assert.throws(()=>createHostedModelPlanner({adapter:{locality:'local',generate:async()=>''}}),{message:'HOSTED_MODEL_ADAPTER_NOT_REMOTE'});
+      // An answer the provider served from its own shared cache is not a
+      // fresh generation, and it is refused rather than passed on as one.
+      const cachedAdapter=createHostedProviderAdapter({
+       enabled:true,
+       baseUrl:DEFAULT_HOSTED_BASE_URL,
+       allowedHosts:[...DEFAULT_HOSTED_HOSTS],
+       screener:createHostedProviderScreener(),
+       fetcher:async()=>({ok:true,status:200,headers:{get:name=>String(name).toLowerCase()==='content-type'?'application/json':(String(name).toLowerCase()==='x-cache'?'HIT':null)},async text(){return JSON.stringify({choices:[{index:0,message:{role:'assistant',content:'cached answer'},finish_reason:'stop'}]});}})
+      });
+      await assert.rejects(()=>cachedAdapter.generate({system:'probe',objective:'hello'}),{message:'HOSTED_PROVIDER_CACHED_RESPONSE'});
+      assert.equal(cachedAdapter.status().cached,1);
+      assert.equal(cachedAdapter.status().lastCache.hit,true);
      // The live call. It is skipped, never passed, when no operator asked
      // for it.
      if(process.env.ETERNYX_HOSTED_LIVE==='1'){
@@ -4624,8 +4641,11 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       assert.equal(live.status,'passed',JSON.stringify({error:live.call?live.call.error:null,httpStatus:live.call?live.call.httpStatus:null}));
       // The plan that came back is a plan the closed schema accepts, and it
       // carries the digest of exactly those bytes.
-      assert.ok(live.call.plan.steps.length>0);
-      assert.match(live.call.digest,/^[0-9a-f]{64}$/);
+       assert.ok(live.call.plan.steps.length>0);
+       assert.match(live.call.digest,/^[0-9a-f]{64}$/);
+       // The answer was a fresh generation, not a provider's shared cache
+       // answering for it.
+       assert.equal(live.call.cached,false);
       // The credential truth is recorded as it is, not rounded up.
       assert.ok(live.credential.source==='operator-held-key'||live.credential.source==='provider-anonymous-tier');
       hostedModelCallVerified=true;

@@ -48,6 +48,7 @@ export const DEFAULT_HOSTED_MODEL = 'openai-fast';
 export const DEFAULT_HOSTED_HOSTS = Object.freeze(['text.pollinations.ai']);
 
 const MAX_RESPONSE_BYTES = 1048576;
+const MAX_ERROR_DETAIL_CHARS = 240;
 const deny = code => { throw new Error(code); };
 const label = value => typeof value === 'string' && /^[A-Za-z0-9._:-]{1,64}$/.test(value);
 const hostLabel = value => typeof value === 'string' && /^[a-z0-9.-]{1,253}$/.test(value);
@@ -75,6 +76,59 @@ function parseBaseUrl(raw, allowedHosts) {
   return url;
 }
 
+// Cache evidence. A provider may answer a repeated request from a shared
+// cache. That answer is a real answer, but it is not a *fresh* hosted
+// generation, and a record that cannot tell the difference would let a
+// week-old reply be reported as a model call that just happened.
+//
+// The evidence is read from the response headers only. The body is not
+// trusted to describe where the answer came from.
+export function readCacheEvidence(headers) {
+  const get = name => {
+    try {
+      const value = headers?.get?.(name);
+      return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
+    } catch {
+      return null;
+    }
+  };
+  const xCache = get('x-cache');
+  const cfStatus = get('cf-cache-status');
+  const age = get('age');
+  const cacheDate = get('x-cache-date');
+  let hit = false;
+  let source = null;
+  if (xCache) {
+    const tokens = xCache.split(/[\s,]+/).map(token => token.toUpperCase());
+    if (tokens.includes('HIT')) {
+      hit = true;
+      source = `x-cache:${xCache}`;
+    }
+  }
+  if (!hit && cfStatus) {
+    const value = cfStatus.toUpperCase();
+    if (value === 'HIT' || value === 'STALE') {
+      hit = true;
+      source = `cf-cache-status:${cfStatus}`;
+    }
+  }
+  if (!hit && age !== null && Number.isFinite(Number(age)) && Number(age) > 0) {
+    hit = true;
+    source = `age:${age}`;
+  }
+  return { hit, source, cacheDate };
+}
+
+// A provider error message is useful evidence, but it is also content the
+// provider chose. It is kept short, stripped of control characters, and
+// never used as anything but a label.
+export function sanitiseErrorDetail(value) {
+  if (typeof value !== 'string') return null;
+  const cleaned = value.replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
+  if (cleaned.length === 0) return null;
+  return cleaned.length > MAX_ERROR_DETAIL_CHARS ? cleaned.slice(0, MAX_ERROR_DETAIL_CHARS) : cleaned;
+}
+
 export function createHostedProviderAdapter({
   enabled = false,
   baseUrl = DEFAULT_HOSTED_BASE_URL,
@@ -85,7 +139,9 @@ export function createHostedProviderAdapter({
   maxTokens = 1024,
   fetcher = globalThis.fetch,
   screener = null,
-  provider = 'hosted-candidate'
+  provider = 'hosted-candidate',
+  requireFresh = true,
+  nonce = false
 } = {}) {
   if (enabled !== true) deny('HOSTED_PROVIDER_DISABLED');
   if (!Array.isArray(allowedHosts) || allowedHosts.length < 1 || allowedHosts.length > 8 ||
@@ -97,14 +153,18 @@ export function createHostedProviderAdapter({
   if (!integer(maxTokens, 1, 4096)) deny('INVALID_HOSTED_MAX_TOKENS');
   if (typeof fetcher !== 'function') deny('INVALID_HOSTED_FETCHER');
   if (!provider || !label(provider)) deny('INVALID_HOSTED_PROVIDER');
+  if (requireFresh !== true && requireFresh !== false) deny('INVALID_HOSTED_REQUIRE_FRESH');
+  if (nonce !== true && nonce !== false) deny('INVALID_HOSTED_NONCE');
   // A hosted provider is outside the trust root. Nothing is dispatched
   // without a screen, and a screen that is not a screen is not a screen.
   if (!screener || typeof screener.screen !== 'function') deny('HOSTED_PROVIDER_SCREENER_REQUIRED');
 
-  const calls = { total: 0, failed: 0, bytesSent: 0, bytesReceived: 0, withheld: 0 };
+  const calls = { total: 0, failed: 0, bytesSent: 0, bytesReceived: 0, withheld: 0, cached: 0 };
   let lastHttpStatus = null;
   let lastError = null;
+  let lastErrorDetail = null;
   let lastModel = null;
+  let lastCache = { hit: false, source: null, cacheDate: null };
 
   function buildUserContent({ objective, context, conversation, projectContext, researchContext }) {
     if (researchContext !== undefined) return JSON.stringify({ query: objective, evidence: JSON.parse(researchContext) });
@@ -112,6 +172,19 @@ export function createHostedProviderAdapter({
     if (conversation !== undefined) return JSON.stringify({ message: objective, previousConversation: JSON.parse(conversation) });
     if (context === undefined) return objective;
     return JSON.stringify({ objective, selectedMemory: JSON.parse(context) });
+  }
+
+  async function readProviderErrorDetail(response) {
+    try {
+      const text = await response.text();
+      calls.bytesReceived += Buffer.byteLength(text, 'utf8');
+      if (Buffer.byteLength(text, 'utf8') > MAX_RESPONSE_BYTES) return null;
+      const parsed = JSON.parse(text);
+      const candidate = parsed?.error?.message ?? parsed?.error ?? parsed?.message;
+      return sanitiseErrorDetail(typeof candidate === 'string' ? candidate : null);
+    } catch {
+      return null;
+    }
   }
 
   async function generate({ system, objective, context, conversation, projectContext, researchContext }) {
@@ -126,6 +199,20 @@ export function createHostedProviderAdapter({
       userContent = buildUserContent({ objective, context, conversation, projectContext, researchContext });
     } catch {
       deny('INVALID_MODEL_REQUEST');
+    }
+
+    // A shared cache answers repeated requests. The provider's own
+    // documentation says a request may be answered from a cache and that a
+    // changed request is what avoids it, so when the caller asks for a fresh
+    // generation the request carries a marker that makes it unique. The
+    // marker is added before the screen, so what is sent is what was
+    // screened.
+    let nonceId = null;
+    if (nonce) {
+      nonceId = globalThis.crypto?.randomUUID
+        ? globalThis.crypto.randomUUID().replace(/-/g, '').slice(0, 16)
+        : String(Date.now()) + Math.random().toString(16).slice(2, 10);
+      userContent = `${userContent}\n\nRequest id: ${nonceId}. Do not repeat this id in the answer.`;
     }
 
     // The screen is the last gate before the request leaves the machine. A
@@ -152,6 +239,9 @@ export function createHostedProviderAdapter({
     if (apiKey !== null) headers.Authorization = 'Bearer ' + apiKey;
 
     calls.total++;
+    lastError = null;
+    lastErrorDetail = null;
+    lastCache = { hit: false, source: null, cacheDate: null };
     calls.bytesSent += Buffer.byteLength(body, 'utf8');
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -173,9 +263,14 @@ export function createHostedProviderAdapter({
     }
 
     lastHttpStatus = response.status;
+    lastCache = readCacheEvidence(response.headers);
     if (!response.ok) {
       calls.failed++;
       lastError = 'HOSTED_PROVIDER_HTTP_ERROR';
+      // The provider's own words about why it refused are kept as a short,
+      // sanitised label. They are evidence for the operator; they are never
+      // treated as content and never echoed beyond the character budget.
+      lastErrorDetail = await readProviderErrorDetail(response);
       deny('HOSTED_PROVIDER_HTTP_ERROR');
     }
 
@@ -220,8 +315,19 @@ export function createHostedProviderAdapter({
       deny('HOSTED_PROVIDER_REFUSED');
     }
 
+    // A cached answer is a real answer, but it is not a fresh generation.
+    // Reporting it as one would be a claim the evidence does not support,
+    // so it is refused here rather than left for the caller to guess.
+    if (requireFresh && lastCache.hit) {
+      calls.cached++;
+      calls.failed++;
+      lastError = 'HOSTED_PROVIDER_CACHED_RESPONSE';
+      deny('HOSTED_PROVIDER_CACHED_RESPONSE');
+    }
+
     lastModel = typeof raw.model === 'string' ? raw.model : null;
     lastError = null;
+    lastErrorDetail = null;
     return content;
   }
 
@@ -235,11 +341,16 @@ export function createHostedProviderAdapter({
       calls: calls.total,
       failed: calls.failed,
       withheld: calls.withheld,
+      cached: calls.cached,
       bytesSent: calls.bytesSent,
       bytesReceived: calls.bytesReceived,
       lastHttpStatus,
       lastError,
+      lastErrorDetail,
       lastModel,
+      lastCache: { ...lastCache },
+      requireFresh,
+      nonceApplied: nonce === true,
       screeningApplied: true
     };
   }

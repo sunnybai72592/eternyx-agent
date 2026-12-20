@@ -115,7 +115,9 @@ async function liveCall({
     allowedHosts,
     timeoutMs,
     fetcher,
-    screener: createHostedProviderScreener()
+    screener: createHostedProviderScreener(),
+    requireFresh: true,
+    nonce: true
   });
   const planner = createHostedModelPlanner({
     adapter,
@@ -130,6 +132,9 @@ async function liveCall({
     error: outcome.ok ? null : outcome.error,
     httpStatus: status.lastHttpStatus,
     servedModel: status.lastModel,
+    providerError: status.lastErrorDetail ?? null,
+    cached: status.lastCache?.hit === true,
+    cacheEvidence: status.lastCache ? { ...status.lastCache } : null,
     bytesSent: status.bytesSent,
     bytesReceived: status.bytesReceived,
     plan: outcome.ok ? outcome.value.plan : null,
@@ -163,12 +168,19 @@ export async function runHostedModelDrill({
       const planner = createHostedModelPlanner({ adapter, provider: adapter.provider, model: adapter.model });
       const outcome = await attempt(() => planner.propose({ objective }));
       const status = typeof adapter.status === 'function' ? adapter.status() : null;
+      // A caller-supplied adapter is not trusted to have refused a cached
+      // answer. If its own record says the answer came from a cache, the
+      // drill says so rather than reporting a fresh hosted inference.
+      const cached = status?.lastCache?.hit === true;
       call = {
         dispatched: true,
-        ok: outcome.ok,
-        error: outcome.ok ? null : outcome.error,
+        ok: outcome.ok && !cached,
+        error: cached ? 'HOSTED_PROVIDER_CACHED_RESPONSE' : (outcome.ok ? null : outcome.error),
         httpStatus: status ? status.lastHttpStatus : null,
         servedModel: status ? status.lastModel : null,
+        providerError: status?.lastErrorDetail ?? null,
+        cached,
+        cacheEvidence: status?.lastCache ? { ...status.lastCache } : null,
         plan: outcome.ok ? outcome.value.plan : null,
         digest: outcome.ok ? outcome.value.digest : null,
         locality: 'remote'
@@ -202,6 +214,7 @@ export async function runHostedModelDrill({
     credential,
     limits: [
       'One call. No retry, no fallback, no provider switch.',
+      'A cached answer is refused: only a fresh generation counts as hosted inference.',
       'A plan that passed the closed schema is a shape, not a correctness proof.',
       'The client cannot attest what the provider retains, logs or trains on.'
     ],

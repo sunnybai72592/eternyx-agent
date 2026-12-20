@@ -31,9 +31,12 @@ provider, the model it claims to be, and `locality: 'remote'`.
 | File | What it does |
 | --- | --- |
 | `src/muse/hosted-model-planner.mjs` | The planner over a hosted adapter. Refuses an adapter that is not `remote`, so a loopback model can never put `remote` into a record. |
-| `src/hosted-model-drill.mjs` | The drill. Three offline controls against a stub provider, and the live call when an operator asks for one. |
+| `src/hosted-provider.mjs` | The transport. Screens before sending, keeps the provider's status code, refuses a cached answer as a fresh generation, and keeps the provider's own refusal as a short sanitised label. |
+| `src/hosted-model-drill.mjs` | The drill. Four offline controls against a stub provider, and the live call when an operator asks for one. |
 | `src/hosted-model-cli.mjs` | The command line. Dispatches only with `--live` or `ETERNYX_HOSTED_LIVE=1`. |
-| `test/hosted-model-planner.test.mjs` | The offline tests. |
+| `test/hosted-model-planner.test.mjs` | The offline planner tests. |
+| `test/hosted-model-drill.test.mjs` | The drill tests, including the cached-answer case. |
+| `test/hosted-provider.test.mjs` | The transport tests, including the cache, timeout, credential and provider-refusal cases. |
 
 ## The drill
 
@@ -54,6 +57,46 @@ The offline controls are three answers from a stub provider:
 
 The live call asks the real provider to plan `Add 12 and 25` and reports the
 plan, its digest, the provider's status code and the model it claims to be.
+
+## Freshness: a cached answer is not a call
+
+A provider may answer a repeated request from a shared cache. That answer is a
+real answer, but it is not a *fresh generation*, and a record that cannot tell
+the difference would let an old reply be reported as a model call that just
+happened.
+
+The transport therefore reads the cache evidence from the response headers
+(`x-cache`, `cf-cache-status`, `age`, and the `x-cache-date` of the entry) and
+refuses a hit with `HOSTED_PROVIDER_CACHED_RESPONSE`. The drill records the
+evidence in `call.cacheEvidence` and marks the call `cached: true`, so a cached
+answer can never be reported as fresh hosted inference — by the drill, by the
+release gate's `hostedCallVerified` and `hostedModelCallVerified` flags, or by
+anything reading `status()`.
+
+A caller that genuinely wants the cached answer may say so explicitly with
+`requireFresh: false`. Nothing in this repository does.
+
+When a fresh generation is asked for, the request also carries a unique request
+id (`nonce: true`, used by the drill). The provider's own documentation says a
+request may be answered from a shared cache and that a changed request is what
+avoids it; the marker is added before the screen, so what is sent is what was
+screened.
+
+## When the provider refuses
+
+A provider error keeps its status code and its own short reason, sanitised and
+capped at 240 characters:
+
+```json
+{
+  "lastHttpStatus": 400,
+  "lastError": "HOSTED_PROVIDER_HTTP_ERROR",
+  "lastErrorDetail": "Invalid model or alias: \"openai/gpt-6-luna:classic\". Must be a valid model name or alias."
+}
+```
+
+The detail is a label for the operator. It is never treated as content, never
+echoed into a plan, and it never contains the credential.
 
 ## The credential truth
 
@@ -104,3 +147,7 @@ It also does not close:
   local model, and this slice does not change that.
 - **the local path.** Nothing here replaces the offline model; a deployment
   that must not send a goal off the machine keeps `planningLocality: 'local'`.
+- **that a hosted model answers at all.** A provider can be unreachable, out of
+  quota, or refusing for reasons of its own. The transport reports the refusal
+  and stops; it does not retry, fall back to another provider, or quietly
+  downgrade to the local model. A refused call is a failed call.

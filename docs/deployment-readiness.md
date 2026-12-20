@@ -506,6 +506,47 @@ rounded up into the same claim. Beyond the credential:
   deployment that must not send a goal off the machine keeps
   `planningLocality: 'local'`.
 
+**The live call currently fails, and the failure is not ours.** The fresh
+hosted request returns `HTTP 400` with the provider's own message, *"Invalid
+model or alias: \"openai/gpt-6-luna:classic\". Must be a valid model name or
+alias."* The diagnosis, from live probes against the provider's own catalogue
+and documentation:
+
+- the provider's Classic API publishes exactly one model, `openai-fast`, with
+  the aliases `openai`, `gpt-oss`, `gpt-oss-20b` and `ovh-reasoning`;
+- every one of those names is resolved by the provider to the internal id
+  `openai/gpt-6-luna:classic`, which the provider then rejects — so the
+  refusal is identical for the model and for all of its aliases, and it is
+  raised even when no model is named at all;
+- every other model id the provider lists answers `404` "isn't on the Classic
+  API";
+- the request shape is provably correct: the identical body the provider had
+  cached is answered with a valid OpenAI-shaped `chat.completion`.
+
+**One real defect was on our side, and it is fixed.** The one answer the
+provider *did* serve came from its shared cache, dated a week before the call
+(`x-cache: HIT`, `x-cache-date: 2026-12-13`). Nothing in the transport could
+tell a cached answer from a fresh generation, so a stale reply could have been
+recorded as a hosted call that had just happened. The transport now reads the
+cache evidence from the response headers, refuses a hit with
+`HOSTED_PROVIDER_CACHED_RESPONSE`, and the drill and the release gate record
+`cached` and leave `hostedCallVerified` / `hostedModelCallVerified` unset for
+anything a cache answered. The provider's own refusal is now kept as a short
+sanitised label rather than disappearing into a status code. Regression tests
+cover the cached answer, the provider error, the timeout and the missing
+credential.
+
+**No zero-cost hosted route was found.** The alternatives were checked rather
+than assumed, and none of them is an OpenAI-shaped endpoint reachable without a
+paid key: the provider's current API (`gen.pollinations.ai`) requires an
+account key and meters usage; GitHub Models' inference hosts are a placeholder
+and a name that does not resolve; AI Horde's anonymous tier has no eligible
+worker and no OpenAI-shaped chat endpoint; and every other keyless provider
+probe answered `401` or `402`. No credential was requested, no account was
+created, and nothing was spent. **P4 therefore remains open**: the gate's live
+leg is still skipped with the reason `No operator asked for a live hosted model
+call`, and the criterion's *credential the operator holds* is still missing.
+
 ## How the gates are worked
 
 Each gate is a vertical slice, in the same order as every other slice in

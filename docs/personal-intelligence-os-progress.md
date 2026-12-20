@@ -491,6 +491,21 @@ entries.
   here runs on the provider's anonymous free tier; the drill reports which
   credential it used rather than rounding the two into one claim. See
   `docs/hosted-model-provider.md`.
+- **The hosted provider's refusal is diagnosed, and one real defect was fixed.**
+  The `HTTP 400` from the fresh hosted request is the provider's own, not this
+  code's: its Classic API resolves its only anonymous alias (`openai-fast`) to
+  an internal id it then rejects, and every other model id it lists answers
+  `404`. The request shape was proved correct by the one answer the provider
+  *did* serve — from its shared cache, a week old. That exposed the real
+  defect on this side: **a cached answer was indistinguishable from a fresh
+  generation.** The transport now reads the cache evidence from the response
+  headers, refuses a hit with `HOSTED_PROVIDER_CACHED_RESPONSE`, marks the
+  drill's call `cached: true`, and keeps `hostedCallVerified` and
+  `hostedModelCallVerified` unset for anything a cache answered. The
+  provider's own refusal is now kept as a short sanitised label
+  (`lastErrorDetail`) instead of disappearing into a status code. Regression
+  tests cover the cached answer, the provider error, the timeout and the
+  missing credential.
 - Deployment gate **P2 · Identity** is closed (`00a6496`): one scrypt
   implementation, a reviewed hosted schema, hosted and local identity
   services with the same interface, a hosted drill that survives a reconnect,
