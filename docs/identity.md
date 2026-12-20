@@ -173,9 +173,10 @@ and no session token ever appears in a statement or a bound parameter.
 - **The transport in front of the service is a separate gate.** The
   connection to the database is encrypted and verified, but the connection
   between a browser and the service is P5 and is still open.
-- **The rest of the preview's state is still local.** The agent's threads, its
-  memories and the mission ledger are still one SQLite file each on one
-  machine, and they are P3 and still open.
+- **The rest of the preview's working state is still local.** The agent's
+  threads, its memories and the mission ledger now live in a hosted database —
+  that is P3, and it closed on the state rather than on the product — but the
+  preview's own runtime state is still local files on one machine.
 - **`productionReady` is still false.** The release gate says so, and this
   gate does not change that verdict: it closes the identity question, not the
   production question.

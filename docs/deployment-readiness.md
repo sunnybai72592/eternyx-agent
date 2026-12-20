@@ -1,6 +1,6 @@
 # Making ETERNYX production ready
 
-Status: **the plan, and the first two gates closed.** The repository already has
+Status: **the plan, and the first three gates closed.** The repository already has
 the agent's governance spine, the tool protocol, the memory, the evidence
 chain and a release gate that proves them, and
 [the production-readiness verdict](production-readiness.md) computes whether the
@@ -19,7 +19,7 @@ section says plainly what is still open.
 | --- | --- | --- | --- |
 | **P1 · The service** | The runtime runs as a service: it binds where it is told, it answers liveness and readiness, it records every request with an id, and it drains on a stop signal. | A live runtime on a real port: `/api/health` and `/api/ready` are answered, the reply carries a request id, and one log line per request names the route, the status and the time. | **closed** |
 | **P2 · Identity** | Accounts and sessions are not one hand-rolled row in one local file. Sign-up, sign-in, session lifetime, revocation and password reset are a real identity system on a real database. | A drill that signs up, signs in, restarts the process, signs out everywhere and deletes the account, and shows the session state change is real. | **closed** |
-| **P3 · Durable state** | The threads, the memories, the evidence and the ledger live in a hosted database that survives a restart and is shared by more than one host. | A drill that runs the agent, restarts the process, and reads the same thread back from a second host against the same database. | open |
+| **P3 · Durable state** | The threads, the memories, the evidence and the ledger live in a hosted database that survives a restart and is shared by more than one host. | A drill that runs the agent, restarts the process, and reads the same thread back from a second host against the same database. | **closed** |
 | **P4 · A real model** | Planning and chat run against a chosen provider with a credential the operator holds, not against a laptop's model server. | A drill that plans a goal through the hosted provider and shows the plan was validated by the same closed schema before anything ran. | open |
 | **P5 · Secrets and transport** | No credential is in a file, a log or an image; the link to the outside is TLS, and the answer is keyed to a real identity. | A drill that reads the logs and the images and finds no credential, and that refuses a plaintext connection and a foreign `Host`. | open |
 | **P6 · Observability** | A failure at three in the morning is a page, not a silence: logs, metrics and traces on the paths that matter, with alerts that fire on the real failure. | A drill that breaks the model provider and the database in turn and shows the alert that fired and the trace that named the cause. | open |
@@ -96,9 +96,30 @@ The release gate's leg is `the-identity-system-runs-on-a-real-database`. With
 no hosted connection it is skipped with the reason `NO_HOSTED_CONNECTION` and
 never passed. `docs/identity.md` is the full page.
 
-## P3 · Durable state, in progress
+## P3 · Durable state, closed
 
-The gate is still **open**, and the work so far is seven vertical slices of it.
+The gate is **closed**, and the work behind it is seven vertical slices.
+
+**The exit review.** The gate says two things: what it closes — "the threads,
+the memories, the evidence and the ledger live in a hosted database that
+survives a restart and is shared by more than one host" — and how it is
+proved: "a drill that runs the agent, restarts the process, and reads the same
+thread back from a second host against the same database". Both are now true
+against a real hosted PostgreSQL. The mission drill runs a goal, closes the
+connection that ran it and never reopens it, and a **second host** reads the
+same mission back — the same thread, the same turns, the same verified hash
+chain, the same charges, the same audit entries — and replays the work without
+charging or recording it twice. Six further slices took the state further
+than the criterion asks: the schemas hardened against the privileges a managed
+database hands out by default, the recovery of a mission whose host died, a
+person's memory hosted, the money hosted and reconciled, one status for the
+mission that every host derives the same way, the supervision that notices a
+dead worker and does not do its work twice, and the restore of all six planes
+together with the published rollback rehearsed on a schema the drill owns.
+
+So the gate closes. It closes **on its criterion**, and not on a promise: the
+evidence is the drills, the release gate's legs, and the numbers recorded in
+`docs/personal-intelligence-os-progress.md`.
 
 **What is done.** A mission is now a hosted record. `src/muse/hosted-thread-store.mjs`
 keeps the thread, its hash-chained turns, the mission's charges and the
@@ -389,7 +410,11 @@ and computes its verdict *after* the cleanup. The release gate's leg is
 the reason `NO_HOSTED_CONNECTION` and never passed when there is no hosted
 connection. `docs/hosted-plane-recovery.md` is the full page.
 
-**What is not done, and keeps the gate open.**
+**What is not done, and is carried forward rather than closed with the gate.**
+These are real gaps and they are not closed by this gate closing. They are the
+reason the *product* is not ready — they belong to the gates that come after
+P3 and to the production conditions, and none of them is hidden by the gate
+closing.
 
 - The ledger records what the agent *claimed* it spent. Nothing compares it
   with a provider's bill, so a drift between the claim and an invoice is
@@ -433,16 +458,17 @@ looks right.
 
 ## What this does not close
 
-- **Two gates are closed, five are not.** P3 to P7 are named, not done. The
+- **Three gates are closed, four are not.** P4 to P7 are named, not done. The
   runtime is still a sandboxed preview with one local SQLite file for its
   working state, and the planning still runs on a laptop's model. The
-  mission's threads, evidence, charges and audit entries do live in a hosted
-  database now — that is the first slice of P3 — and so do a person's memory,
-  the money, one derived status for the mission itself and the supervision
-  of a worker that died; the seven slices of P3 now also restore the whole
-  mission and rehearse the published rollback. P3 stays open while the agent
-  is still not deployed and the ledger still settles only what the agent
-  claimed.
+  mission's threads, evidence, charges and audit entries live in a hosted
+  database, and so do a person's memory, the money, one derived status for the
+  mission itself, the supervision of a worker that died, and the restore of
+  all six planes with the published rollback rehearsed — that is P3, and it is
+  closed on its own criterion. It is closed on the *state*, not on the
+  product: the agent is still not deployed, the ledger still settles only what
+  the agent claimed, and a restored plane cannot yet be operated on by the
+  runtime that names its own schema.
 - **An identity store is not a hosted identity provider.** The accounts and
   sessions are real and the proof is against a real database, but there is no
   email confirmation, no recovery channel, no multi-factor step and no

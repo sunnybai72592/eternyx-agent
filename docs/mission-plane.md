@@ -83,8 +83,8 @@ too.
 The plane is a plane of record, not a deployment. It does not make the agent's
 own process restartable: a scheduler, a supervisor and a rollout are a
 different gate. It does not make the agent's **memories** hosted — the
-episodes the agent recalls are still in a local SQLite file, so the
-deployment gate P3 stays open. It does not encrypt the rows at rest, it does
+episodes the agent recalls are still in a local SQLite file, so this slice did
+not close the deployment gate P3. It does not encrypt the rows at rest, it does
 not replicate, it has no retention or purge policy for a mission a person
 asked to be forgotten, and it is not a general ledger: the charges here are
 the mission's own record of what it spent, not the settlement of the cost

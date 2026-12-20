@@ -110,6 +110,6 @@ enumeration is of the roles the platform names.
 
 The identities it creates are drill identities in the rehearsal database, not
 people. The audit proves the *privileges*; it does not prove the identity
-model, the hosted memories, the hosted cost ledger or the scheduler, so the
-deployment gate P3 stays open and the release gate still reports
+model, the hosted memories, the hosted cost ledger or the scheduler, so this
+slice did not close the deployment gate P3, and the release gate still reports
 `productionReady: false`.

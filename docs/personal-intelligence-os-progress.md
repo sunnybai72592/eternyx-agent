@@ -6,7 +6,7 @@ from the two other plans in this repository:
 - **The seven phases below** — the product roadmap (Phase 1 … Phase 7), taken
   from the ETERNYX master implementation prompt.
 - **Deployment gates P1–P7** (`docs/deployment-readiness.md`) — production
-  readiness of the service itself. P1 and P2 are closed; P3–P7 are open.
+  readiness of the service itself. P1, P2 and P3 are closed; P4–P7 are open.
 - **The AC–AH engineering plan** — the earlier slice-by-slice build record.
 
 A phase may use a closed deployment gate as evidence. A closed phase does not
@@ -447,10 +447,34 @@ entries.
   verdict *after* the cleanup. The release leg is
   `a-whole-mission-can-be-restored-and-the-rollback-is-rehearsed`. See
   `docs/hosted-plane-recovery.md`. All seven of P3's sub-requirements are now
-  independently proved, but P3 itself stays **open**: a restored plane cannot
-  yet be operated on by the runtime that names its own schema, no backup is
-  scheduled or kept, the ledger still settles only what the agent claimed, and
-  the fleet is still not run by anything.
+  independently proved.
+- **Deployment gate P3 · Durable state is closed** (`6445bcd`, PRs #317, #319,
+  #320, #321, #322, #323, #324). It closes on its own criterion: "a drill that
+  runs the agent, restarts the process, and reads the same thread back from a
+  second host against the same database". The mission drill runs a goal, closes
+  the host that ran it and never reopens it, and a **second host** reads the
+  same mission back — the same thread, the same turns, the same verified hash
+  chain, the same charges, the same audit entries — and replays the work
+  without charging or recording it twice. Six further slices took the state
+  further than the criterion asks: the schemas hardened against the privileges
+  a managed database hands out by default, the recovery of a mission whose
+  host died, a person's memory hosted, the money hosted and reconciled, one
+  status for the mission that every host derives the same way, the supervision
+  that notices a dead worker and does not do its work twice, and the restore of
+  all six planes together with the published rollback rehearsed on a schema the
+  drill owns. Evidence: the release gate's own legs
+  (`a-mission-survives-its-host-and-is-read-back-by-a-second-one`,
+  `a-dead-worker-is-noticed-and-the-work-is-not-done-twice`,
+  `a-whole-mission-can-be-restored-and-the-rollback-is-rehearsed`), the full
+  suite (**3091 tests, 3075 passed, 0 failed, 16 skipped**), the local
+  release gate (**124 checks: 120 passed, 0 failed, 4 skipped**), the GitHub
+  CI on the branch (**5 checks, 5 passed**) and the live rehearsal database
+  (restore **17 of 17 tables identical**, rollback rehearsed on the published
+  files). It closes on the **state**, not on the product: the agent is still
+  not deployed, the ledger still settles only what the agent claimed, a
+  restored plane cannot yet be operated on by the runtime that names its own
+  schema, and no backup is scheduled or kept. Those are carried forward
+  explicitly, not closed with the gate.
 - Deployment gate **P2 · Identity** is closed (`00a6496`): one scrypt
   implementation, a reviewed hosted schema, hosted and local identity
   services with the same interface, a hosted drill that survives a reconnect,
@@ -464,7 +488,7 @@ entries.
 
 - The hosted identity proof ran against the rehearsal database, not against a
   managed provider. P2's own page says so.
-- P3–P7 are open, so the hosted path is not yet the product path.
+- P4–P7 are open, so the hosted path is not yet the product path.
 - The hosted mission proof ran against the rehearsal database, not against a
   managed provider. The mission plane's own page says so.
 - The supervision proof notices a dead worker and starts the next attempt only
@@ -494,15 +518,16 @@ entries.
 
 ### Next executable action
 
-P3's seven slices are now all proved, so the next action is the **P3 exit
-review**: decide, with the evidence on the page, whether the gate closes on
-what has been proved or stays open on the three named risks — the runtime
-cannot yet be pointed at a restored plane, no backup is scheduled or kept,
-and the ledger still settles only what the agent claimed. If it closes, the
-next gate is P4 · The hosted service; if it does not, the next slice is
-whatever the review names. Either way the gate's own page has to say which
-of the two it is, and `productionReady` stays false until the deployment
-itself is real.
+P3 is closed, so the next gate is **P4 · A real model**: planning and chat
+run against a chosen provider with a credential the operator holds, not against
+a laptop's model server. The gate is proved by "a drill that plans a goal
+through the hosted provider and shows the plan was validated by the same closed
+schema before anything ran". The hosted provider path in this repository
+covers chat only and is opt-in, so the slice is the one that plans through it,
+holds the provider credential the way P5 will hold every credential, and shows
+the plan that came back was validated by the schema in `src/muse/plan.mjs`
+before a single step ran. The first failing test to write is the one that
+refuses a plan the provider returned that the schema does not accept.
 
 ---
 
