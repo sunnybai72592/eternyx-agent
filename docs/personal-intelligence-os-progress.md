@@ -528,6 +528,19 @@ entries.
   they were not before. The allow-list, the screen, the cache refusal and the
   credential handling are unchanged: an unlisted host is still refused, and a
   cached answer is still not a call.
+- **Deployment gate P4 is recorded as a BLOCKED milestone.** The freshness
+  safeguards are implemented and tested, but no fresh hosted inference response
+  has been obtained: the anonymous provider refuses its own published model
+  identifier (`HTTP 400`, `Invalid model or alias:
+  "openai/gpt-6-luna:classic"`) and no eligible operator credential was
+  available. The classified verification snapshot — 3,113 tests / 3,097
+  passed / 0 failed / 16 skipped; `accept:release-local` exit 0 with 126
+  checks, 0 failed, 11 skipped; `productionReady:false`,
+  `hostedCallVerified:false`, `hostedModelCallVerified:false`; live drill
+  failed, `HTTP 400`, `cached:false` — the no-spend/no-production statement
+  and the reopening criteria are recorded in `docs/hosted-model-provider.md`
+  under *P4 blocked milestone record*. P4 stays open and no
+  production-readiness claim is permitted.
 - Deployment gate **P2 · Identity** is closed (`00a6496`): one scrypt
   implementation, a reviewed hosted schema, hosted and local identity
   services with the same interface, a hosted drill that survives a reconnect,

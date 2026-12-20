@@ -283,6 +283,73 @@ The session then reports `planningLocality: 'remote'` and the model it is
 planning on, so the operator and the person at the keyboard both know that a
 goal left the machine. The switch is off by default.
 
+## P4 blocked milestone record
+
+Recorded as a formally evidenced **BLOCKED** milestone. The freshness work is
+done and tested; the gate is not closed, and this record does not substitute
+for a successful hosted inference.
+
+### Blockers
+
+| Blocker | Detail |
+| --- | --- |
+| **Provider** | The anonymous provider's published model identifier is refused. The live anonymous-tier request returns `HTTP 400` — `Invalid model or alias: "openai/gpt-6-luna:classic". Must be a valid model name or alias.` The provider's reported registry does not resolve the published alias, and every other identifier the provider names answers `404 … isn't on the Classic API`. **No successful fresh inference response was obtained.** |
+| **Credential** | The other free-tier routes that were investigated require an operator-held account credential. No eligible credential was available under the current constraints, none was requested, and none was used. |
+| **Release decision** | P4 remains **BLOCKED**. The freshness safeguards are not a substitute for a successful hosted call, and no production-readiness claim is permitted. |
+
+### Verification snapshot
+
+Reproduced in this session on the working tree, and classified by what kind of
+evidence each line is:
+
+| Evidence | Result | Class |
+| --- | --- | --- |
+| Full test suite (`npm test`) | 3,113 tests; 3,097 passed; 0 failed; 16 skipped | test evidence — run |
+| Local release acceptance (`npm run accept:release-local`) | exit 0; 126 checks; 0 failed; 11 skipped | test evidence — run |
+| `productionReady` | `false` | test evidence — run |
+| `hostedCallVerified` | `false` | test evidence — run |
+| `hostedModelCallVerified` | `false` | test evidence — run |
+| Release leg `a-goal-is-planned-by-a-hosted-model-and-the-plan-is-validated` | `skipped` — *"No operator asked for a live hosted model call"* | test evidence — run |
+| Live anonymous-tier drill (`node src/hosted-model-cli.mjs --live`) | `status: failed`; `HTTP 400`; `cached: false`; `HOSTED_PROVIDER_HTTP_ERROR` | provider-side observation — run |
+| Provider error text | `Invalid model or alias: "openai/gpt-6-luna:classic"` | provider-side observation — run |
+| Credential used by that call | `held: false`, `source: provider-anonymous-tier` | provider-side observation — run |
+| Repository-wide scan for `requireFresh: false` in `src/` | 0 occurrences | source inspection |
+| The drill pins `requireFresh: true` (`src/hosted-model-drill.mjs`) | confirmed | source inspection |
+| `src/openai-compatible-transport.mjs` enforces IPv4 loopback hosts (`INVALID_HOST` otherwise) | confirmed | source inspection |
+| `src/openrouter-mock-transport.mjs` is offline (`mode: "mock-only"`, `externalDispatch: false`) | confirmed | source inspection |
+| Provider-bound network inference goes through `src/hosted-provider.mjs` | confirmed | source inspection |
+| Operator configuration path documented: `ETERNYX_HOSTED_BASE_URL`, `ETERNYX_HOSTED_MODEL`, `ETERNYX_HOSTED_ALLOWED_HOSTS`, `ETERNYX_HOSTED_API_KEY` | documented | source inspection |
+
+The provider's own catalogue, registry and error text were read and observed
+directly; no provider capability is asserted here beyond what those responses
+show, and nothing was independently verified on the provider's side.
+
+### No-spend and no-production statement
+
+No provider account was created, no credential was requested or used, no paid
+service or infrastructure was engaged, and no expenditure of any kind was
+incurred. No production infrastructure was contacted or changed, no database
+state was modified, no release-gate behaviour was changed, and no deployment,
+commit, push or merge was performed for this record. The provider calls in the
+snapshot above were made against the provider's own anonymous free tier.
+
+### Reopening criteria
+
+P4 may be reopened only when **all** of the following hold:
+
+1. a supported provider endpoint is identified;
+2. the operator explicitly supplies, or authorizes the use of, an eligible
+   credential;
+3. the provider returns a genuinely fresh inference response;
+4. freshness evidence is captured and cached responses are rejected;
+5. the release gate verifies the successful hosted call **without** weakening
+   any existing safeguard — `requireFresh` stays on, the cache refusal stays
+   in force, and the host allow-list still holds;
+6. the resulting evidence is reviewed before any production-readiness decision.
+
+Any spending, account creation, credential procurement or paid infrastructure
+requires separate, explicit authorization.
+
 ## What this does not close
 
 This slice does not close P4. The gate asks for a provider *with a credential

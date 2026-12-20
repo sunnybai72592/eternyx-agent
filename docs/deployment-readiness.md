@@ -446,6 +446,14 @@ closing.
 The gate is **open**, and the work done so far is one slice that moves it
 without closing it.
 
+> **Milestone: P4 BLOCKED — no eligible fresh inference route.** The
+> freshness safeguards are implemented and tested; no fresh hosted generation
+> has been obtained, and no production-readiness claim is permitted. The
+> blocker summary, the classified verification snapshot and the reopening
+> criteria are recorded in `docs/hosted-model-provider.md` under *P4 blocked
+> milestone record*; the compatibility evidence behind them is in the same
+> page.
+
 The criterion says two things: what it closes — "planning and chat run
 against a chosen provider with a credential the operator holds, not against a
 laptop's model server" — and how it is proved: "a drill that plans a goal
