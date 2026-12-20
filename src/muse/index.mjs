@@ -42,6 +42,7 @@ export {
 } from './hosted-plane-recovery.mjs';
 export { defineTrigger, openTriggerEngine, TRIGGER_KINDS, TRIGGER_MODES, MAX_TRIGGERS, MAX_FIRED } from './triggers.mjs';
 export { createMusePlanner } from './model-planner.mjs';
+export { createHostedModelPlanner, HOSTED_MODEL_PLANNER_SCHEMA } from './hosted-model-planner.mjs';
 export { createLocalPlanner } from './local-planner.mjs';
 export { openMuseConsole } from './console.mjs';
 export { createMuse, expectationFor } from './orchestrator.mjs';

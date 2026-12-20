@@ -475,6 +475,22 @@ entries.
   restored plane cannot yet be operated on by the runtime that names its own
   schema, and no backup is scheduled or kept. Those are carried forward
   explicitly, not closed with the gate.
+- **Deployment gate P4 · A real model is open, and its slice is done.** The
+  agent's plan can now be authored by a provider on another network: the same
+  planner, the same closed schema in `src/muse/plan.mjs`, the same digest, and
+  a record that names the provider, the model it claims to be and
+  `locality: 'remote'`. The drill's offline controls always run (an answer the
+  schema rejects never becomes a plan; a step naming a tool this agent does
+  not have is dropped; an accepted plan carries the digest of the plan that
+  was validated), and the live call happens only when an operator asks for it.
+  The release leg is
+  `a-goal-is-planned-by-a-hosted-model-and-the-plan-is-validated`, skipped
+  with the reason `No operator asked for a live hosted model call` and never
+  passed when nobody did. **The gate stays open** because the criterion asks
+  for a provider *with a credential the operator holds*, and the live call
+  here runs on the provider's anonymous free tier; the drill reports which
+  credential it used rather than rounding the two into one claim. See
+  `docs/hosted-model-provider.md`.
 - Deployment gate **P2 · Identity** is closed (`00a6496`): one scrypt
   implementation, a reviewed hosted schema, hosted and local identity
   services with the same interface, a hosted drill that survives a reconnect,
@@ -488,7 +504,11 @@ entries.
 
 - The hosted identity proof ran against the rehearsal database, not against a
   managed provider. P2's own page says so.
-- P4–P7 are open, so the hosted path is not yet the product path.
+- P4–P7 are open, so the hosted path is not yet the product path. The hosted
+  model plane now plans through a provider on another network and proves the
+  plan with the closed schema, but the live call runs on the provider's
+  anonymous tier: the criterion's *credential the operator holds* is the part
+  that is still missing. The hosted model page says so.
 - The hosted mission proof ran against the rehearsal database, not against a
   managed provider. The mission plane's own page says so.
 - The supervision proof notices a dead worker and starts the next attempt only
@@ -522,12 +542,24 @@ P3 is closed, so the next gate is **P4 · A real model**: planning and chat
 run against a chosen provider with a credential the operator holds, not against
 a laptop's model server. The gate is proved by "a drill that plans a goal
 through the hosted provider and shows the plan was validated by the same closed
-schema before anything ran". The hosted provider path in this repository
-covers chat only and is opt-in, so the slice is the one that plans through it,
-holds the provider credential the way P5 will hold every credential, and shows
-the plan that came back was validated by the schema in `src/muse/plan.mjs`
-before a single step ran. The first failing test to write is the one that
-refuses a plan the provider returned that the schema does not accept.
+schema before anything ran". **The slice for that gate is now built, and the gate is still open.** The
+planner can be pointed at a hosted provider (`src/muse/hosted-model-planner.mjs`),
+the drill plans a goal through it and shows the plan was validated by
+`src/muse/plan.mjs` before anything ran (`src/hosted-model-drill.mjs`), the
+preview can plan on the hosted provider (`ETERNYX_PREVIEW_HOSTED_PLANNING=1`,
+and the session reports `planningLocality: 'remote'`), and the release gate's
+leg `a-goal-is-planned-by-a-hosted-model-and-the-plan-is-validated` is
+skipped, never passed, when no operator asked for a live call.
+
+What keeps the gate open is the credential. The criterion asks for a provider
+**with a credential the operator holds**; the live call in this environment
+runs on the provider's anonymous free tier, and the drill reports which
+credential it used rather than rounding the two into one claim. A credential
+cannot be committed, so the next executable action is an operator action:
+hold a key for the chosen provider, put it in the environment
+(`ETERNYX_HOSTED_API_KEY`), and re-run `npm run hosted:model:drill:live` and
+the release gate with `ETERNYX_HOSTED_LIVE=1`. Until then, P4 stays open and
+`productionReady` stays false.
 
 ---
 
