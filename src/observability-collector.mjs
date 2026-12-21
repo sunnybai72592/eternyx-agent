@@ -203,7 +203,7 @@ export function createObservabilityCollector({
           detail: { ...(options.detail ?? {}), collector: stamp }
         })
       };
-      const recorded = recordSystemMeasurements(stamped, measurements);
+      const recorded = await recordSystemMeasurements(stamped, measurements);
       sweeps += 1;
       const result = {
         at,

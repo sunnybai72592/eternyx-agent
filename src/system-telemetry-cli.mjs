@@ -43,7 +43,7 @@ async function main([command, ...rest]) {
   if (process.platform !== 'win32') process.umask(0o077);
   const telemetry = openSystemTelemetry({ env: process.env, scope: scope(), key: auditKey() });
   if (command === 'measure') { say(telemetry.measure()); return; }
-  if (command === 'record') { say(telemetry.record()); return; }
+  if (command === 'record') { say(await telemetry.record()); return; }
   if (command === 'status') {
     const { openObservability } = await import('./observability.mjs');
     const path = process.env.ETERNYX_OBSERVABILITY_PATH;

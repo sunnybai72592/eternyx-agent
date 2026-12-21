@@ -757,6 +757,47 @@ trace that named the cause."
   still live in the local observability store, so this slice does not make
   the paging path hosted.
 
+**Third hosted slice: the observability store and the runtime that reads it.**
+
+- `db/hosted-observability-candidate.sql` and the migration
+  `20260106001500_hosted_observability.sql` add the schema
+  `eternyx_agent_observability`: `measurements`, `incidents`, `incident_events`
+  and `observability_meta`, all under the same forced row level security as the
+  trace and the watch state. The incident events are append-only in the schema
+  itself and the chain head is advanced in the same transaction as the event.
+- The state machine lives in the database, not in the caller: an incident is
+  declared, acknowledged, noted, mitigated and resolved by functions that
+  refuse the wrong transition, and a resolution is refused unless the latest
+  measurement for that objective is inside its target and inside its window
+  (`INCIDENT_RESOLUTION_UNVERIFIED`, `INCIDENT_RESOLUTION_STALE`,
+  `INCIDENT_NOT_ACKNOWLEDGED`).
+- `src/hosted-observability.mjs` is the runtime over that schema. It records a
+  measurement, computes the error budget and the burn rate from the stored
+  measurements, raises the alert list, and runs the incident workflow. A
+  PostgreSQL refusal keeps its own code.
+- `src/hosted-telemetry.mjs` measures the hosted system. It measures
+  `lease.exclusivity` from the hosted lease's own chain, and reports the other
+  five objectives as unmeasured with the reason `the store is not configured`,
+  which the watch deliberately does not treat as a fault.
+- `src/failure-watch-runtime.mjs` is the runtime that ties it together: it
+  measures, sweeps the watch, and closes what recovered, and it takes its
+  stores, its measurement source and its page route as arguments so it can be
+  run against a rehearsal database or a deployment.
+  `src/failure-watch-runtime-cli.mjs` is its entry point; without a configured
+  pager route it refuses rather than pretending to page.
+- `src/hosted-failure-watch-acceptance.mjs` proves the slice on a real hosted
+  PostgreSQL: the measurement is hosted, the fault declares a hosted incident,
+  the page carries the cause, the durable dedupe suppresses the second sweep,
+  the hosted trace chain and the hosted incident chain both verify, the hosted
+  watch state is written, and a recovered fault closes its incident.
+- `src/observability-collector.mjs`, `src/mission-acceptance.mjs`,
+  `src/release-acceptance.mjs` and `src/system-telemetry-cli.mjs` now await the
+  measurement recorder, so a hosted store and a local store are both on the
+  same path.
+- This slice does not close the gate: the page still goes to a stub route, the
+  runtime is not supervised or deployed, only the lease has a hosted telemetry
+  source, and the incident workflow is not on the escalation surface.
+
 **What is not closed.**
 
 - **The hosted database is not broken here.** The drill breaks the
@@ -776,11 +817,14 @@ trace that named the cause."
 - **The hosted trace is not yet signed or anchored,** so it detects an edit
   and a rewritten chain but not a tail truncation and not a rewrite by a
   writer that recomputes the whole chain.
-- **The hosted trace is not on the runtime path.** No process calls the
-  hosted store yet; the watch still uses the local one.
-- **The hosted watch state is not on the runtime path either,** and the
-  hosted paging route, the hosted incidents and the real pager are still
-  named boundaries.
+- **The hosted trace and the hosted watch state are on a runtime path now, but
+  that runtime is not supervised.** `src/failure-watch-runtime.mjs` opens the
+  hosted trace, the hosted watch state and the hosted observability store and
+  sweeps them; no process runs it continuously, and the hosted paging route and
+  the real pager are still named boundaries.
+- **Only the lease has a hosted telemetry source.** The queue, the gateway, the
+  audit chain and the cost ledger are still measured from local stores, so the
+  hosted watch measures one objective and names the rest as unconfigured.
 
 The full page is [observability drill](observability-drill.md).
 

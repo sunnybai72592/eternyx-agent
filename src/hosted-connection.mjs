@@ -118,6 +118,15 @@ export function transportPolicy({target, identification}) {
     policy.encrypted = false;
     return policy;
   }
+  // A rehearsal database that presents its own certificate is verified
+  // against that certificate when the operator names it, and against the
+  // system store otherwise. The mode is still `verify-full` in both cases:
+  // naming an anchor narrows the trust, it never disables the check.
+  const named = process.env.PGSSLROOTCERT;
+  if (typeof named === 'string' && named.length > 0 && existsSync(named)) {
+    policy.sslrootcert = named;
+    return policy;
+  }
   policy.sslrootcert = systemTrustAnchor();
   if (!policy.sslrootcert) throw Error('TLS_TRUST_ANCHOR_MISSING');
   return policy;

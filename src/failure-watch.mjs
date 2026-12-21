@@ -140,22 +140,22 @@ export function createFailureWatch({
   // measurably back inside its target, because the observability store
   // refuses to close an incident on a stale signal and that refusal is the
   // right answer.
-  function closeIncident(incidentId) {
+  async function closeIncident(incidentId) {
     if (!incidentId) return { state: 'no-incident', reason: 'NO_INCIDENT' };
     try {
-      observability.acknowledge(incidentId, { actor });
+      await observability.acknowledge(incidentId, { actor });
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'ACKnowledge_FAILED';
       if (!reason.includes('INCIDENT_NOT_ACKNOWLEDGABLE')) return { state: 'not-closed', reason };
     }
     try {
-      observability.mitigate(incidentId, { actor });
+      await observability.mitigate(incidentId, { actor });
     } catch (error) {
       const reason = error instanceof Error ? error.message : 'MITIGATE_FAILED';
       if (!reason.includes('INCIDENT_NOT_MITIGABLE')) return { state: 'not-closed', reason };
     }
     try {
-      const resolved = observability.resolve(incidentId, { actor });
+      const resolved = await observability.resolve(incidentId, { actor });
       return { state: resolved.state, reason: null };
     } catch (error) {
       return { state: 'not-closed', reason: error instanceof Error ? error.message : 'RESOLVE_FAILED' };
@@ -173,8 +173,8 @@ export function createFailureWatch({
   async function sweep(measurements, { causes = {} } = {}) {
     if (!Array.isArray(measurements)) deny('INVALID_MEASUREMENT_SET');
     const at = clock();
-    const recorded = recordSystemMeasurements(observability, measurements);
-    const alerts = observability.alerts();
+    const recorded = await recordSystemMeasurements(observability, measurements);
+    const alerts = await observability.alerts();
     const classified = classifyObjectives(measurements);
 
     const faults = [
@@ -224,14 +224,14 @@ export function createFailureWatch({
       let incident = null;
       if (existing !== null && existing.incidentId !== null) {
         try {
-          const found = observability.incident(existing.incidentId);
+          const found = await observability.incident(existing.incidentId);
           incident = { id: found.id, title: found.title, severity: found.severity, sloId: found.slo_id, state: found.state };
         } catch {
           incident = null;
         }
       }
       if (incident === null) {
-        incident = observability.declare({
+        incident = await observability.declare({
           title: titleFor(fault),
           severity: severityFor(fault),
           sloId: fault.sloId
@@ -298,7 +298,7 @@ export function createFailureWatch({
     for (const record of await watchState.list()) {
       if (faultObjectives.has(record.sloId)) continue;
       if (!recovered.has(record.sloId)) continue;
-      const outcome = closeRecoveredIncidents ? closeIncident(record.incidentId) : { state: 'not-closed', reason: 'CLOSURE_DISABLED' };
+      const outcome = closeRecoveredIncidents ? await closeIncident(record.incidentId) : { state: 'not-closed', reason: 'CLOSURE_DISABLED' };
       await watchState.remove({ sloId: record.sloId, cause: record.cause });
       closed.push({ sloId: record.sloId, cause: record.cause, incidentId: record.incidentId, state: outcome.state, reason: outcome.reason });
     }

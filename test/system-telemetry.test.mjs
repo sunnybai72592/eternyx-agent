@@ -160,7 +160,7 @@ test('only measured objectives are recorded, and the silence stays silent', asyn
   const observability = openObservability(p.observability, {mode: 'offline-rehearsal', scope});
   try {
     const report = measureSystem({env: env(p, ['queue', 'gateway']), scope, key});
-    const result = recordSystemMeasurements(observability, report.measurements);
+    const result = await recordSystemMeasurements(observability, report.measurements);
     assert.deepEqual(result.recorded.map(r => r.sloId).sort(), ['budget.daily-ceiling', 'inference.availability', 'mission.success-rate', 'queue.dispatch-latency']);
     assert.deepEqual(result.unmeasured.map(u => u.sloId).sort(), ['audit.integrity', 'lease.exclusivity']);
     for (const sloId of ['audit.integrity', 'lease.exclusivity']) {
@@ -179,7 +179,7 @@ test('a failed objective breaches the mission objective and lands on the alert l
   assert.equal(byId(report, 'mission.success-rate').value, 0);
   const observability = openObservability(p.observability, {mode: 'offline-rehearsal', scope});
   try {
-    recordSystemMeasurements(observability, report.measurements);
+    await recordSystemMeasurements(observability, report.measurements);
     const budget = observability.budget('mission.success-rate');
     assert.equal(budget.state, 'breached');
     const alerts = observability.alerts();
@@ -199,7 +199,7 @@ test('the operator surface measures, records and reports the alert list', async 
   const telemetry = openSystemTelemetry({env: env(p), scope, key});
   const measured = telemetry.measure();
   assert.equal(measured.measurements.length, SLOS.length);
-  const recorded = telemetry.record();
+  const recorded = await telemetry.record();
   assert.equal(recorded.recorded.length, SLOS.length);
   assert.equal(recorded.unmeasured.length, 0);
   assert.equal(recorded.alerts.length, 1);

@@ -99,6 +99,8 @@
     "accept:escalation": "node src/escalation-acceptance-cli.mjs run",
     "accept:failure-trace:rehearsal": "node src/hosted-failure-trace-acceptance-cli.mjs",
     "accept:watch-state:rehearsal": "node src/hosted-watch-state-acceptance-cli.mjs",
+    "accept:failure-watch:rehearsal": "node src/hosted-failure-watch-acceptance-cli.mjs",
+    "failure-watch:runtime": "node src/failure-watch-runtime-cli.mjs",
     "accept:mandate-host": "node src/mandate-host-acceptance-cli.mjs run",
     "accept:resume": "node src/resume-acceptance-cli.mjs run",
     "accept:expectation": "node src/expectation-acceptance-cli.mjs run",

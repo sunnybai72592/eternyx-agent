@@ -403,7 +403,7 @@ export async function runMissionAcceptance({ dir, scope = { actor: 'release-oper
     // the acceptance could count, not that the system could be measured. The
     // telemetry derives each objective from the store that owns the facts
     // behind it, so what lands in the store is the system's own state.
-    stages.push(await stage('observability-measures-and-closes', () => {
+    stages.push(await stage('observability-measures-and-closes', async () => {
       const report = measureSystem({
         env: {
           ETERNYX_QUEUE_PATH: queuePath,
@@ -414,7 +414,7 @@ export async function runMissionAcceptance({ dir, scope = { actor: 'release-oper
         },
         scope, key, clock
       });
-      const result = recordSystemMeasurements(observability, report.measurements);
+      const result = await recordSystemMeasurements(observability, report.measurements);
       const budgets = Object.fromEntries(result.recorded.map(entry => [entry.sloId, observability.budget(entry.sloId).state]));
       for (const state of Object.values(budgets)) {
         if (state !== 'within-objective') deny('ACCEPTANCE_SLO_NOT_MET');

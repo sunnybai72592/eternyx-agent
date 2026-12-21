@@ -261,7 +261,7 @@ export function measureSystem({ env = process.env, scope = { actor: 'local-opera
 // unmeasured and never written, so the store's own silence stays visible as
 // silence rather than being filled with a placeholder that would look like a
 // passing measurement.
-export function recordSystemMeasurements(observability, measurements) {
+export async function recordSystemMeasurements(observability, measurements) {
   if (!observability || typeof observability.record !== 'function') deny('INVALID_OBSERVABILITY_STORE');
   if (!Array.isArray(measurements)) deny('INVALID_TELEMETRY_MEASUREMENTS');
   const recorded = [];
@@ -273,7 +273,7 @@ export function recordSystemMeasurements(observability, measurements) {
       continue;
     }
     if (typeof measurement.value !== 'number' || !Number.isFinite(measurement.value)) deny('INVALID_TELEMETRY_VALUE');
-    const result = observability.record(slo.id, measurement.value, {
+    const result = await observability.record(slo.id, measurement.value, {
       detail: { source: 'system-telemetry', subsystem: slo.subsystem, ...(measurement.detail ?? {}) }
     });
     recorded.push({ sloId: slo.id, value: measurement.value, ok: result.ok, target: slo.target, comparator: slo.comparator });
@@ -299,7 +299,7 @@ export function openSystemTelemetry({ env = process.env, scope = { actor: 'local
   // the measurement loop does: it measures once and records that same set,
   // so the numbers in the store are the numbers that were measured. Without
   // a set, the telemetry measures for itself.
-  function record(measurementSet = null) {
+  async function record(measurementSet = null) {
     const measurements = measurementSet === null
       ? measure()
       : (Array.isArray(measurementSet) ? { measurements: measurementSet } : measurementSet);
@@ -315,7 +315,7 @@ export function openSystemTelemetry({ env = process.env, scope = { actor: 'local
       // store it had just invented.
       const created = openObservability(path, { mode: 'offline-rehearsal', scope, clock });
       try {
-        const result = recordSystemMeasurements(created, measurements.measurements);
+        const result = await recordSystemMeasurements(created, measurements.measurements);
         return {
           schema: SYSTEM_TELEMETRY_SCHEMA,
           at: clock(),
@@ -330,7 +330,7 @@ export function openSystemTelemetry({ env = process.env, scope = { actor: 'local
     }
     const observability = openObservability(path, { mode: 'offline-rehearsal', scope, clock });
     try {
-      const result = recordSystemMeasurements(observability, measurements.measurements);
+      const result = await recordSystemMeasurements(observability, measurements.measurements);
       return {
         schema: SYSTEM_TELEMETRY_SCHEMA,
         at: clock(),

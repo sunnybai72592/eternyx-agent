@@ -1413,7 +1413,7 @@ export async function acceptLocalRelease(){
      // safe to point at a real instance: the plan is complete, and the
      // boundaries are refused rather than crossed.
      const plan=migrationPlan('rehearsal');
-      assert.equal(plan.migrations.length,14);
+      assert.equal(plan.migrations.length,15);
      assert.ok(plan.verify.includes('db/hosted-tenant-acceptance.sql'));
      assert.ok(plan.verify.includes('db/hosted-lease-acceptance.sql'));
      assert.ok(plan.verify.includes('db/supervised-acceptance.sql'));
@@ -3353,7 +3353,7 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      assert.equal(report.measurements.find(m=>m.sloId==='mission.success-rate').value,1);
      const obs=openObservability(opath,{mode:'offline-rehearsal',scope:tscope});
      try{
-      const recorded=recordSystemMeasurements(obs,report.measurements);
+      const recorded=await recordSystemMeasurements(obs,report.measurements);
       assert.equal(recorded.recorded.length,SLOS.length);
       assert.equal(recorded.unmeasured.length,0);
       for(const slo of SLOS)assert.equal(obs.budget(slo.id).state,'within-objective');

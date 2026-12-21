@@ -19,7 +19,8 @@ const sources=Object.freeze([
   {file:'20260106001100_agent_lifecycle.sql',source:'db/hosted-lifecycle-candidate.sql',schema:'eternyx_agent_lifecycle'},
  {file:'20260106001200_agent_supervision.sql',source:'db/hosted-supervision-candidate.sql',schema:'eternyx_agent_supervision'},
  {file:'20260106001300_hosted_failure_trace.sql',source:'db/hosted-failure-trace-candidate.sql',schema:'eternyx_agent_trace'},
- {file:'20260106001400_hosted_watch_state.sql',source:'db/hosted-watch-state-candidate.sql',schema:'eternyx_agent_watch'}
+ {file:'20260106001400_hosted_watch_state.sql',source:'db/hosted-watch-state-candidate.sql',schema:'eternyx_agent_watch'},
+ {file:'20260106001500_hosted_observability.sql',source:'db/hosted-observability-candidate.sql',schema:'eternyx_agent_observability'}
 ]);
 export function migrationDirectory(){return join(root,'supabase','migrations');}
 export function rollbackDirectory(){return join(root,'supabase','rollback');}
