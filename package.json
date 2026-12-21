@@ -15,6 +15,7 @@
     "hosted:model:drill": "node src/hosted-model-cli.mjs",
     "hosted:model:drill:live": "node src/hosted-model-cli.mjs --live",
     "secrets:drill": "node src/secrets-and-transport-cli.mjs",
+    "observability:drill": "node src/observability-drill-cli.mjs",
     "channel:probe": "node src/channel-delivery-cli.mjs --live",
     "audit:probe": "node src/audit-sink-cli.mjs --live",
     "partition:drill": "node src/network-partition-cli.mjs",

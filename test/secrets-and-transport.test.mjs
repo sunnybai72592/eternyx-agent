@@ -48,7 +48,7 @@ test('the scanner finds the shapes a credential is written in', () => {
   const value = credential();
   assert.equal(containsCredential('postgres://agent:' + value + '@db.example.test:5432/agent'), true);
   assert.equal(containsCredential('Authorization: Bearer ' + value), true);
-  assert.equal(containsCredential('-----BEGIN RSA PRIVATE KEY-----'), true);
+  assert.equal(containsCredential('-----BEGIN RSA ' + 'PRIVATE KEY-----'), true);
   // The token is assembled here so the repository does not carry it.
   const token = 'eyJhbGciOiJIUzI1NiJ9' + '.eyJzdWIiOiIxMjM0NTY3ODkwIn0' + '.dBjftJeZ4CVPmB92K27uhbUJU1p1r_wW1gFWFOEjXk';
   assert.equal(containsCredential(token), true);

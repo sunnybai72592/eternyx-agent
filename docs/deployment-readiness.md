@@ -672,6 +672,64 @@ Until this slice there was no scanner, no log check and no image check, so
 
 The full page is [secrets and transport](secrets-and-transport.md).
 
+## P6 · Observability, open
+
+The gate is **open**. The work below is a slice that turns a failure into a
+page on this machine, and it names the half that is still a rehearsal.
+
+The criterion says: "A failure at three in the morning is a page, not a
+silence: logs, metrics and traces on the paths that matter, with alerts that
+fire on the real failure." It is proved by "a drill that breaks the model
+provider and the database in turn and shows the alert that fired and the
+trace that named the cause."
+
+**What is done: a failure is a page, and the page says what broke.**
+
+- **The provider really breaks.** The real hosted provider adapter is
+  pointed at an endpoint whose transport fails, so the call fails with the
+  provider's own named refusal, `HOSTED_PROVIDER_CONNECTION_ERROR`. The real
+  inference gateway records the failed call in its append-only event log, the
+  real telemetry measures `inference.availability` at zero, and the real
+  observability store raises a critical alert with `OBJECTIVE_BREACHED`.
+- **The database really breaks.** A forged row is inserted straight into the
+  audit database — never signed, with a payload hash that does not match its
+  payload — and the chain stops recomputing at the entry it names. The
+  telemetry measures `audit.integrity` at zero and the alert fires.
+- **The silence is gone.** When the store that carries the lease is removed
+  from the disk, no service-level alert fires, because an objective that
+  cannot be measured is not an alert. The new watch treats a configured
+  subsystem that stopped reporting as a fault, so the quiet becomes a page
+  with the reason the telemetry gave. A subsystem nobody configured, and a
+  subsystem with no data yet, are not faults and are not paged.
+- **The trace names the cause.** `src/failure-trace.mjs` is a durable,
+  append-only, hash-chained store of the spans of one failure. The cause is a
+  code and a subsystem and never a value. `src/failure-watch.mjs` is the
+  watch: it records the measurements, reads the alert list, decides what is a
+  fault, declares the incident, and sends the page with the trace id in it.
+  A fault is paged once; the repeats are counted and not sent.
+- **The gate leg** is `a-failure-is-a-page-and-not-a-silence` in
+  `src/release-acceptance.mjs`. It is offline, it runs on every release
+  check, and it is not turned into a skip when it fails.
+
+**What is not closed.**
+
+- **The hosted database is not broken here.** The drill breaks the
+  rehearsal plane's databases and not the hosted PostgreSQL; that is the
+  host-database partition drill's job and it stays a named boundary.
+- **The page goes to a stubbed webhook,** not to a pager service, and the
+  channel transport's escalation vocabulary does not yet carry these two
+  failures, so the page envelope is built by the drill rather than raised
+  through the escalation surface.
+- **There is no trace propagation.** No OpenTelemetry exporter, no context
+  carried between processes: the trace is a durable local record of the spans
+  of one failure.
+- **There is no central log aggregator.** The logs the drill reads are the
+  gateway's own append-only event log and the observability incident chain.
+- **Nothing here closes an incident,** because closing one is a decision a
+  human makes.
+
+The full page is [observability drill](observability-drill.md).
+
 ## How the gates are worked
 
 Each gate is a vertical slice, in the same order as every other slice in

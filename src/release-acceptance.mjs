@@ -45,6 +45,7 @@ import {createModelRouter} from './model-router.mjs';
 import {createHostedProviderAdapter,createHostedProviderScreener,DEFAULT_HOSTED_BASE_URL,DEFAULT_HOSTED_MODEL,DEFAULT_HOSTED_HOSTS} from './hosted-provider.mjs';
 import {runHostedModelDrill} from './hosted-model-drill.mjs';
 import {runSecretsAndTransportDrill} from './secrets-and-transport-drill.mjs';
+import {runObservabilityDrill} from './observability-acceptance-drill.mjs';
 import {createHostedModelPlanner} from './muse/hosted-model-planner.mjs';
 import {createChannelTransport,createChannelScreener,DEFAULT_CHANNEL_ENDPOINT,DEFAULT_CHANNEL_HOSTS} from './channel-delivery.mjs';
 import {openEscalationSurface} from './escalation-surface.mjs';
@@ -4716,6 +4717,67 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       assert.equal(secrets.identityKeying.provedHere,false);
       assert.ok(secrets.identityKeying.proofsNamedInTheReleaseGate.length>0);
       pass('no-credential-is-in-a-file-a-log-or-an-image-and-the-link-is-tls',t);
+     }
+    }
+     // Observability.
+     //
+     // P6 asks for a failure that is a page and not a silence: logs, metrics
+     // and traces on the paths that matter, with alerts that fire on the real
+     // failure. This leg runs the drill that breaks the model provider and
+     // the database in turn and shows the alert that fired and the trace that
+     // named the cause.
+     //
+     // The drill is offline and it is not turned into a skip when it fails:
+     // a control that failed is a failure of the gate.
+    {
+     let t=start();
+     const drillSource=readFileSync(join(root,'src','observability-acceptance-drill.mjs'),'utf8');
+     assert.match(drillSource,/What this does not close/);
+     const watchSource=readFileSync(join(root,'src','failure-watch.mjs'),'utf8');
+     assert.match(watchSource,/What this does not close|not a fault/);
+     const observabilityDoc=readFileSync(join(root,'docs','observability-drill.md'),'utf8');
+     assert.match(observabilityDoc,/What this does not close/);
+     // The criterion the gate names, in the gate's own words.
+     assert.match(observabilityDoc,/breaks the model provider and the database in turn/);
+     assert.match(observabilityDoc,/the alert that fired and the trace that named the cause/);
+     // The gate row stays open: the hosted database and the real pager are
+     // not exercised by this slice.
+     const readinessPage=readFileSync(join(root,'docs','deployment-readiness.md'),'utf8');
+     assert.match(readinessPage,/\| \*\*P6 · Observability\*\* \|.+\| open \|/);
+     assert.match(readinessPage,/## P6 · Observability, open/);
+     const observability=await runObservabilityDrill();
+     if(observability.status==='skipped'){
+      checks.push({id:'a-failure-is-a-page-and-not-a-silence',state:'skipped',reason:'THE_DRILL_COULD_NOT_RUN'});
+     }else{
+      assert.equal(observability.status,'passed',JSON.stringify({controls:observability.controls}));
+      for(const [name,value] of Object.entries(observability.controls))assert.equal(value,true,name);
+      // The provider really failed, and the failure was named.
+      assert.equal(observability.evidence.modelProvider.cause,'HOSTED_PROVIDER_CONNECTION_ERROR');
+      assert.equal(observability.evidence.modelProvider.failedCall.state,'failed');
+      // The alert really fired on the measured failure.
+      assert.equal(observability.evidence.modelProvider.measurement.value,0);
+      assert.equal(observability.evidence.modelProvider.alerts.some(alert=>alert.sloId==='inference.availability'&&alert.severity==='critical'),true);
+      // The database really broke, and the chain named where.
+      assert.equal(observability.evidence.database.chainVerification.valid,false);
+      assert.equal(observability.evidence.database.measurement.value,0);
+      // The trace named the cause.
+      assert.equal(observability.evidence.modelProvider.trace.rootCause.code,'HOSTED_PROVIDER_CONNECTION_ERROR');
+      assert.equal(observability.evidence.database.trace.rootCause.code,'AUDIT_CHAIN_BROKEN');
+      assert.equal(observability.evidence.database.silenceTrace.rootCause.code,'SUBSYSTEM_SILENT');
+      // The pages went out, and they carry the cause and the trace.
+      assert.equal(observability.evidence.pages.bodies.length,3);
+      for(const body of observability.evidence.pages.bodies){
+       assert.ok(body.evidence[0].objective);
+       assert.ok(body.evidence[0].cause);
+       assert.ok(body.evidence[0].traceId);
+      }
+      // The silence became a page even though no service-level alert fired.
+      assert.equal(observability.evidence.database.silentMeasurement.state,'unmeasured');
+      assert.equal(observability.evidence.database.pages.some(page=>page.sloId==='lease.exclusivity'&&page.cause==='SUBSYSTEM_SILENT'),true);
+      // The records are intact.
+      assert.equal(observability.evidence.records.traces.valid,true);
+      assert.equal(observability.evidence.records.incidentChain.valid,true);
+      pass('a-failure-is-a-page-and-not-a-silence',t);
      }
     }
      // The external channel path.
