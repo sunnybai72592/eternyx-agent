@@ -113,16 +113,16 @@ All under `verification/2026-12-21-p6-stage-a/evidence/`:
 | `verification-b.json` | Full Verification B report: checks, per-case transport results, recorder counts, body hash, idempotency key |
 | `recorder-requests.json` | Every request the recorder served: method, path, headers, body length, body |
 | `recorder.crt`, `recorder-ca.crt` | The recorder's certificate and the CA that issued it |
-| `recorder-ca.srl`, `recorder.ext` | OpenSSL by-products of the run: the CA serial number and the SAN extension file. No key material, no secret |
+| `recorder-ca.srl`, `recorder.ext` | OpenSSL by-products of the run, retained as raw evidence. `recorder-ca.srl` is the serial of the **issued** recorder certificate, recorded by OpenSSL in the CA's serial file (`259A8E38…`, matching `recorder.crt`); it is not the CA's own serial, which is `026CE858…`. `recorder.ext` is the subjectAltName extension file. Neither holds key material and neither holds a secret |
 | `recorder-keys-destroyed.txt` | Record that the recorder's private keys were removed at the end of the run |
 
-The harness scripts themselves are in `verification/2026-12-21-p6-stage-a/`. They are new files under a new directory; no existing file was modified. The whole directory was added as a single commit (`875f1a7`) containing only these thirteen files — nothing under `src/`, `test/`, `db/`, `supabase/`, `scripts/`, `docs/` or `package.json` was touched. The working tree was clean at the end of the audit.
+The harness scripts themselves are in `verification/2026-12-21-p6-stage-a/`. They are new files under a new directory; no existing file was modified. The whole directory was added as a single commit (`875f1a7`) containing only these thirteen files — nothing under `src/`, `test/`, `db/`, `supabase/`, `scripts/`, `docs/` or `package.json` was touched. This report was subsequently amended by the audit and by the wording corrections that audit called for; the amendments through `35bd794` are committed, and the last wording pass is an uncommitted edit to this file alone. The working tree was clean at `35bd794`.
 
-The two OpenSSL by-products `recorder-ca.srl` (CA serial number) and `recorder.ext` (the SAN extension file) are retained as part of the run's raw evidence. They contain no secret and no key material.
+The two OpenSSL by-products `recorder-ca.srl` and `recorder.ext` are retained as part of the run's raw evidence and are indexed in the table above. They contain no secret and no key material.
 
 **Redaction:** no secret appears in any evidence file. Connection strings are printed only as `host:port/database` via `redactPostgresUrl()`. The password is never printed, never written to a file and never passed on a command line. No `SUPABASE_*` value was read. The only credential material ever written to disk was the recorder's ephemeral TLS key, which was deleted at the end of the run and never left the sandbox.
 
-One identifier is disclosed and is recorded here so it is not a surprise: the server's own rejection message in `verification-a.json` names the database role (`password authentication failed for user 'neondb_owner'`). That is a role name carried by PostgreSQL's error string, not a credential; it is an account identifier, not a secret, and it was not read out of `.env`.
+One identifier is disclosed and is recorded here so it is not a surprise: the server's own rejection message in `verification-a.json` names the database role (`password authentication failed for user 'neondb_owner'`). That is a role name carried by PostgreSQL's error string, not a credential; it is an account identifier, not a secret. It entered the evidence through the server's rejection message rather than being copied out of `.env`, although the harness did read `DATABASE_URL` from `.env`, whose user portion carries the same role name.
 
 ---
 
@@ -156,7 +156,7 @@ Verification A proves the rehearsal database path — TLS, SCRAM, named failure 
 
 ## 8. Evidence-integrity audit
 
-A read-only audit of this report was performed after the Stage A run. Nothing was modified, regenerated, committed, pushed or deployed by the audit, and no release gate was changed.
+A read-only audit of this report was performed after the Stage A run. Nothing was modified, regenerated, committed, pushed or deployed **by the audit itself**, and no release gate was changed by it. The wording corrections listed at the end of this section were made in separate follow-up editing steps — the first batch was committed as `35bd794`, and the last batch is an uncommitted edit to this file alone. The audit was and remained read-only, and no evidence file was regenerated or altered at any point.
 
 | Audit item | Result |
 |---|---|
@@ -174,12 +174,17 @@ Independently re-derived during the audit, from the raw evidence rather than fro
 - The body SHA-256 in §3 (`0f5e548c…29c8a`, 303 bytes) and the recorded `Idempotency-Key` (`a233d15b…d4a`) reproduce exactly; the key re-derives from `deriveDeliveryKey({escalationId, bodyHash: sha256(sinkBody)})` against the bytes the sink received.
 - The recorder path counts `{ok: 3, error: 1, slow: 1}` match both the request log and `verification-b.json`; the two `ok` requests carrying `debb2ebe…` are byte-identical, confirming key stability across repeats.
 - The ephemeral port `38621` agrees across `recorder-endpoint.txt`, `verification-b.json` and the `Host` header of all five recorded requests.
-- `npm test` reproduces 3118 pass / 0 fail / 16 skipped. `npm run secrets:drill` re-run over the now-tracked evidence returns `status: passed` with `findings: []` across 1236 tracked files. `npm run accept:release-local` still reports `productionReady: false`.
-- Every value in `.env` was checked programmatically against every file under `verification/`: zero occurrences of the rehearsal password, the canonical Supabase URLs, the publishable key or `GH_TOKEN`. No `PRIVATE KEY` marker and no connection string appears anywhere in the tree, and no `.key` file exists.
+- `npm test` reproduces 3118 pass / 0 fail / 16 skipped. `npm run secrets:drill` re-run over the now-tracked evidence returns `status: passed` with `findings: []` — 1236 tracked files, of which 1223 were scanned and 13 skipped as binary. `npm run accept:release-local` still reports `productionReady: false`.
+- Every value in `.env` was checked programmatically against every file under `verification/`: zero occurrences of the rehearsal password, the canonical Supabase URLs, the publishable key or `GH_TOKEN`. Within `verification/` there is no `PRIVATE KEY` marker, no connection string and no `.key` file. (Outside it, the wider repository does contain `postgresql://` strings and the literal `PRIVATE KEY` marker — in the scanner's own rule pattern and in test fixtures — so the statement is scoped to the Stage A evidence directory and not to the tree as a whole.)
 
-Two corrections were made to this report by the audit, both documentation-level and neither touching evidence:
+Corrections made to this report after the audit, all documentation-level and none touching evidence:
 
 1. The headline classification read `STAGE A PARTIALLY VERIFIED`, which folded Stage B gaps into a Stage A verdict. Both limbs have every required check verified, so the Stage A classification is `STAGE A VERIFIED` and P6 is stated separately as **OPEN**.
-2. §5 described the working tree as untracked and omitted two OpenSSL by-products from the evidence index. The tree state and the index are now stated as they are.
+2. §5 described the working tree as untracked and omitted two OpenSSL by-products from the evidence index. The tree state is now anchored to a named commit, and the index lists both by-products.
+3. §5 and §8 mislabelled `recorder-ca.srl` as the CA's serial number. It is the serial of the **issued** recorder certificate; the wording now says so and gives the CA's own serial for contrast.
+4. §8 claimed the absence of a `PRIVATE KEY` marker and of connection strings "anywhere in the tree", which is true only of `verification/` and not of the wider repository. The claim is now scoped to the evidence directory and the wider tree's fixtures are named.
+5. §8 reported the scanner's file counts without distinguishing tracked from scanned files. It now reads 1236 tracked, 1223 scanned, 13 skipped as binary.
+6. §5 stated the role name "was not read out of `.env`", which was true of how it entered the evidence but not of the harness's own reading. The wording now distinguishes the two.
+7. §8 contradicted itself: it claimed the audit modified nothing and that the audit made the corrections. The audit was read-only; the corrections were a separate follow-up step.
 
-One disclosure is recorded rather than removed, because removing it would alter evidence: the PostgreSQL error string in `verification-a.json` names the database role. It is an identifier, not a credential, and it originated in the server's rejection message rather than from `.env`.
+One disclosure is recorded rather than removed, because removing it would alter evidence: the PostgreSQL error string in `verification-a.json` names the database role. It is an identifier, not a credential, and it entered the evidence through the server's rejection message rather than by being copied out of `.env`.
