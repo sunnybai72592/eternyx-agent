@@ -1,0 +1,168 @@
+{
+  "schema": "eternyx-p6-stage-a-verification-b-v1",
+  "at": "2026-12-21T16:31:03.437Z",
+  "endpoint": "https://127.0.0.1:38621",
+  "recorder": {
+    "kind": "local-https-recorder",
+    "boundTo": "127.0.0.1",
+    "port": 38621,
+    "egress": "none — loopback only; the recorder forwards nothing and reaches no third party",
+    "trustAnchor": "a CA generated for this run, in evidence/recorder-ca.crt, loaded with NODE_EXTRA_CA_CERTS",
+    "requestCount": 5,
+    "modesUsed": [
+      "ok (200)",
+      "error (500)",
+      "slow (timeout)"
+    ]
+  },
+  "checks": {
+    "okDelivered": true,
+    "error500Handled": true,
+    "error500AttemptedOnce": true,
+    "timeoutHandled": true,
+    "timeoutUncertain": true,
+    "timeoutAttemptedOnce": true,
+    "noAutomaticRetry": true,
+    "keyIsDerived": true,
+    "recorderSawTheRequest": true,
+    "sinkBodyIntegrityHolds": true,
+    "idempotencyKeyPresent": true,
+    "noRetryOn500": true,
+    "noRetryOnTimeout": true
+  },
+  "observations": {
+    "cases": {
+      "ok": {
+        "result": {
+          "ok": true,
+          "at": 1797870658340,
+          "contacted": true,
+          "status": 200
+        },
+        "status": {
+          "schema": "eternyx-channel-delivery-v1",
+          "name": "stage-a--recorder-ok",
+          "endpoint": "https://127.0.0.1:38621/recorder/ok",
+          "attempts": 1,
+          "contacted": 1,
+          "delivered": 1,
+          "failed": 0,
+          "expired": 0,
+          "withheld": 0,
+          "lastStatus": 200,
+          "lastReason": null,
+          "expiresAt": null
+        },
+        "expectedKey": null,
+        "schema": "eternyx-channel-delivery-v1"
+      },
+      "error": {
+        "result": {
+          "ok": false,
+          "at": 1797870658351,
+          "contacted": true,
+          "status": 500,
+          "reason": "CHANNEL_HTTP_500"
+        },
+        "status": {
+          "schema": "eternyx-channel-delivery-v1",
+          "name": "stage-a--recorder-error",
+          "endpoint": "https://127.0.0.1:38621/recorder/error",
+          "attempts": 1,
+          "contacted": 1,
+          "delivered": 0,
+          "failed": 1,
+          "expired": 0,
+          "withheld": 0,
+          "lastStatus": 500,
+          "lastReason": "CHANNEL_HTTP_500",
+          "expiresAt": null
+        }
+      },
+      "timeout": {
+        "result": {
+          "ok": false,
+          "at": 1797870663353,
+          "contacted": true,
+          "reason": "CHANNEL_TIMEOUT",
+          "uncertain": true
+        },
+        "status": {
+          "schema": "eternyx-channel-delivery-v1",
+          "name": "stage-a--recorder-slow",
+          "endpoint": "https://127.0.0.1:38621/recorder/slow",
+          "attempts": 1,
+          "contacted": 0,
+          "delivered": 0,
+          "failed": 1,
+          "expired": 0,
+          "withheld": 0,
+          "lastStatus": null,
+          "lastReason": "CHANNEL_TIMEOUT",
+          "expiresAt": null
+        }
+      },
+      "idempotency": {
+        "status": {
+          "schema": "eternyx-channel-delivery-v1",
+          "name": "stage-a--recorder-ok",
+          "endpoint": "https://127.0.0.1:38621/recorder/ok",
+          "attempts": 2,
+          "contacted": 2,
+          "delivered": 2,
+          "failed": 0,
+          "expired": 0,
+          "withheld": 0,
+          "lastStatus": 200,
+          "lastReason": null,
+          "expiresAt": null
+        }
+      },
+      "keyDerivation": {
+        "keyLength": 64,
+        "deterministic": true,
+        "differsByEscalation": true,
+        "differsByBody": true
+      }
+    },
+    "recorderCounts": {
+      "/recorder/ok": 3,
+      "/recorder/error": 1,
+      "/recorder/slow": 1
+    },
+    "requestPaths": [
+      "/recorder/ok",
+      "/recorder/error",
+      "/recorder/slow",
+      "/recorder/ok",
+      "/recorder/ok"
+    ],
+    "okRequest": {
+      "method": "POST",
+      "contentType": "application/json",
+      "bodyLength": 303,
+      "bodySha256": "0f5e548c51570fd9b93630e2f7853e21a3dc84ce59aa191ae992517f17029c8a",
+      "idempotencyKey": "a233d15b42b414f1b4a207e325623dfc90d3d2bf0e1165a6d5c8f0525cbc9d4a",
+      "authorizationHeaderPresent": false
+    },
+    "idempotencyKeys": [
+      {
+        "path": "/recorder/ok",
+        "key": "a233d15b42b414f1b4a207e325623dfc90d3d2bf0e1165a6d5c8f0525cbc9d4a",
+        "bodySha256": "0f5e548c51570fd9b93630e2f7853e21a3dc84ce59aa191ae992517f17029c8a"
+      },
+      {
+        "path": "/recorder/ok",
+        "key": "debb2ebee418327a1f1cdc37f754010bd46604258d540d90e0b0db9572355693",
+        "bodySha256": "27b3488a093c9e69750e23151fe216583d69a4d8c4db90c9f421330f2c1f48f1"
+      },
+      {
+        "path": "/recorder/ok",
+        "key": "debb2ebee418327a1f1cdc37f754010bd46604258d540d90e0b0db9572355693",
+        "bodySha256": "27b3488a093c9e69750e23151fe216583d69a4d8c4db90c9f421330f2c1f48f1"
+      }
+    ],
+    "keyMatchesBody": true,
+    "bodyParsesAsSchema": true
+  }
+}

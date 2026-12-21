@@ -1,0 +1,113 @@
+{
+  "schema": "eternyx-p6-stage-a-verification-a-v1",
+  "at": "2026-12-21T16:26:49.345Z",
+  "target": "rehearsal",
+  "checks": {
+    "connected": true,
+    "readOnlyQuerySucceeded": true,
+    "tlsVerified": true,
+    "peerCertificateAuthorized": true,
+    "scramSha256Negotiated": true,
+    "serverIdentified": true,
+    "badPasswordRejected": true,
+    "wrongPortRejected": true,
+    "unreachableHostRejected": true,
+    "connectTimeoutNamed": true,
+    "hostnameValidationEnforced": true,
+    "outageAndRecoveryProven": true
+  },
+  "observations": {
+    "endpoint": "ep-fancy-frost-avouy2wn.c-11.us-east-1.aws.neon.tech:5432/neondb",
+    "identification": {
+      "kind": "other",
+      "host": "ep-fancy-frost-avouy2wn.c-11.us-east-1.aws.neon.tech",
+      "projectRef": null,
+      "pooled": false
+    },
+    "trustAnchor": "/etc/ssl/certs/ca-certificates.crt",
+    "transport": {
+      "sslmode": "verify-full",
+      "verified": true,
+      "sslrootcert": "/etc/ssl/certs/ca-certificates.crt"
+    },
+    "database": "neondb",
+    "tls": {
+      "negotiatedProtocol": "TLSv1.3",
+      "socketEncrypted": true,
+      "authorized": true,
+      "backendSsl": false,
+      "backendVersion": null,
+      "backendCipher": null
+    },
+    "peerCertificate": {
+      "subject": "*.c-11.us-east-1.aws.neon.tech",
+      "issuer": "YE2",
+      "validTo": "Mar  9 22:26:02 2027 GMT",
+      "authorized": true,
+      "authorizationError": null,
+      "verificationError": null
+    },
+    "authMechanism": {
+      "mechanisms": [
+        "SCRAM-SHA-256-PLUS",
+        "SCRAM-SHA-256"
+      ]
+    },
+    "hbaRulesError": "42501",
+    "server": {
+      "version": "PostgreSQL 17.12 (2db63eac) on aarch64-unknown-linux-gnu",
+      "database": "neondb",
+      "user": "<set>"
+    },
+    "namedFailures": {
+      "badPassword": {
+        "code": "28P01",
+        "error": "password authentication failed for user 'neondb_owner'"
+      },
+      "wrongPort": {
+        "code": null,
+        "error": "CONNECTION_TIMEOUT"
+      },
+      "unreachableHost": {
+        "code": "ENOTFOUND",
+        "error": "getaddrinfo ENOTFOUND no-such-host.invalid"
+      },
+      "connectTimeout": {
+        "code": null,
+        "error": "CONNECTION_TIMEOUT"
+      },
+      "hostnameValidation": {
+        "code": "ERR_TLS_CERT_ALTNAME_INVALID",
+        "error": "Hostname/IP does not match certificate's altnames: Host: wrong-name.invalid. is not in the cert's altnames: DNS:*.c-11.us-east-1.aws.neon.tech"
+      }
+    },
+    "partitionDrill": {
+      "schema": "eternyx-host-db-partition-v1",
+      "status": "passed",
+      "target": "rehearsal",
+      "endpoint": "ep-fancy-frost-avouy2wn.c-11.us-east-1.aws.neon.tech:5432/neondb",
+      "projectRef": null,
+      "transport": {
+        "sslmode": "verify-full",
+        "verified": true
+      },
+      "checks": {
+        "initialQuerySucceeded": true,
+        "queryFailedWhenCut": true,
+        "newConnectionRefusedWhenCut": true,
+        "recoveredAfterRestore": true,
+        "poolDiscardedBrokenConnection": true
+      },
+      "observed": {
+        "realHost": "ep-fancy-frost-avouy2wn.c-11.us-east-1.aws.neon.tech",
+        "cutError": "CONNECTION_CLOSED",
+        "restoredQueries": 2
+      },
+      "hostedVerified": true,
+      "externalActions": true,
+      "reasons": [],
+      "whatThisDoesNotClose": "What this does not close: the proxy is loopback and the cut is a destroyed socket, so this is a clean cut and not packet loss, a half-open link or a route that blackholes traffic; the network is not the real network between the deployment and the database; the drill proves one host recovers and not that a fleet does; and the release gate still reports `productionReady: false` for the one condition it cannot exercise (point-in-time recovery)."
+    }
+  },
+  "commands": []
+}

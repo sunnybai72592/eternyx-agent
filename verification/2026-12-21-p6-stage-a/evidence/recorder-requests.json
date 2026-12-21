@@ -1,0 +1,97 @@
+[
+  {
+    "at": "2026-12-21T16:30:58.334Z",
+    "method": "POST",
+    "path": "/recorder/ok",
+    "headers": {
+      "host": "127.0.0.1:38621",
+      "connection": "keep-alive",
+      "content-type": "application/json",
+      "idempotency-key": "a233d15b42b414f1b4a207e325623dfc90d3d2bf0e1165a6d5c8f0525cbc9d4a",
+      "accept": "*/*",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "user-agent": "node",
+      "accept-encoding": "br, gzip, deflate",
+      "content-length": "303"
+    },
+    "bodyLength": 303,
+    "body": "{\"schema\":\"eternyx-channel-delivery-v1\",\"escalationId\":\"esc-stage-a-ok\",\"reason\":\"stage-a-verification\",\"severity\":\"critical\",\"subject\":\"Stage A rehearsal escalation esc-stage-a-ok\",\"route\":\"stage-a-recorder\",\"raisedAt\":\"2026-12-21T00:00:00.000Z\",\"evidence\":[{\"kind\":\"stage-a\",\"detail\":\"verification\"}]}"
+  },
+  {
+    "at": "2026-12-21T16:30:58.350Z",
+    "method": "POST",
+    "path": "/recorder/error",
+    "headers": {
+      "host": "127.0.0.1:38621",
+      "connection": "keep-alive",
+      "content-type": "application/json",
+      "idempotency-key": "a26be9515be4c8b8da8752423c3579aec34b03ea38e109b23f4297c1aaf3d545",
+      "accept": "*/*",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "user-agent": "node",
+      "accept-encoding": "br, gzip, deflate",
+      "content-length": "309"
+    },
+    "bodyLength": 309,
+    "body": "{\"schema\":\"eternyx-channel-delivery-v1\",\"escalationId\":\"esc-stage-a-error\",\"reason\":\"stage-a-verification\",\"severity\":\"critical\",\"subject\":\"Stage A rehearsal escalation esc-stage-a-error\",\"route\":\"stage-a-recorder\",\"raisedAt\":\"2026-12-21T00:00:00.000Z\",\"evidence\":[{\"kind\":\"stage-a\",\"detail\":\"verification\"}]}"
+  },
+  {
+    "at": "2026-12-21T16:30:58.352Z",
+    "method": "POST",
+    "path": "/recorder/slow",
+    "headers": {
+      "host": "127.0.0.1:38621",
+      "connection": "keep-alive",
+      "content-type": "application/json",
+      "idempotency-key": "d79981ea23cf81ef53cc1ab3f70e94cc2de9172c96c6143a4f681eddb4c0dd85",
+      "accept": "*/*",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "user-agent": "node",
+      "accept-encoding": "br, gzip, deflate",
+      "content-length": "313"
+    },
+    "bodyLength": 313,
+    "body": "{\"schema\":\"eternyx-channel-delivery-v1\",\"escalationId\":\"esc-stage-a-timeout\",\"reason\":\"stage-a-verification\",\"severity\":\"critical\",\"subject\":\"Stage A rehearsal escalation esc-stage-a-timeout\",\"route\":\"stage-a-recorder\",\"raisedAt\":\"2026-12-21T00:00:00.000Z\",\"evidence\":[{\"kind\":\"stage-a\",\"detail\":\"verification\"}]}"
+  },
+  {
+    "at": "2026-12-21T16:31:03.359Z",
+    "method": "POST",
+    "path": "/recorder/ok",
+    "headers": {
+      "host": "127.0.0.1:38621",
+      "connection": "keep-alive",
+      "content-type": "application/json",
+      "idempotency-key": "debb2ebee418327a1f1cdc37f754010bd46604258d540d90e0b0db9572355693",
+      "accept": "*/*",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "user-agent": "node",
+      "accept-encoding": "br, gzip, deflate",
+      "content-length": "305"
+    },
+    "bodyLength": 305,
+    "body": "{\"schema\":\"eternyx-channel-delivery-v1\",\"escalationId\":\"esc-stage-a-key\",\"reason\":\"stage-a-verification\",\"severity\":\"critical\",\"subject\":\"Stage A rehearsal escalation esc-stage-a-key\",\"route\":\"stage-a-recorder\",\"raisedAt\":\"2026-12-21T00:00:00.000Z\",\"evidence\":[{\"kind\":\"stage-a\",\"detail\":\"verification\"}]}"
+  },
+  {
+    "at": "2026-12-21T16:31:03.365Z",
+    "method": "POST",
+    "path": "/recorder/ok",
+    "headers": {
+      "host": "127.0.0.1:38621",
+      "connection": "keep-alive",
+      "content-type": "application/json",
+      "idempotency-key": "debb2ebee418327a1f1cdc37f754010bd46604258d540d90e0b0db9572355693",
+      "accept": "*/*",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "user-agent": "node",
+      "accept-encoding": "br, gzip, deflate",
+      "content-length": "305"
+    },
+    "bodyLength": 305,
+    "body": "{\"schema\":\"eternyx-channel-delivery-v1\",\"escalationId\":\"esc-stage-a-key\",\"reason\":\"stage-a-verification\",\"severity\":\"critical\",\"subject\":\"Stage A rehearsal escalation esc-stage-a-key\",\"route\":\"stage-a-recorder\",\"raisedAt\":\"2026-12-21T00:00:00.000Z\",\"evidence\":[{\"kind\":\"stage-a\",\"detail\":\"verification\"}]}"
+  }
+]
