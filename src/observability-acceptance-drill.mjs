@@ -32,15 +32,13 @@
 //
 // What this does not close: this drill runs on one machine against stores
 // it created itself. The hosted PostgreSQL is not broken here — that is the
-// host-database partition drill's job and it is named as a boundary. The
-// page goes to a stubbed webhook, not to a pager service, and the channel
-// transport's own vocabulary of escalation reasons does not yet carry these
-// two failures, so the page envelope is built here rather than raised
-// through the escalation surface. There is no OpenTelemetry exporter and no
-// trace propagation between processes: the trace is a durable local record
-// of the spans of one failure. And a watch that pages a fault once is not a
-// watch that recovers: nothing here closes the incident, because closing it
-// is a decision a human makes.
+// host-database partition drill's job and it is named as a boundary. The page
+// goes to a stubbed webhook, not to a pager service, and the escalation
+// surface that carries it is a local file, not the hosted queue. There is no
+// OpenTelemetry exporter and no trace propagation between processes: the
+// trace is a durable local record of the spans of one failure. And a watch
+// that pages a fault once is not a watch that recovers: nothing here closes
+// the incident, because closing it is a decision a human makes.
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -55,6 +53,7 @@ import { openFailureTrace } from './failure-trace.mjs';
 import { createFailureWatch } from './failure-watch.mjs';
 import { createHostedProviderAdapter, createHostedProviderScreener } from './hosted-provider.mjs';
 import { createChannelTransport, createChannelScreener } from './channel-delivery.mjs';
+import { openEscalationPage } from './failure-watch-escalation.mjs';
 
 export const OBSERVABILITY_DRILL_SCHEMA = 'eternyx-observability-drill-v1';
 
@@ -79,25 +78,13 @@ function makeClock() {
 
 // The page.
 //
-// The body is what an operator reads at three in the morning, so it names
-// the objective, the cause, the subsystem and the trace, and it carries no
-// value of any kind: no payload, no credential, no sample of the data that
-// failed.
-function buildPageBody({ incident, sloId, kind, cause, traceId, measurement, at }) {
-  return {
-    raisedAt: at,
-    evidence: [{
-      objective: sloId,
-      kind,
-      cause: cause.code,
-      subsystem: cause.subsystem ?? null,
-      detail: cause.detail ?? null,
-      value: measurement?.value ?? null,
-      target: measurement?.target ?? null,
-      traceId
-    }]
-  };
-}
+// It is not a webhook call. The page is raised on the real escalation
+// surface, which owns the queue, the dedupe, the attempt budget, the chain
+// and the screening of the evidence, and the real channel transport carries
+// the body the surface built. What the operator reads at three in the
+// morning names the objective, the cause, the subsystem and the trace, and
+// it carries no value of any kind: no payload, no credential, no sample of
+// the data that failed.
 
 // The store the audit chain keeps its entries in, opened directly so a row
 // can be forged into it. The append-only triggers refuse an update and a
@@ -153,25 +140,25 @@ export async function runObservabilityDrill({ fetcher = null } = {}) {
 
   const observability = openObservability(observabilityPath, { mode: 'offline-rehearsal', scope: SCOPE, clock });
   const traces = openFailureTrace(tracePath, { mode: 'offline-rehearsal', scope: SCOPE, clock });
+  // The page goes through the escalation surface. The transport behind it
+  // reaches a stubbed webhook, so the surface is opened as an external
+  // candidate — the surface refuses to open a local rehearsal with a
+  // transport that reaches another network, and it refuses to open an
+  // external candidate without one.
+  const escalation = openEscalationPage({
+    path: join(dir, 'escalation.sqlite'),
+    mode: 'external-candidate',
+    scope: SCOPE,
+    transport: channel,
+    maxAttempts: 3,
+    backoffMs: 0,
+    clock
+  });
   const watch = createFailureWatch({
     observability,
     traces,
     clock,
-    page: async request => {
-      const body = buildPageBody({ ...request, at: clock() });
-      const delivery = await channel.deliver({
-        escalation: {
-          id: request.incident.id,
-          reason: request.kind === 'breached' ? 'SERVICE_LEVEL_BREACHED' : 'SUBSYSTEM_SILENT',
-          severity: request.severity,
-          subject: 'Objective ' + request.sloId + ' ' + request.kind,
-          route: 'observability',
-          createdAt: clock()
-        },
-        body
-      });
-      return { delivered: delivery.ok === true, status: delivery.status ?? null, reason: delivery.reason ?? null, bodyHash: sha256(JSON.stringify(body)) };
-    }
+    page: escalation.route.page
   });
 
   try {
@@ -291,7 +278,7 @@ export async function runObservabilityDrill({ fetcher = null } = {}) {
     // ------------------------------------------------------------------
     const pages = [...providerSweep.pages, ...databaseSweep.pages];
     const pageBodies = sent.map(entry => JSON.parse(entry.body));
-    const pageFor = sloId => pageBodies.find(body => body.evidence.some(item => item.objective === sloId)) ?? null;
+    const pageFor = sloId => pageBodies.find(body => body.evidence.some(item => item.content?.objective === sloId)) ?? null;
     const traceFor = traceId => traces.trace(traceId);
 
     const providerPage = pages.find(page => page.sloId === 'inference.availability') ?? null;
@@ -317,20 +304,20 @@ export async function runObservabilityDrill({ fetcher = null } = {}) {
       providerAlertFired: providerSweep.alerts.some(alert => alert.sloId === 'inference.availability' && alert.severity === 'critical' && alert.reason === 'OBJECTIVE_BREACHED'),
       providerTraceNamesTheCause: providerTrace?.rootCause?.code === 'HOSTED_PROVIDER_CONNECTION_ERROR',
       providerPageWasDelivered: providerPage?.delivered === true && providerPage.channelStatus === 200,
-      providerPageNamesTheCauseAndTheTrace: typeof providerBody?.evidence?.[0]?.cause === 'string' && providerBody.evidence[0].cause === 'HOSTED_PROVIDER_CONNECTION_ERROR' && providerBody.evidence[0].traceId === providerPage.traceId,
+      providerPageNamesTheCauseAndTheTrace: typeof providerBody?.evidence?.[0]?.content?.cause === 'string' && providerBody.evidence[0].content.cause === 'HOSTED_PROVIDER_CONNECTION_ERROR' && providerBody.evidence[0].content.traceId === providerPage.traceId,
       // The database was tampered with, and the chain says where it broke.
       databaseBreakWasDetected: chainVerification.valid === false && chainVerification.reason === 'PAYLOAD_HASH_MISMATCH',
       databaseObjectiveMeasuredAsFailure: auditMeasurement?.state === 'measured' && auditMeasurement.value === 0,
       databaseAlertFired: databaseSweep.alerts.some(alert => alert.sloId === 'audit.integrity' && alert.severity === 'critical' && alert.reason === 'OBJECTIVE_BREACHED'),
       databaseTraceNamesTheCause: auditTrace?.rootCause?.code === 'AUDIT_CHAIN_BROKEN',
       databasePageWasDelivered: auditPage?.delivered === true && auditPage.channelStatus === 200,
-      databasePageNamesTheCauseAndTheTrace: auditBody?.evidence?.[0]?.cause === 'AUDIT_CHAIN_BROKEN' && auditBody.evidence[0].traceId === auditPage.traceId,
+      databasePageNamesTheCauseAndTheTrace: auditBody?.evidence?.[0]?.content?.cause === 'AUDIT_CHAIN_BROKEN' && auditBody.evidence[0].content.traceId === auditPage.traceId,
       // The store that vanished became silence, and the silence became a page.
       vanishedStoreWentSilent: leaseMeasurement?.state === 'unmeasured' && leaseMeasurement.reason === 'the configured store is not present on disk',
       silenceRaisedNoServiceLevelAlert: databaseSweep.alerts.every(alert => alert.sloId !== 'lease.exclusivity'),
       silenceStillPaged: silencePage?.delivered === true && silencePage.cause === 'SUBSYSTEM_SILENT',
       silenceTraceNamesTheCause: silenceTrace?.rootCause?.code === 'SUBSYSTEM_SILENT',
-      silencePageNamesTheReason: silenceBody?.evidence?.[0]?.cause === 'SUBSYSTEM_SILENT' && silenceBody.evidence[0].detail === 'the configured store is not present on disk',
+      silencePageNamesTheReason: silenceBody?.evidence?.[0]?.content?.cause === 'SUBSYSTEM_SILENT' && silenceBody.evidence[0].content.detail === 'the configured store is not present on disk',
       // The watch did not page the objectives that were merely idle.
       watchDidNotPageNoise: healthySweep.pages.length === 0 && databaseSweep.pages.every(page => page.sloId !== 'lease.exclusivity' || page.cause === 'SUBSYSTEM_SILENT'),
       // The same fault is not paged twice.
@@ -338,7 +325,14 @@ export async function runObservabilityDrill({ fetcher = null } = {}) {
       // The records are intact.
       traceChainVerifies: traces.verify().valid,
       incidentChainVerifies: observability.verify().valid,
-      incidentsWereDeclared: observability.incidents().length === 3
+      incidentsWereDeclared: observability.incidents().length === 3,
+      // The pages were raised on the escalation surface, not assembled by
+      // the drill: three escalations, one per fault, each delivered, each
+      // carrying screened evidence, and the chain recomputes.
+      pagesWereRaisedThroughTheEscalationSurface: escalation.surface.list().length === 3 && escalation.surface.list().every(record => record.state === 'delivered'),
+      escalationChainVerifies: escalation.surface.verify().valid,
+      escalationEvidenceWasScreened: pageBodies.every(body => body.evidence.every(item => item.status === 'admitted' && typeof item.content?.objective === 'string')),
+      escalationSurfaceOwnsTheRoute: escalation.surface.evidence().channelContacted === true
     };
 
     const passed = Object.values(controls).every(value => value === true);
@@ -382,6 +376,11 @@ export async function runObservabilityDrill({ fetcher = null } = {}) {
             evidence: body.evidence
           }))
         },
+        escalation: {
+          chain: escalation.surface.verify(),
+          surface: escalation.surface.evidence(),
+          escalations: escalation.surface.list().map(record => ({ id: record.id, reason: record.reason, severity: record.severity, subject: record.subject, state: record.state, occurrences: record.occurrences, attempts: record.attempts, route: record.route }))
+        },
         records: {
           traces: traces.verify(),
           incidents: observability.incidents().map(incident => ({ id: incident.id, title: incident.title, severity: incident.severity, sloId: incident.slo_id, state: incident.state })),
@@ -392,16 +391,18 @@ export async function runObservabilityDrill({ fetcher = null } = {}) {
         'What this does not close: this drill runs on one machine against stores it created itself, so it breaks ' +
         'the rehearsal plane\'s databases and not the hosted PostgreSQL — that is the host-database partition ' +
         'drill\'s job and it stays a named boundary. The page is delivered to a stubbed webhook and not to a pager ' +
-        'service, and the channel transport\'s escalation vocabulary does not yet carry these two failures, so the ' +
-        'page envelope is built by the drill rather than raised through the escalation surface. There is no ' +
-        'OpenTelemetry exporter and no trace propagation between processes: the trace is a durable local record of ' +
-        'the spans of one failure. The logs that are read are the gateway\'s own append-only event log and the ' +
-        'observability incident chain, not a central log aggregator. And nothing here closes an incident, because ' +
-        'closing one is a decision a human makes.'
+        'service, and the escalation surface that carries it is a local file rather than the hosted queue. The page ' +
+        'body is raised on the escalation surface, so it carries the surface\'s own screening verdict on every piece ' +
+        'of evidence and the surface\'s own chain, but a page the surface accepted is still not proof that a human ' +
+        'read it. There is no OpenTelemetry exporter and no trace propagation between processes: the trace is a ' +
+        'durable local record of the spans of one failure. The logs that are read are the gateway\'s own append-only ' +
+        'event log and the observability incident chain, not a central log aggregator. And nothing here closes an ' +
+        'incident, because closing one is a decision a human makes.'
     };
   } finally {
     try { observability.close(); } catch { /* already closed */ }
     try { traces.close(); } catch { /* already closed */ }
+    try { escalation.close(); } catch { /* already closed */ }
     rmSync(dir, { recursive: true, force: true });
   }
 }

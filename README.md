@@ -139,6 +139,7 @@ Every subsystem has a design document under `docs/`. Start with:
 - [Hosted model plane](docs/hosted-model-provider.md) — a goal planned by a provider on another network, the plan checked by the same closed schema, the credential truth named, a cached answer refused rather than reported as a fresh call, and P4 recorded as a BLOCKED milestone with its verification snapshot and reopening criteria
 - [Secrets and transport](docs/secrets-and-transport.md) — the credential scan over the tracked files, the build context, the published artifact and the live logs, the named plaintext refusals, the foreign `Host` refusal, and the identity half of P5 named rather than claimed
 - [Observability drill](docs/observability-drill.md) — the model provider and the database broken in turn, the alert that fired, the trace that named the cause, and the silence that became a page anyway
+- [Failure watch escalation](docs/failure-watch-escalation.md) — the page raised on the real escalation surface, the evidence screened before it entered the body, and the delivery failure that is not a resolution
 - [Deployment readiness](docs/deployment-readiness.md) — the production gates, the three closed so far and the ones still open
 - [Personal Intelligence OS progress](docs/personal-intelligence-os-progress.md) — the seven-phase roadmap, its acceptance criteria and the evidence so far
 

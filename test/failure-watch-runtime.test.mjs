@@ -76,6 +76,26 @@ test('the runtime waits out its interval between sweeps and does not page a faul
   }
 });
 
+test('the runtime pages through the escalation surface when it is given one', async () => {
+  const {dir, clock, openers} = harness();
+  try {
+    const result = await runHostedFailureWatch({
+      scope,
+      clock,
+      escalation: {path: join(dir, 'escalation.sqlite'), mode: 'local-rehearsal', scope},
+      measure: async () => breached,
+      maxSweeps: 1,
+      ...openers
+    });
+    assert.equal(result.results[0].pages.length, 1);
+    assert.equal(result.results[0].pages[0].delivered, true);
+    assert.equal(result.escalation.valid, true);
+    assert.equal(result.escalation.entries > 0, true);
+  } finally {
+    rmSync(dir, {recursive: true, force: true});
+  }
+});
+
 test('the runtime refuses a missing page route and an invalid interval', async () => {
   const {dir, openers} = harness();
   try {

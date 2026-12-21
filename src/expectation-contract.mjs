@@ -146,7 +146,9 @@ const ASK_PHRASES = Object.freeze({
   MANDATE_EXPIRED: 'its mandate expired',
   LEASE_LOST: 'it lost its lease to a newer host',
   ACTION_UNCERTAIN: 'an action it took has an unknown outcome',
-  DELIVERY_FAILED: 'it could not deliver an escalation to a human'
+  DELIVERY_FAILED: 'it could not deliver an escalation to a human',
+  SERVICE_LEVEL_BREACHED: 'an objective it watches is outside its target',
+  SUBSYSTEM_SILENT: 'a subsystem it watches stopped reporting'
 });
 
 function listWords(items) {

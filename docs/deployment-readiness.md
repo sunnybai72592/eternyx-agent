@@ -803,10 +803,11 @@ trace that named the cause."
 - **The hosted database is not broken here.** The drill breaks the
   rehearsal plane's databases and not the hosted PostgreSQL; that is the
   host-database partition drill's job and it stays a named boundary.
-- **The page goes to a stubbed webhook,** not to a pager service, and the
-  channel transport's escalation vocabulary does not yet carry these two
-  failures, so the page envelope is built by the drill rather than raised
-  through the escalation surface.
+- **The page goes to a stubbed webhook,** not to a pager service. The page is
+  now raised on the real escalation surface, so the surface owns the queue,
+  the dedupe, the attempt budget, the chain and the screening of the
+  evidence, and the reason it carries is one the surface knows — but the
+  transport behind it is still a stub, and the queue is still a local file.
 - **There is no trace propagation.** No OpenTelemetry exporter, no context
   carried between processes: the trace is a durable local record of the spans
   of one failure.
@@ -827,6 +828,44 @@ trace that named the cause."
   hosted watch measures one objective and names the rest as unconfigured.
 
 The full page is [observability drill](observability-drill.md).
+
+**Fourth slice: the page is raised on the escalation surface.**
+
+- `src/failure-watch-escalation.mjs` is the route from the watch to the
+  surface. A page is not a message: it is an escalation with a reason, a
+  subject, screened evidence, an attempt budget, a hash chain and an
+  operator-only way out. The watch's two failures now have reasons the
+  surface knows — `SERVICE_LEVEL_BREACHED` for an objective outside its
+  target and `SUBSYSTEM_SILENT` for a configured subsystem that stopped
+  reporting — so the page is a promise the surface keeps rather than a body
+  it cannot classify.
+- The evidence travels as a plain object and is inspected as the exact bytes
+  it serialises to, so the screening is the same screening and the digest is
+  the digest of what was inspected. A record the guard quarantines is
+  withheld entirely: the body carries the reason and the digest and not the
+  bytes.
+- The drill no longer builds its own envelope. It raises all three of its
+  pages on the surface and the real channel transport carries the body the
+  surface built, and the drill reports the surface's own chain and evidence
+  alongside the pages.
+- `src/failure-watch-runtime.mjs` takes an `escalation` option, so the
+  hosted runtime can page through the surface instead of through a
+  caller-supplied function.
+- `npm run failure-watch:escalation` raises one page on a rehearsal surface
+  and prints the escalation, the screened evidence and the chain.
+
+**What this does not close.**
+
+- **The queue is still a local file.** The surface that carries a page is a
+  local SQLite store, not a hosted queue, and the hosted runtime has no
+  hosted escalation surface to open.
+- **The transport is still a stub.** A page the channel accepted is a message
+  a channel accepted, not a message a human read.
+- **Nothing closes a page.** The surface closes an escalation only with the
+  operator key, and no operator key is held by any automation in this
+  repository.
+
+The full page is [failure watch escalation](failure-watch-escalation.md).
 
 ## How the gates are worked
 

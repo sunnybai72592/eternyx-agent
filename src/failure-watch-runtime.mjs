@@ -3,6 +3,7 @@ import {openHostedObservability} from './hosted-observability.mjs';
 import {openHostedFailureTrace} from './hosted-failure-trace.mjs';
 import {openHostedWatchState} from './failure-watch-state.mjs';
 import {measureHostedSystem} from './hosted-telemetry.mjs';
+import {openEscalationPage} from './failure-watch-escalation.mjs';
 
 export const FAILURE_WATCH_RUNTIME_SCHEMA = 'eternyx-failure-watch-runtime-v1';
 
@@ -23,6 +24,7 @@ export async function runHostedFailureWatch({
   target = 'rehearsal',
   scope,
   page,
+  escalation = null,
   measure = null,
   intervalMs = 60000,
   maxSweeps = 1,
@@ -32,7 +34,7 @@ export async function runHostedFailureWatch({
   openTraces = openHostedFailureTrace,
   openState = openHostedWatchState
 } = {}) {
-  if (typeof page !== 'function') deny('INVALID_PAGE_FUNCTION');
+  if (typeof page !== 'function' && escalation === null) deny('INVALID_PAGE_FUNCTION');
   if (!Number.isSafeInteger(intervalMs) || intervalMs < 1 || intervalMs > 86400000) deny('INVALID_RUNTIME_INTERVAL');
   if (!Number.isSafeInteger(maxSweeps) || maxSweeps < 1 || maxSweeps > 1000000) deny('INVALID_RUNTIME_SWEEPS');
 
@@ -41,14 +43,39 @@ export async function runHostedFailureWatch({
   const state = await openState({databaseUrl, target, scope});
   const client = observability.client ?? null;
 
+  // The page route.
+  //
+  // A route is either supplied by the caller or opened here on the real
+  // escalation surface, which owns the queue, the dedupe, the attempt
+  // budget, the chain and the screening of the evidence. The surface's
+  // queue is a local file; a hosted queue is a named boundary.
+  let surface = null;
+  let route = page;
+  if (escalation !== null) {
+    surface = openEscalationPage({
+      path: escalation.path,
+      mode: escalation.mode ?? 'local-rehearsal',
+      scope: escalation.scope ?? scope,
+      transport: escalation.transport ?? null,
+      operatorKey: escalation.operatorKey ?? null,
+      identity: escalation.identity ?? null,
+      maxAttempts: escalation.maxAttempts ?? 5,
+      backoffMs: escalation.backoffMs ?? 60000,
+      clock,
+      mandateId: escalation.mandateId ?? 'failure-watch'
+    });
+    route = surface.route.page;
+  }
+
   const source = measure ?? (async () => {
     if (!client) throw Error('HOSTED_TELEMETRY_CLIENT_REQUIRED');
     return measureHostedSystem({client, scope, clock});
   });
 
-  const watch = createFailureWatch({observability, traces, page, clock, state});
+  const watch = createFailureWatch({observability, traces, page: route, clock, state});
   const sweeps = [];
   let chain = {valid: null};
+  let escalationChain = null;
   try {
     for (let index = 0; index < maxSweeps; index += 1) {
       const measurements = await source();
@@ -66,10 +93,12 @@ export async function runHostedFailureWatch({
       if (index + 1 < maxSweeps) await sleep(intervalMs);
     }
     chain = await observability.verify();
+    if (surface !== null) escalationChain = surface.surface.verify();
   } finally {
     await settle(state.close());
     await settle(traces.close());
     await settle(observability.close());
+    if (surface !== null) await settle(surface.close());
   }
 
   return {
@@ -77,6 +106,7 @@ export async function runHostedFailureWatch({
     scope: {actor: scope.actor, tenant: scope.tenant},
     sweeps: sweeps.length,
     results: sweeps,
-    chain
+    chain,
+    escalation: escalationChain
   };
 }

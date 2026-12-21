@@ -35,8 +35,9 @@ It will stop and ask a human if it needs a tool it was not authorised to use,
 it was interrupted and cannot tell what happened, a piece of work died and
 will not be retried, a piece of work was left unsettled, it ran out of cycles,
 it ran out of executions, its mandate expired, it lost its lease to a newer
-host, an action it took has an unknown outcome, or it could not deliver an
-escalation to a human.
+host, an action it took has an unknown outcome, it could not deliver an
+escalation to a human, an objective it watches is outside its target, or a
+subsystem it watches stopped reporting.
 ```
 
 That last sentence is a list of the reasons the escalation surface already

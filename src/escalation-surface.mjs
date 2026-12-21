@@ -80,7 +80,9 @@ export const ESCALATION_REASONS = Object.freeze([
   'MANDATE_EXPIRED',
   'LEASE_LOST',
   'ACTION_UNCERTAIN',
-  'DELIVERY_FAILED'
+  'DELIVERY_FAILED',
+  'SERVICE_LEVEL_BREACHED',
+  'SUBSYSTEM_SILENT'
 ]);
 
 export const ESCALATION_STATES = Object.freeze(['pending', 'delivered', 'undeliverable', 'acknowledged', 'resolved']);
@@ -98,7 +100,9 @@ const SEVERITY_BY_REASON = Object.freeze({
   EXECUTION_BUDGET_EXHAUSTED: 'medium',
   MANDATE_EXPIRED: 'medium',
   WORK_NOT_SETTLED: 'medium',
-  DELIVERY_FAILED: 'high'
+  DELIVERY_FAILED: 'high',
+  SERVICE_LEVEL_BREACHED: 'critical',
+  SUBSYSTEM_SILENT: 'high'
 });
 
 const APP = 1163152791, SCHEMA = 1, GENESIS = '0'.repeat(64), MAX_ESCALATIONS = 512;
@@ -273,13 +277,28 @@ export function openEscalationSurface(path, {
   // Every record is inspected. A record that passes is carried by digest and
   // by its content. A record that fails is withheld: the body carries the
   // reason and the digest of the exact bytes, and not the bytes.
+  //
+  // The content may be a string or a plain object. An object is what a
+  // machine-built page needs — the objective, the cause and the trace it
+  // carries — and it is inspected as the exact bytes it serialises to, so
+  // the screening is the same screening and the digest is the digest of what
+  // was inspected.
   function screenEvidence(records) {
     const screened = [];
     for (const record of records ?? []) {
       if (!exact(record, ['source', 'id', 'content'])) deny('INVALID_ESCALATION_EVIDENCE');
       if (!label(record.source) || !label(record.id)) deny('INVALID_ESCALATION_EVIDENCE');
-      if (typeof record.content !== 'string') deny('INVALID_ESCALATION_EVIDENCE');
-      const outcome = boundary.ingest({ source: record.source, id: record.id, content: record.content });
+      const structured = record.content !== null && typeof record.content === 'object';
+      if (structured) {
+        if (Object.getPrototypeOf(record.content) !== Object.prototype) deny('INVALID_ESCALATION_EVIDENCE');
+        const keys = Object.keys(record.content);
+        if (keys.length > 32) deny('INVALID_ESCALATION_EVIDENCE');
+        if (keys.some(key => !key.length || key.length > 64)) deny('INVALID_ESCALATION_EVIDENCE');
+      } else if (typeof record.content !== 'string') {
+        deny('INVALID_ESCALATION_EVIDENCE');
+      }
+      const bytes = structured ? JSON.stringify(record.content) : record.content;
+      const outcome = boundary.ingest({ source: record.source, id: record.id, content: bytes });
       if (outcome.status === 'quarantined') {
         screened.push({ source: record.source, id: record.id, status: 'withheld', reason: outcome.reason, digest: outcome.digest });
         continue;
@@ -356,7 +375,7 @@ export function openEscalationSurface(path, {
         tx(() => {
           db.prepare('INSERT INTO escalation_outbox(at,escalation_id,route,body,body_hash) VALUES(?,?,?,?,?)').run(t, row.id, row.route, body, row.body_hash);
           db.prepare("UPDATE escalations SET state='delivered',attempts=?,updated_at=? WHERE id=?").run(attempt, t, row.id);
-          appendEvent(row.id, 'escalation.delivered', { route: row.route, attempt, transport: channel.name, contacted: outcome.contacted === true });
+          appendEvent(row.id, 'escalation.delivered', { route: row.route, attempt, transport: channel.name, contacted: outcome.contacted === true, status: outcome.status ?? null });
         });
         results.push({ id: row.id, delivered: true, attempt, reason: null });
         continue;
@@ -365,7 +384,7 @@ export function openEscalationSurface(path, {
        tx(() => {
         db.prepare("UPDATE escalations SET state=?,attempts=?,updated_at=?,next_attempt_at=? WHERE id=?")
          .run(spent ? 'undeliverable' : 'pending', attempt, t, t + backoffMs, row.id);
-        appendEvent(row.id, 'escalation.delivery_failed', { route: row.route, attempt, reason: outcome.reason ?? 'DELIVERY_FAILED', exhausted: spent, contacted: outcome.contacted === true });
+         appendEvent(row.id, 'escalation.delivery_failed', { route: row.route, attempt, reason: outcome.reason ?? 'DELIVERY_FAILED', exhausted: spent, contacted: outcome.contacted === true, status: outcome.status ?? null });
        });
       results.push({ id: row.id, delivered: false, attempt, reason: spent ? 'ESCALATION_UNDELIVERABLE' : (outcome.reason ?? 'DELIVERY_FAILED') });
     }

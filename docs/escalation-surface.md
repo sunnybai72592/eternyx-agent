@@ -23,6 +23,14 @@ So the suspension needs a surface.
 | `MANDATE_EXPIRED` | the mandate's wall-clock bound elapsed |
 | `LEASE_LOST` | a newer fence took the slot away from this host |
 | `ACTION_UNCERTAIN` | the ledger holds an action that may or may not have taken effect |
+| `DELIVERY_FAILED` | a delivery could not be made and the escalation has to say so |
+| `SERVICE_LEVEL_BREACHED` | the failure watch measured an objective outside its target |
+| `SUBSYSTEM_SILENT` | the failure watch found a configured subsystem that stopped reporting |
+
+The last two are the failure watch's reasons, and they are here because a
+page is an escalation and not a message. `src/failure-watch-escalation.mjs`
+is the route that raises them, and the surface keeps owning the queue, the
+dedupe, the attempt budget, the chain and the screening of the evidence.
 
 `src/mandate-escalation.mjs` is the bridge that reads the states the supervisor and the ledger already produce and raises the matching escalation. It maps only the reasons above; a reason it does not recognise is refused with `UNKNOWN_SUPERVISOR_REASON` rather than invented, and ordinary progress raises nothing at all. A queue that carries progress becomes noise, and a queue that carries noise gets ignored.
 
@@ -49,6 +57,8 @@ The queue is keyed on the mandate, the reason and the subject. A repeated failur
 ### Evidence is quarantined, not sanitised
 
 Evidence may carry text the world wrote — a tool output, a page body, an error message. Every record is inspected before it enters an escalation body. A record that fails inspection is **withheld entirely**: the body carries the reason and the digest of the exact bytes, and not the bytes, not even a summary of them.
+
+The content may be a string or a plain object. An object is what a machine-built page needs — the objective, the cause and the trace — and it is inspected as the exact bytes it serialises to, so the screening is the same screening and the digest is the digest of what was inspected.
 
 An escalation is read by a human and may later be shown to a model, so a channel into it is a channel into authority.
 

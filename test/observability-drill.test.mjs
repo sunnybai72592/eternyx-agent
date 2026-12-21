@@ -25,18 +25,28 @@ test('the drill breaks the provider and the database and each failure becomes a 
   // The store that vanished went quiet, and the quiet still paged.
   assert.equal(report.evidence.database.silentMeasurement.state, 'unmeasured');
 
-  // Every page carries the objective, the cause and the trace.
+  // Every page carries the objective, the cause and the trace, and it was
+  // screened before it entered the body.
   const bodies = report.evidence.pages.bodies;
   assert.equal(bodies.length, 3);
   for (const body of bodies) {
     assert.ok(body.evidence.length > 0);
-    assert.ok(body.evidence[0].objective);
-    assert.ok(body.evidence[0].cause);
-    assert.ok(body.evidence[0].traceId);
+    assert.ok(body.evidence[0].content.objective);
+    assert.ok(body.evidence[0].content.cause);
+    assert.ok(body.evidence[0].content.traceId);
+    assert.equal(body.evidence[0].status, 'admitted');
   }
-  assert.ok(bodies.some(body => body.evidence[0].cause === 'HOSTED_PROVIDER_CONNECTION_ERROR'));
-  assert.ok(bodies.some(body => body.evidence[0].cause === 'AUDIT_CHAIN_BROKEN'));
-  assert.ok(bodies.some(body => body.evidence[0].cause === 'SUBSYSTEM_SILENT'));
+  assert.ok(bodies.some(body => body.evidence[0].content.cause === 'HOSTED_PROVIDER_CONNECTION_ERROR'));
+  assert.ok(bodies.some(body => body.evidence[0].content.cause === 'AUDIT_CHAIN_BROKEN'));
+  assert.ok(bodies.some(body => body.evidence[0].content.cause === 'SUBSYSTEM_SILENT'));
+
+  // The pages were raised on the escalation surface, not built by the drill.
+  assert.equal(report.evidence.escalation.chain.valid, true);
+  assert.equal(report.evidence.escalation.escalations.length, 3);
+  assert.equal(report.evidence.escalation.escalations.every(record => record.state === 'delivered'), true);
+  assert.equal(report.evidence.escalation.surface.channelContacted, true);
+  assert.ok(bodies.some(body => body.reason === 'SERVICE_LEVEL_BREACHED'));
+  assert.ok(bodies.some(body => body.reason === 'SUBSYSTEM_SILENT'));
 
   // The trace named the cause.
   assert.equal(report.evidence.modelProvider.trace.rootCause.code, 'HOSTED_PROVIDER_CONNECTION_ERROR');

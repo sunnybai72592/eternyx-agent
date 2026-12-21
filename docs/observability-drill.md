@@ -120,7 +120,10 @@ them has to be true:
 * the vanished store went quiet, raised no service-level alert, and was
   paged anyway with the reason it went quiet;
 * the watch paged no noise, suppressed the repeat of a fault that was still
-  the same fault, and left the trace and incident chains verifiable.
+  the same fault, and left the trace and incident chains verifiable;
+* the pages were raised on the escalation surface, one per fault, each
+  delivered, each carrying screened evidence, and the surface's own chain
+  recomputes.
 
 A page that cannot be delivered fails the drill. It is never turned into a
 skip: a drill that could not prove the failure became a page closes no
@@ -132,9 +135,11 @@ What this does not close: this drill runs on one machine against stores it
 created itself, so it breaks the rehearsal plane's databases and not the
 hosted PostgreSQL — that is the host-database partition drill's job and it
 stays a named boundary. The page is delivered to a stubbed webhook and not to
-a pager service, and the channel transport's escalation vocabulary does not
-yet carry these two failures, so the page envelope is built by the drill
-rather than raised through the escalation surface. There is no OpenTelemetry
+a pager service, and the escalation surface that carries it is a local file
+rather than the hosted queue. The page body is raised on the escalation
+surface, so it carries the surface's own screening verdict on every piece of
+evidence and the surface's own chain, but a page the surface accepted is
+still not proof that a human read it. There is no OpenTelemetry
 exporter and no trace propagation between processes: the trace is a durable
 local record of the spans of one failure. The logs that are read are the
 gateway's own append-only event log and the observability incident chain, not

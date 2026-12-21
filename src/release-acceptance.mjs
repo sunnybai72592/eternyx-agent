@@ -48,7 +48,7 @@ import {runSecretsAndTransportDrill} from './secrets-and-transport-drill.mjs';
 import {runObservabilityDrill} from './observability-acceptance-drill.mjs';
 import {createHostedModelPlanner} from './muse/hosted-model-planner.mjs';
 import {createChannelTransport,createChannelScreener,DEFAULT_CHANNEL_ENDPOINT,DEFAULT_CHANNEL_HOSTS} from './channel-delivery.mjs';
-import {openEscalationSurface} from './escalation-surface.mjs';
+import {openEscalationSurface, ESCALATION_REASONS} from './escalation-surface.mjs';
 import {openOperatorIdentity} from './operator-identity.mjs';
 import {createAuditSinkTransport,createAuditSinkScreener,DEFAULT_AUDIT_SINK_ENDPOINT,DEFAULT_AUDIT_SINK_HOSTS} from './audit-sink.mjs';
 import {openAuditExporter} from './audit-export.mjs';
@@ -2414,7 +2414,7 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
     assert.equal(unapproved.refusal,'INVALID_CONTRACT_REQUEST');
     // The reasons it will ask for are the reasons the escalation surface knows.
     const reasons=expectation.acceptance.stages.find(s=>s.id==='the-reasons-it-will-ask-for-are-the-reasons-the-surface-knows').detail;
-    assert.equal(reasons.reasons,10);
+    assert.equal(reasons.reasons,ESCALATION_REASONS.length);
     // A run inside the contract keeps every clause.
     const inside=expectation.acceptance.stages.find(s=>s.id==='a-run-inside-the-contract-keeps-every-clause').detail;
     assert.equal(inside.kept,true);
@@ -4737,6 +4737,12 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
      assert.match(watchSource,/What this does not close|not a fault/);
      const observabilityDoc=readFileSync(join(root,'docs','observability-drill.md'),'utf8');
      assert.match(observabilityDoc,/What this does not close/);
+     // The page is raised on the escalation surface, and the route and the
+     // document that says what it does not close are both here.
+     const escalationRouteSource=readFileSync(join(root,'src','failure-watch-escalation.mjs'),'utf8');
+     assert.match(escalationRouteSource,/What this does not close/);
+     const escalationRouteDoc=readFileSync(join(root,'docs','failure-watch-escalation.md'),'utf8');
+     assert.match(escalationRouteDoc,/What this does not close/);
      // The criterion the gate names, in the gate's own words.
      assert.match(observabilityDoc,/breaks the model provider and the database in turn/);
      assert.match(observabilityDoc,/the alert that fired and the trace that named the cause/);
@@ -4764,13 +4770,22 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       assert.equal(observability.evidence.modelProvider.trace.rootCause.code,'HOSTED_PROVIDER_CONNECTION_ERROR');
       assert.equal(observability.evidence.database.trace.rootCause.code,'AUDIT_CHAIN_BROKEN');
       assert.equal(observability.evidence.database.silenceTrace.rootCause.code,'SUBSYSTEM_SILENT');
-      // The pages went out, and they carry the cause and the trace.
-      assert.equal(observability.evidence.pages.bodies.length,3);
-      for(const body of observability.evidence.pages.bodies){
-       assert.ok(body.evidence[0].objective);
-       assert.ok(body.evidence[0].cause);
-       assert.ok(body.evidence[0].traceId);
-      }
+     // The pages went out, and they carry the cause and the trace.
+     assert.equal(observability.evidence.pages.bodies.length,3);
+     for(const body of observability.evidence.pages.bodies){
+      assert.ok(body.evidence[0].content.objective);
+      assert.ok(body.evidence[0].content.cause);
+      assert.ok(body.evidence[0].content.traceId);
+      // The evidence was screened before it entered the body, and the
+      // screening verdict travels with it.
+      assert.equal(body.evidence[0].status,'admitted');
+     }
+     // The pages were raised on the escalation surface, not assembled by the
+     // drill, and the surface's own chain recomputes.
+     assert.equal(observability.evidence.escalation.chain.valid,true);
+     assert.equal(observability.evidence.escalation.escalations.length,3);
+     assert.equal(observability.evidence.escalation.escalations.every(record=>record.state==='delivered'),true);
+     assert.equal(observability.evidence.escalation.surface.channelContacted,true);
       // The silence became a page even though no service-level alert fired.
       assert.equal(observability.evidence.database.silentMeasurement.state,'unmeasured');
       assert.equal(observability.evidence.database.pages.some(page=>page.sloId==='lease.exclusivity'&&page.cause==='SUBSYSTEM_SILENT'),true);
