@@ -116,7 +116,7 @@ All under `verification/2026-12-21-p6-stage-a/evidence/`:
 | `recorder-ca.srl`, `recorder.ext` | OpenSSL by-products of the run, retained as raw evidence. `recorder-ca.srl` is the serial of the **issued** recorder certificate, recorded by OpenSSL in the CA's serial file (`259A8E38…`, matching `recorder.crt`); it is not the CA's own serial, which is `026CE858…`. `recorder.ext` is the subjectAltName extension file. Neither holds key material and neither holds a secret |
 | `recorder-keys-destroyed.txt` | Record that the recorder's private keys were removed at the end of the run |
 
-The harness scripts themselves are in `verification/2026-12-21-p6-stage-a/`. They are new files under a new directory; no existing file was modified. The whole directory was added as a single commit (`875f1a7`) containing only these thirteen files — nothing under `src/`, `test/`, `db/`, `supabase/`, `scripts/`, `docs/` or `package.json` was touched. This report was subsequently amended by the audit and by the wording corrections that audit called for; the amendments through `35bd794` are committed, and the last wording pass is an uncommitted edit to this file alone. The working tree was clean at `35bd794`.
+The harness scripts themselves are in `verification/2026-12-21-p6-stage-a/`. They are new files under a new directory; no existing file was modified. The whole directory was added as a single commit (`875f1a7`) containing only these thirteen files — nothing under `src/`, `test/`, `db/`, `supabase/`, `scripts/`, `docs/` or `package.json` was touched. This report was subsequently amended by the audit and by the wording corrections that audit called for. Every such amendment is a commit that changes this file and nothing else: `35bd794` and `a171f9f` are two of them, and the final wording pass follows in the commit that carries it. No amendment ever touched another file.
 
 The two OpenSSL by-products `recorder-ca.srl` and `recorder.ext` are retained as part of the run's raw evidence and are indexed in the table above. They contain no secret and no key material.
 
@@ -156,7 +156,7 @@ Verification A proves the rehearsal database path — TLS, SCRAM, named failure 
 
 ## 8. Evidence-integrity audit
 
-A read-only audit of this report was performed after the Stage A run. Nothing was modified, regenerated, committed, pushed or deployed **by the audit itself**, and no release gate was changed by it. The wording corrections listed at the end of this section were made in separate follow-up editing steps — the first batch was committed as `35bd794`, and the last batch is an uncommitted edit to this file alone. The audit was and remained read-only, and no evidence file was regenerated or altered at any point.
+A read-only audit of this report was performed after the Stage A run. Nothing was modified, regenerated, committed, pushed or deployed **by the audit itself**, and no release gate was changed by it. The wording corrections listed at the end of this section were made in separate follow-up editing steps, each committed as a change to this file alone — `35bd794` and `a171f9f` are two of them, and the final wording pass follows in the commit that carries it. The audit was and remained read-only, and no evidence file was regenerated or altered at any point.
 
 | Audit item | Result |
 |---|---|
