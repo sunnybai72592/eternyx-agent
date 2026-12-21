@@ -732,6 +732,31 @@ trace that named the cause."
 - This slice does not change the gate, does not close the phase, and does not
   make the drill hosted: the drill still uses the local store.
 
+**Second hosted slice: the watch remembers what it paged.**
+
+- `db/hosted-watch-state-candidate.sql` and the migration
+  `20260106001400_hosted_watch_state.sql` add the schema
+  `eternyx_agent_watch` with one `fault_state` row per tenant, actor,
+  objective and cause. The row carries the state of the fault, how many
+  times it was seen, how many attempts were made, how many pages were
+  delivered, when the next attempt is due and which incident belongs to it,
+  under the same forced row level security as the trace.
+- `src/failure-watch-state.mjs` is the runtime over that schema, and the
+  in-memory store that the local rehearsal uses is the same interface.
+- `src/failure-watch.mjs` now keeps its state in that store, so a watch that
+  restarts does not page a fault it already paged. A page that cannot be
+  delivered is retried with an exponential backoff and a bounded attempt
+  budget instead of being lost. A fault that clears closes its incident when
+  the objective is measurably back inside its target, forgets its state, and
+  is armed again for the next failure.
+- `src/hosted-watch-state-acceptance.mjs` proves the slice on a real hosted
+  PostgreSQL: the state is written, read back, seen by the store that
+  replaces it, hidden from another tenant, and honoured by two watches that
+  take turns.
+- The watch still pages through the drill's own envelope and the incidents
+  still live in the local observability store, so this slice does not make
+  the paging path hosted.
+
 **What is not closed.**
 
 - **The hosted database is not broken here.** The drill breaks the
@@ -753,6 +778,9 @@ trace that named the cause."
   writer that recomputes the whole chain.
 - **The hosted trace is not on the runtime path.** No process calls the
   hosted store yet; the watch still uses the local one.
+- **The hosted watch state is not on the runtime path either,** and the
+  hosted paging route, the hosted incidents and the real pager are still
+  named boundaries.
 
 The full page is [observability drill](observability-drill.md).
 

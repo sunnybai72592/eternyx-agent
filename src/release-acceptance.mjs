@@ -1413,7 +1413,7 @@ export async function acceptLocalRelease(){
      // safe to point at a real instance: the plan is complete, and the
      // boundaries are refused rather than crossed.
      const plan=migrationPlan('rehearsal');
-      assert.equal(plan.migrations.length,13);
+      assert.equal(plan.migrations.length,14);
      assert.ok(plan.verify.includes('db/hosted-tenant-acceptance.sql'));
      assert.ok(plan.verify.includes('db/hosted-lease-acceptance.sql'));
      assert.ok(plan.verify.includes('db/supervised-acceptance.sql'));
