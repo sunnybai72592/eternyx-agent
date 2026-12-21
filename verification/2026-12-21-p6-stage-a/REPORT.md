@@ -3,7 +3,9 @@
 **Date:** 2026-12-21
 **Scope:** Verification only. No application source, schema, migration, configuration or security policy was changed. No deployment, push, branch or pull request. No production credential was used. P6 remains **open**.
 
-**Outcome: STAGE A PARTIALLY VERIFIED**
+**Outcome: STAGE A VERIFIED**
+
+Stage A is classified on its own terms: both Verification A and Verification B have every required check verified. P6 is classified separately and remains **OPEN** — Stage B requirements and the runtime integration gaps are unresolved, so the Phase is not closed by this report.
 
 ---
 
@@ -99,6 +101,8 @@ npm run secrets:drill          # status: passed, trackedFiles.findings: []
 
 `npm test` was run to confirm that Stage A changed nothing. It was not run to prove P6.
 
+A read-only evidence-integrity audit was performed afterwards, on the same day, and is summarised in §8. It re-ran the suite and the gate and re-derived the figures from the raw evidence without regenerating anything.
+
 ## 5. Evidence files
 
 All under `verification/2026-12-21-p6-stage-a/evidence/`:
@@ -109,11 +113,16 @@ All under `verification/2026-12-21-p6-stage-a/evidence/`:
 | `verification-b.json` | Full Verification B report: checks, per-case transport results, recorder counts, body hash, idempotency key |
 | `recorder-requests.json` | Every request the recorder served: method, path, headers, body length, body |
 | `recorder.crt`, `recorder-ca.crt` | The recorder's certificate and the CA that issued it |
+| `recorder-ca.srl`, `recorder.ext` | OpenSSL by-products of the run: the CA serial number and the SAN extension file. No key material, no secret |
 | `recorder-keys-destroyed.txt` | Record that the recorder's private keys were removed at the end of the run |
 
-The harness scripts themselves are in `verification/2026-12-21-p6-stage-a/`. They are new files under a new directory; no existing file was modified. `git status` shows `?? verification/` and nothing else.
+The harness scripts themselves are in `verification/2026-12-21-p6-stage-a/`. They are new files under a new directory; no existing file was modified. The whole directory was added as a single commit (`875f1a7`) containing only these thirteen files — nothing under `src/`, `test/`, `db/`, `supabase/`, `scripts/`, `docs/` or `package.json` was touched. The working tree was clean at the end of the audit.
+
+The two OpenSSL by-products `recorder-ca.srl` (CA serial number) and `recorder.ext` (the SAN extension file) are retained as part of the run's raw evidence. They contain no secret and no key material.
 
 **Redaction:** no secret appears in any evidence file. Connection strings are printed only as `host:port/database` via `redactPostgresUrl()`. The password is never printed, never written to a file and never passed on a command line. No `SUPABASE_*` value was read. The only credential material ever written to disk was the recorder's ephemeral TLS key, which was deleted at the end of the run and never left the sandbox.
+
+One identifier is disclosed and is recorded here so it is not a surprise: the server's own rejection message in `verification-a.json` names the database role (`password authentication failed for user 'neondb_owner'`). That is a role name carried by PostgreSQL's error string, not a credential; it is an account identifier, not a secret, and it was not read out of `.env`.
 
 ---
 
@@ -142,3 +151,35 @@ Carried forward from the post-implementation review of `3d0e49d`, still standing
 ## 7. What Stage A does not close
 
 Verification A proves the rehearsal database path — TLS, SCRAM, named failure codes, and a real cut-and-recover — against a **disposable rehearsal** target, not the canonical Supabase project, which was deliberately not contacted. Verification B proves the **transport** against a local recorder, not against PagerDuty, Slack or any real channel; the transport remains `external: true` with a host allow-list and no pager adapter. Neither check proves that a page reaches a human, that a failure in production produces a page, or that the failure watch runs at runtime. P6 stays open and the release gate is unchanged.
+
+---
+
+## 8. Evidence-integrity audit
+
+A read-only audit of this report was performed after the Stage A run. Nothing was modified, regenerated, committed, pushed or deployed by the audit, and no release gate was changed.
+
+| Audit item | Result |
+|---|---|
+| Report exists and carries every requested result | **VERIFIED** |
+| Every referenced evidence file exists and is readable | **VERIFIED** |
+| Commands, timestamps, results and references are reproducible and internally consistent | **VERIFIED** |
+| No secrets, credentials, private keys or sensitive connection strings | **VERIFIED** |
+| Recording endpoint loopback-only, no real-person delivery | **VERIFIED** |
+| PostgreSQL checks used only the identified disposable rehearsal database | **VERIFIED** |
+| No source, schema, migration, configuration or security-policy change | **VERIFIED** |
+| `verification/` holds only intended Stage A artifacts | **VERIFIED** |
+
+Independently re-derived during the audit, from the raw evidence rather than from this report:
+
+- The body SHA-256 in §3 (`0f5e548c…29c8a`, 303 bytes) and the recorded `Idempotency-Key` (`a233d15b…d4a`) reproduce exactly; the key re-derives from `deriveDeliveryKey({escalationId, bodyHash: sha256(sinkBody)})` against the bytes the sink received.
+- The recorder path counts `{ok: 3, error: 1, slow: 1}` match both the request log and `verification-b.json`; the two `ok` requests carrying `debb2ebe…` are byte-identical, confirming key stability across repeats.
+- The ephemeral port `38621` agrees across `recorder-endpoint.txt`, `verification-b.json` and the `Host` header of all five recorded requests.
+- `npm test` reproduces 3118 pass / 0 fail / 16 skipped. `npm run secrets:drill` re-run over the now-tracked evidence returns `status: passed` with `findings: []` across 1236 tracked files. `npm run accept:release-local` still reports `productionReady: false`.
+- Every value in `.env` was checked programmatically against every file under `verification/`: zero occurrences of the rehearsal password, the canonical Supabase URLs, the publishable key or `GH_TOKEN`. No `PRIVATE KEY` marker and no connection string appears anywhere in the tree, and no `.key` file exists.
+
+Two corrections were made to this report by the audit, both documentation-level and neither touching evidence:
+
+1. The headline classification read `STAGE A PARTIALLY VERIFIED`, which folded Stage B gaps into a Stage A verdict. Both limbs have every required check verified, so the Stage A classification is `STAGE A VERIFIED` and P6 is stated separately as **OPEN**.
+2. §5 described the working tree as untracked and omitted two OpenSSL by-products from the evidence index. The tree state and the index are now stated as they are.
+
+One disclosure is recorded rather than removed, because removing it would alter evidence: the PostgreSQL error string in `verification-a.json` names the database role. It is an identifier, not a credential, and it originated in the server's rejection message rather than from `.env`.
