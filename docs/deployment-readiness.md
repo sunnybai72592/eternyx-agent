@@ -606,6 +606,72 @@ namespaced model at all before. The allow-list, the screen, the cache refusal
 and the credential handling are unchanged: a host that is not allow-listed is
 still refused, and a cached answer is still not a call.
 
+## P5 · Secrets and transport, open
+
+The gate is **open**. The work below is a slice that proves two of its three
+halves against this repository and names the third.
+
+The criterion says: "No credential is in a file, a log or an image; the link
+to the outside is TLS, and the answer is keyed to a real identity." It is
+proved by "a drill that reads the logs and the images and finds no
+credential, and that refuses a plaintext connection and a foreign `Host`."
+
+**What is done: the repository can now be read and it has nothing to hide.**
+Until this slice there was no scanner, no log check and no image check, so
+"there is no credential in the repository" was a claim. It is now a finding:
+
+- **`src/secret-scan.mjs`** is the one place that decides what a credential
+  looks like. It is a pure function over text and it never opens a file, a
+  socket or a key. A finding is a rule, a file, a line and a column: **the
+  value that matched is never part of a finding**, because a scanner that
+  printed the secret would put it into the next log line and the next ticket.
+- **`src/secrets-and-transport-drill.mjs`** runs that scanner over every file
+  the repository tracks, over every file the build context leaves in, and
+  over the published artifact, which is built into a temporary directory and
+  read. It starts the **real** preview runtime with its **real** logger and
+  makes a request carrying a credential in a header and in the query string,
+  and it requires the log lines to exist and to be free of the credential. A
+  positive control writes a synthetic credential to a temporary file and
+  requires the scanner to find it, so a clean scan is never a scan that never
+  looked.
+- **The build context has a policy.** `.dockerignore` names the
+  credential-bearing files — `.env` and `.env.*`, private keys,
+  `credentials*`, `secrets*`, the local databases and the logs — and the
+  drill reports which of those files are on the machine and that the policy
+  keeps out. Their contents are never read.
+- **The refusals are named and real.** The hosted provider, the channel
+  delivery and the audit sink each refuse a plaintext endpoint with their own
+  code (`HOSTED_TRANSPORT_REQUIRES_HTTPS`, `CHANNEL_REQUIRES_HTTPS`,
+  `AUDIT_SINK_REQUIRES_HTTPS`) before a socket is opened, and the loopback
+  operator workspace answers a request carrying somebody else's `Host` with
+  `403 HOST_DENIED` while still answering the right `Host` with `200`.
+- **The gate leg** is
+  `no-credential-is-in-a-file-a-log-or-an-image-and-the-link-is-tls` in
+  `src/release-acceptance.mjs`. It is offline, it runs on every release
+  check, and it is not turned into a skip when it fails.
+
+**What is not closed.**
+
+- **The identity half is not proved here.** "The answer is keyed to a real
+  identity" is proved by the real P2 drills against a hosted database
+  (`the-identity-system-runs-on-a-real-database` and
+  `one-mission-one-identity-one-ledger`), not by this drill. The drill names
+  those proofs and reports `provedHere: false` rather than borrowing them.
+- **A scan is not a guarantee.** It reads the working tree, the build context
+  and the log lines of one process on one machine. It cannot see a secret
+  that was committed and later removed, a secret that was encoded before it
+  was written down, a credential inside a container image built elsewhere, or
+  the logs of a deployment that is not this machine.
+- **The `Host` refusal is not on the public edge.** The preview runtime sits
+  behind a TLS-terminating proxy, so the refusal is proved on the operator
+  workspace and on the surfaces that refuse an `Origin` and forwarding
+  headers, not on the proxy's own edge.
+- **There is no image.** There is no container definition yet, so the "image"
+  half is proved against the published artifact and the build-context policy
+  rather than against a built layer.
+
+The full page is [secrets and transport](secrets-and-transport.md).
+
 ## How the gates are worked
 
 Each gate is a vertical slice, in the same order as every other slice in

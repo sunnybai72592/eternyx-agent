@@ -44,6 +44,7 @@ import {startPreviewRuntime} from './preview-runtime.mjs';
 import {createModelRouter} from './model-router.mjs';
 import {createHostedProviderAdapter,createHostedProviderScreener,DEFAULT_HOSTED_BASE_URL,DEFAULT_HOSTED_MODEL,DEFAULT_HOSTED_HOSTS} from './hosted-provider.mjs';
 import {runHostedModelDrill} from './hosted-model-drill.mjs';
+import {runSecretsAndTransportDrill} from './secrets-and-transport-drill.mjs';
 import {createHostedModelPlanner} from './muse/hosted-model-planner.mjs';
 import {createChannelTransport,createChannelScreener,DEFAULT_CHANNEL_ENDPOINT,DEFAULT_CHANNEL_HOSTS} from './channel-delivery.mjs';
 import {openEscalationSurface} from './escalation-surface.mjs';
@@ -4658,6 +4659,63 @@ pass('a-real-business-mission-is-verified-end-to-end',t);
       pass('a-goal-is-planned-by-a-hosted-model-and-the-plan-is-validated',t);
      }else{
       checks.push({id:'a-goal-is-planned-by-a-hosted-model-and-the-plan-is-validated',state:'skipped',reason:'No operator asked for a live hosted model call'});
+     }
+    }
+     // Secrets and transport.
+     //
+     // P5 asks for three things at once: no credential is in a file, a log
+     // or an image; the link to the outside is TLS; and the answer is keyed
+     // to a real identity. This leg runs the drill that proves the first
+     // two, and it names the third as the place where the real proof
+     // already lives rather than claiming it here.
+     //
+     // The drill is offline and it is not turned into a skip when it fails:
+     // a control that failed is a failure of the gate.
+    {
+     let t=start();
+     const scanSource=readFileSync(join(root,'src','secret-scan.mjs'),'utf8');
+     assert.match(scanSource,/What this does not close/);
+     const drillSource=readFileSync(join(root,'src','secrets-and-transport-drill.mjs'),'utf8');
+     assert.match(drillSource,/What this does not close/);
+     const secretsDoc=readFileSync(join(root,'docs','secrets-and-transport.md'),'utf8');
+     assert.match(secretsDoc,/What this does not close/);
+// The criterion the gate names, in the gate's own words.
+      assert.match(secretsDoc,/refuses a plaintext connection and a foreign\s+`Host`/);
+      // The gate row stays open: the identity half and the deployment
+      // itself are not closed by this slice.
+      const readinessPage=readFileSync(join(root,'docs','deployment-readiness.md'),'utf8');
+      assert.match(readinessPage,/\| \*\*P5 · Secrets and transport\*\* \|.+\| open \|/);
+      assert.match(readinessPage,/## P5 · Secrets and transport, open/);
+     const secrets=await runSecretsAndTransportDrill({root});
+     if(secrets.status==='skipped'){
+      checks.push({id:'no-credential-is-in-a-file-a-log-or-an-image-and-the-link-is-tls',state:'skipped',reason:'THE_DRILL_COULD_NOT_RUN'});
+     }else{
+      assert.equal(secrets.status,'passed',JSON.stringify({controls:secrets.controls}));
+      for(const [name,value] of Object.entries(secrets.controls))assert.equal(value,true,name);
+      // The scanner is not vacuous, and a finding never carries the value.
+      assert.equal(secrets.evidence.scanner.positiveControl.detected,true);
+      assert.equal(secrets.evidence.scanner.positiveControl.carriesNoValue,true);
+      // Nothing in the tracked files, and nothing in the build context.
+      assert.equal(secrets.evidence.scanner.trackedFiles.findings.length,0);
+      assert.equal(secrets.evidence.scanner.buildContext.findings.length,0);
+      assert.equal(secrets.evidence.scanner.buildContext.secretFilesIncluded.length,0);
+      // The published artifact carries no credential.
+      assert.equal(secrets.evidence.scanner.publishedArtifact.clean,true);
+      // The logs really ran, and the credential is not in them.
+      assert.equal(secrets.evidence.logs.loggerRan,true);
+      assert.equal(secrets.evidence.logs.credentialAbsent,true);
+      // The transports refuse plaintext, each with its own named code.
+      assert.equal(secrets.evidence.transport.hostedProvider.code,'HOSTED_TRANSPORT_REQUIRES_HTTPS');
+      assert.equal(secrets.evidence.transport.channelDelivery.code,'CHANNEL_REQUIRES_HTTPS');
+      assert.equal(secrets.evidence.transport.auditSink.code,'AUDIT_SINK_REQUIRES_HTTPS');
+      // A foreign Host is refused, and the right one is answered.
+      assert.equal(secrets.evidence.inbound.foreignStatus,403);
+      assert.equal(secrets.evidence.inbound.foreignRefused,true);
+      assert.equal(secrets.evidence.inbound.ownStatus,200);
+      // The identity half is named, not claimed.
+      assert.equal(secrets.identityKeying.provedHere,false);
+      assert.ok(secrets.identityKeying.proofsNamedInTheReleaseGate.length>0);
+      pass('no-credential-is-in-a-file-a-log-or-an-image-and-the-link-is-tls',t);
      }
     }
      // The external channel path.
