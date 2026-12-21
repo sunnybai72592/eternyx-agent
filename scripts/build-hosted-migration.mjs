@@ -17,7 +17,8 @@ const sources=Object.freeze([
   {file:'20260106000900_agent_memory.sql',source:'db/memory-candidate.sql',schema:'eternyx_agent_memory'},
   {file:'20260106001000_agent_ledger.sql',source:'db/ledger-candidate.sql',schema:'eternyx_agent_ledger'},
   {file:'20260106001100_agent_lifecycle.sql',source:'db/hosted-lifecycle-candidate.sql',schema:'eternyx_agent_lifecycle'},
-{file:'20260106001200_agent_supervision.sql',source:'db/hosted-supervision-candidate.sql',schema:'eternyx_agent_supervision'}
+ {file:'20260106001200_agent_supervision.sql',source:'db/hosted-supervision-candidate.sql',schema:'eternyx_agent_supervision'},
+ {file:'20260106001300_hosted_failure_trace.sql',source:'db/hosted-failure-trace-candidate.sql',schema:'eternyx_agent_trace'}
 ]);
 export function migrationDirectory(){return join(root,'supabase','migrations');}
 export function rollbackDirectory(){return join(root,'supabase','rollback');}

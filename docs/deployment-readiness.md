@@ -711,6 +711,27 @@ trace that named the cause."
   `src/release-acceptance.mjs`. It is offline, it runs on every release
   check, and it is not turned into a skip when it fails.
 
+**First hosted slice: the trace store has a PostgreSQL form.**
+
+- `db/hosted-failure-trace-candidate.sql` and the migration
+  `20260106001300_hosted_failure_trace.sql` add the schema
+  `eternyx_agent_trace`: `meta`, `spans` and `span_ends`, all carrying a
+  tenant and an actor, all under forced row level security whose policy is an
+  equality against the session's `app.tenant_id` and `app.actor_id` claims, so
+  a missing claim is a denial and not a default-allow.
+- The chain is a per-tenant, per-actor hash chain whose head is advanced in
+  the same transaction as the row, guarded by a transaction-scoped advisory
+  lock, and whose spans and ends are append-only in the schema itself. The
+  end digest covers the detail, which the local store left out of it.
+- `src/hosted-failure-trace.mjs` is the runtime over that schema: every
+  operation binds the actor and the tenant, the cause is a code and a
+  subsystem, and a PostgreSQL refusal keeps its own code.
+- `src/hosted-failure-trace-acceptance.mjs` proves the slice on a real hosted
+  PostgreSQL: the span opens, the end names the cause, the chain verifies, and
+  another tenant can neither read nor list the trace.
+- This slice does not change the gate, does not close the phase, and does not
+  make the drill hosted: the drill still uses the local store.
+
 **What is not closed.**
 
 - **The hosted database is not broken here.** The drill breaks the
@@ -727,6 +748,11 @@ trace that named the cause."
   gateway's own append-only event log and the observability incident chain.
 - **Nothing here closes an incident,** because closing one is a decision a
   human makes.
+- **The hosted trace is not yet signed or anchored,** so it detects an edit
+  and a rewritten chain but not a tail truncation and not a rewrite by a
+  writer that recomputes the whole chain.
+- **The hosted trace is not on the runtime path.** No process calls the
+  hosted store yet; the watch still uses the local one.
 
 The full page is [observability drill](observability-drill.md).
 
